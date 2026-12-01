@@ -211,6 +211,7 @@ def main_menu_keyboard(user_id: int | None = None) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🌍 Подробный поиск", callback_data="menu:discover")],
         [InlineKeyboardButton(text="👤 Данные пассажира", callback_data="profile:open")],
         [InlineKeyboardButton(text="⭐ Избранные маршруты", callback_data="menu:favorites")],
+        [InlineKeyboardButton(text="📖 Инструкция", callback_data="menu:guide")],
         [InlineKeyboardButton(text="🔔 Оповещения", callback_data="menu:subscriptions")],
         [
             InlineKeyboardButton(text="📜 История", callback_data="menu:history"),
@@ -238,6 +239,7 @@ def persistent_menu_keyboard() -> ReplyKeyboardMarkup:
             [KeyboardButton(text="🧭 Поездка целиком"), KeyboardButton(text="⚡ Дешёвые за границу")],
             [KeyboardButton(text="🌍 Подробный поиск"), KeyboardButton(text="🏠 Меню")],
             [KeyboardButton(text="📅 Дешёвые на месяц"), KeyboardButton(text="🔔 Оповещения")],
+            [KeyboardButton(text="📖 Инструкция")],
         ],
         resize_keyboard=True,
         is_persistent=True,
