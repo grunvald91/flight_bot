@@ -204,6 +204,7 @@ def main_menu_keyboard(user_id: int | None = None) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton(text="🔍 Найти билеты", switch_inline_query_current_chat="")],
         [InlineKeyboardButton(text="🟣 Билеты через Туту", callback_data="tutu:start")],
+        [InlineKeyboardButton(text="🚦 Сравнить транспорт", callback_data="travel:compare")],
         [InlineKeyboardButton(text="🧭 Поездка целиком", callback_data="travel:start")],
         [InlineKeyboardButton(text="⚡ Дешёвые за границу", callback_data="menu:browse")],
         [InlineKeyboardButton(text="📅 Дешёвые на месяц", callback_data="menu:month")],
@@ -233,6 +234,7 @@ def persistent_menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [KeyboardButton(text="🔍 Найти билеты"), KeyboardButton(text="🟣 Билеты через Туту")],
+            [KeyboardButton(text="🚦 Сравнить транспорт")],
             [KeyboardButton(text="🧭 Поездка целиком"), KeyboardButton(text="⚡ Дешёвые за границу")],
             [KeyboardButton(text="🌍 Подробный поиск"), KeyboardButton(text="🏠 Меню")],
             [KeyboardButton(text="📅 Дешёвые на месяц"), KeyboardButton(text="🔔 Оповещения")],

@@ -30,7 +30,8 @@ WELCOME_TEXT = (
     "📅 <b>Дешёвые на месяц</b> — выберите откуда и куда (город или целую страну), бот покажет "
     "все билеты на ближайший месяц от дешёвых к дорогим. Можно оставить только рейсы без пересадок.\n\n"
     "🟣 <b>Билеты через Туту</b> — если уже знаете, откуда, куда и когда хотите лететь.\n\n"
-    "🧭 <b>Поездка целиком</b> — сравнить самолёт, поезд и автобус, подобрать отель "
+    "🚦 <b>Сравнить транспорт</b> — самолёт, поезд, автобус и электричка в одном поиске.\n\n"
+    "🧭 <b>Поездка целиком</b> — подобрать транспорт туда и обратно, отель "
     "и примерно посчитать стоимость всей поездки.\n\n"
     "🔍 <b>Найти билеты</b> — обычный поиск, если уже знаете нужный маршрут.\n\n"
     "🔔 <b>Оповещения</b> — следите за ценой маршрута и получайте сообщения о снижении.\n\n"
@@ -92,6 +93,12 @@ async def persistent_search(message: Message, state: FSMContext):
 async def persistent_tutu(message: Message, state: FSMContext):
     from bot.handlers.tutu import _start_tutu_search
     await _start_tutu_search(message, state)
+
+
+@router.message(F.text == "🚦 Сравнить транспорт")
+async def persistent_compare_transport(message: Message, state: FSMContext):
+    from bot.handlers.travel import start_compare
+    await start_compare(message, state)
 
 
 @router.message(F.text.in_(("🧭 Поездка", "🧭 Поездка целиком")))
