@@ -57,10 +57,16 @@ async def cb_travel_start(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "travel:compare")
 async def cb_compare_start(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
+    await start_compare(callback.message, state)
+
+
+async def start_compare(message: Message, state: FSMContext):
     await state.clear()
     await state.set_state(MultiTransportStates.choosing_origin)
-    await callback.message.answer(
-        "<b>🚦 Сравнение транспорта</b>\n\nВведите город отправления, например: <code>Москва</code>."
+    await message.answer(
+        "<b>🚦 Сравнение транспорта</b>\n\n"
+        "Самолёт, поезд, автобус и электричка.\n"
+        "Введите город отправления, например: <code>Москва</code>."
     )
 
 
