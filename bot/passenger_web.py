@@ -484,6 +484,8 @@ def _validate_air_passenger(profile: dict, payload: dict) -> None:
                 travel_dates.append(date.fromisoformat(segment["arrival_at"][:10]))
     except (ValueError, KeyError, TypeError):
         raise HTTPException(409, "Не удалось определить даты поездки. Повторите поиск.") from None
+    if departure < date.today():
+        raise HTTPException(409,"Дата поездки прошла. Повторите поиск.")
     birthday = date.fromisoformat(profile["passenger"]["birthday"])
     age = _age_on(birthday, departure)
     if age < 18:
@@ -510,19 +512,53 @@ def _safe_avia_offer(checkout_ref: dict) -> dict:
     return clean
 
 
+def _safe_ground_offer(ref: dict, mode: str) -> dict:
+    if not isinstance(ref, dict) or ref.get("checkout_parts") or ref.get("is_multi_pnr"):
+        raise HTTPException(409, "Оформите составной маршрут на Туту.")
+    required = {"offer_hash", "departure_at"}
+    if mode == "bus":
+        required |= {"departure_id", "arrival_id", "passengers", "passengers_adult", "passengers_child"}
+        allowed = required
+        if (ref.get("passengers"), ref.get("passengers_adult"), ref.get("passengers_child")) != (1,1,0):
+            raise HTTPException(409, "Пока поддерживается один взрослый. Для группы откройте сайт Туту.")
+    elif mode == "rail":
+        required |= {"segment_hash","train_number","departure_geo_point_id","arrival_geo_point_id","departure_station_code","arrival_station_code","car_number","seat_numbers","fare_type"}
+        allowed = required | {"gender_type","departure_geo_city_id","arrival_geo_city_id","search_id","result_id","card_id"}
+        seats=ref.get("seat_numbers")
+        if not isinstance(seats,list) or len(seats)!=1 or not isinstance(seats[0],(str,int)) or isinstance(seats[0],bool) or not str(seats[0]).strip():
+            raise HTTPException(409,"Выберите одно место для взрослого пассажира.")
+    else:
+        raise HTTPException(409,"Автооформление этого транспорта недоступно.")
+    if not required.issubset(ref) or any(ref[k] is None or ref[k]=="" for k in required):
+        raise HTTPException(409,"Туту не вернул все данные оформления. Откройте сайт.")
+    return {k:v for k,v in ref.items() if k in allowed and v is not None}
+
+
+def _booking_offer(payload: dict) -> dict:
+    mode=payload.get("booking_product","avia")
+    ref=payload.get("checkout_ref") or {}
+    return _safe_avia_offer(ref) if mode=="avia" else _safe_ground_offer(ref,mode)
+
+
 def _booking_snapshot(profile: dict, payload: dict) -> dict:
+    mode=payload.get("booking_product","avia")
     summary = payload.get("offer_summary") or {}
     if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None:
         raise HTTPException(409, "Не удалось подтвердить маршрут и цену. Повторите поиск.")
     segments = summary.get("segments") or []
     if not segments or any(not (s.get("from") and s.get("to") and s.get("flight") and s.get("departure_at")) for s in segments):
         raise HTTPException(409, "Не удалось подтвердить все рейсы маршрута. Оформите билет на Туту.")
-    offer = _safe_avia_offer(payload.get("checkout_ref") or {})
+    offer = _booking_offer(payload)
+    if mode != "avia":
+        if len(segments)!=1 or not segments[0].get("carrier") or not summary.get("arrival_at"):
+            raise HTTPException(409,"Не удалось подтвердить перевозчика и весь маршрут. Откройте сайт Туту.")
+        if mode=="rail" and (str(summary.get("car_number"))!=str(offer["car_number"]) or str(summary.get("seat_number"))!=str(offer["seat_numbers"][0]) or summary.get("fare_type")!=offer["fare_type"] or summary.get("gender_type")!=offer.get("gender_type")):
+            raise HTTPException(409,"Место или тариф изменились. Выберите заново.")
     if summary.get("departure_at") != offer["departure_at"]:
         raise HTTPException(409, "Время выбранного предложения изменилось. Повторите поиск.")
     passenger = {**profile["passenger"], "voyager_type": "ADULT"}
     customer = dict(profile["customer"])
-    if (passenger.get("document") or {}).get("document_type") == "RUSSIAN_PASSPORT":
+    if mode=="avia" and (passenger.get("document") or {}).get("document_type") == "RUSSIAN_PASSPORT":
         names = profile.get("avia_names") or {}
         if not names.get("first_name") or not names.get("last_name"):
             raise HTTPException(422, "Туту требует латиницу для авиабилетов. Откройте «Изменить или добавить пассажира», выберите паспорт РФ и сохраните написание для авиабилетов либо оформите на сайте.")
@@ -530,7 +566,7 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
         names = {key: names.get(key) for key in ("first_name", "last_name", "middle_name")}
         passenger.update(names)
         customer.update(names)
-    return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary}
+    return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary, **({"product":mode} if mode!="avia" else {})}
 
 
 def _validate_payment_url(value: str) -> str:
@@ -641,6 +677,7 @@ async def api_context(request: Request):
     }
     if session["purpose"] != "booking":
         return base
+    base["booking_product"]=session["payload"].get("booking_product","avia")
     state = session.get("checkout_state") or "DRAFT"
     if state == "SUCCEEDED" and session.get("result_encrypted"):
         result = _profile_crypto().decrypt(
@@ -708,7 +745,7 @@ async def api_booking_site_link(request: Request):
         raise HTTPException(409, "Оформление уже начато. Проверьте прежнюю бронь.")
     await _require_no_previous_attempt(session)
     ref = session["payload"].get("checkout_ref") or {}
-    _safe_avia_offer(ref)
+    _booking_offer(session["payload"])
     try:
         result = await tutu_mcp.create_checkout_link(ref)
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
@@ -909,7 +946,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         result = await tutu_mcp.register_checkout_passengers(
             passengers=[snapshot["passenger"]],
             customer=snapshot["customer"],
-            avia_offer=snapshot["offer"],
+            **{snapshot.get("product","avia")+"_offer":snapshot["offer"]},
         )
         phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))

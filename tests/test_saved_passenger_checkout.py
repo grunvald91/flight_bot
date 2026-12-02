@@ -781,3 +781,24 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
         finally:
             await engine.dispose()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode",["bus","rail"])
+def test_ground_checkout_uses_cyrillic_and_exact_ref(mode):
+    profile=saved_profile(document_type="RUSSIAN_PASSPORT",document_number="1234567890",expires_at=None)
+    dep="2090-10-01T10:00:00+03:00"
+    summary={"from":"А","to":"Б","departure_at":dep,"arrival_at":"2090-10-01T12:00:00+03:00","price_amount":100,"segments":[{"from":"А","to":"Б","departure_at":dep,"flight":"TEST","carrier":"Тест"}]}
+    if mode=="bus":
+        ref={"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":dep,"passengers":1,"passengers_adult":1,"passengers_child":0}
+    else:
+        ref={"offer_hash":"synthetic","segment_hash":"segment","train_number":"001","departure_at":dep,"departure_geo_point_id":1,"arrival_geo_point_id":2,"departure_station_code":"100","arrival_station_code":"200","car_number":"2","seat_numbers":[5],"fare_type":"REFUNDABLE"}
+        summary.update(car_number="2",seat_number=5,fare_type="REFUNDABLE")
+    payload={"booking_product":mode,"checkout_ref":ref,"offer_summary":summary}
+    web._validate_air_passenger(profile,payload)
+    snapshot=web._booking_snapshot(profile,payload)
+    assert snapshot["product"]==mode and snapshot["offer"]==ref
+    assert snapshot["passenger"]["first_name"]=="ТЕСТ"
+    assert snapshot["customer"]["first_name"]=="ТЕСТ"
+    if mode=="bus": ref["passengers"]=2
+    else: ref["seat_numbers"]=[6]
+    with pytest.raises(HTTPException): web._booking_snapshot(profile,payload)

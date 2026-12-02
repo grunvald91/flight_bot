@@ -25,8 +25,8 @@
     <div id="partyStatus" class="status" role="status"></div>
   </section>
   <section id="bookingCard" class="card hidden">
-    <h2>Проверка перед созданием неоплаченной брони</h2>
-    <div class="notice">Данные выбранного пассажира подставляются автоматически. Проверьте документ, контакты, маршрут и цену. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>
+    <h2 id="bookingHeading">Проверка перед созданием неоплаченной брони</h2>
+    <div id="bookingNotice" class="notice">Данные выбранного пассажира подставляются автоматически. Проверьте документ, контакты, маршрут и цену. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>
     <div id="tripSummary" class="summary"></div>
     <div id="bookingDetails" class="booking-details">
     <h2>Пассажир и получатель билета</h2>
@@ -34,7 +34,7 @@
     <button id="reviewProfile" class="secondary" type="button">Показать данные для сверки</button>
     <button id="editBookingProfile" class="secondary" type="button">Изменить или добавить пассажира</button>
     <div id="passengerSummary" class="summary"></div>
-    <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Я сверил полные паспортные и контактные данные, маршрут, рейс, класс и цену. Разрешаю передать данные в Туту и создать одну неоплаченную бронь.</span></label>
+    <label class="check"><input id="bookingConsent" type="checkbox" disabled><span id="bookingConsentText">Я сверил полные паспортные и контактные данные, маршрут, рейс, класс и цену. Разрешаю передать данные в Туту и создать одну неоплаченную бронь.</span></label>
     <button id="bookingBtn" class="primary" type="button" disabled>Подтвердить и создать бронь</button>
     </div>
     <div id="bookingStatus" class="status" role="status"></div>

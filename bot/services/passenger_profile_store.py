@@ -46,6 +46,11 @@ def _checkout_hash(payload: dict | None) -> str | None:
         "offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at",
         "return_departure_at", "service_class", "passengers_full", "passengers_child", "passengers_infant",
     )
+    mode = payload.get("booking_product", "avia")
+    if mode in {"bus", "rail"}:
+        fields = ("offer_hash", "departure_at", "departure_id", "arrival_id", "passengers", "passengers_adult", "passengers_child") if mode == "bus" else ("offer_hash", "segment_hash", "train_number", "departure_at", "departure_station_code", "arrival_station_code", "car_number", "seat_numbers", "fare_type", "gender_type")
+        normalized = {"product": mode, **{key: ref[key] for key in fields if key in ref}}
+        return _hash(json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
     normalized = {key: ref[key] for key in stable if key in ref}
     normalized.setdefault("passengers_full", 1)
     normalized.setdefault("passengers_child", 0)

@@ -533,3 +533,22 @@ async def test_saved_party_selection_passes_only_counts(monkeypatch):
     consume.assert_awaited_once_with(42,"synthetic-token","avia",day)
     data=await state.get_data()
     assert data["party_counts"]==counts and data["party_token"] is None
+
+
+def test_rail_options_use_group_index_and_skip_gender_and_discounted():
+    car={"service_class":"2","seat_groups":[{"service_class":"2К","fares":[{"fare_type":"REFUNDABLE","price":1000}]},{"service_class":"3Э","is_gender":True,"fares":[{"fare_type":"REFUNDABLE","price":500}]}],
+        "seats":[{"number":1,"group_index":0,"type":"LOWER","gender":"NO_GENDER"},{"number":2,"group_index":1,"type":"LOWER","gender":"FEMALE"}]}
+    options=travel._rail_options(car)
+    assert len(options)==1 and options[0]["seat"]==1 and options[0]["class"]=="2К"
+
+
+@pytest.mark.asyncio
+async def test_register_ground_passengers_sends_exactly_one_source(monkeypatch):
+    from unittest.mock import AsyncMock
+    client=TutuMCPClient()
+    call=AsyncMock(return_value={"pay_url":"synthetic"})
+    monkeypatch.setattr(client,"_call",call)
+    for mode in ("bus","rail"):
+        ref={"offer_hash":"synthetic"}
+        await client.register_checkout_passengers(passengers=[{}],customer={},**{mode+"_offer":ref})
+        call.assert_awaited_with("register_checkout_passengers",{"passengers":[{}],"customer":{},mode+"_offer":ref})

@@ -309,17 +309,21 @@ class TutuMCPClient:
         *,
         passengers: list[dict],
         customer: dict,
-        avia_offer: dict,
+        avia_offer: dict | None = None,
+        bus_offer: dict | None = None,
+        rail_offer: dict | None = None,
     ) -> dict:
-        """Create one unpaid avia booking after a separate explicit confirmation."""
-        return await self._call(
-            "register_checkout_passengers",
-            {
-                "passengers": passengers,
-                "customer": customer,
-                "avia_offer": avia_offer,
-            },
-        )
+        """Prepare a payment cart only after explicit review and confirmation."""
+        sources = {k:v for k,v in (("avia_offer",avia_offer),("bus_offer",bus_offer),("rail_offer",rail_offer)) if v is not None}
+        if len(sources) != 1:
+            raise CheckoutNotSent("exactly_one_offer_required")
+        return await self._call("register_checkout_passengers",{"passengers":passengers,"customer":customer,**sources})
+
+    async def get_rail_seatmap(self, details_ref: dict, *, car_number: str | None = None) -> dict:
+        args = {"details_ref": details_ref, "view": "compact"}
+        if car_number is not None:
+            args["car_number"] = car_number
+        return await self._call("get_rail_seatmap", args)
 
 
 class CheckoutRefCache:
