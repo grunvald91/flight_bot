@@ -706,3 +706,157 @@ def test_crypto_refuses_oversized_checkout_result_before_storage():
     crypto=ProfileCrypto(b"t"*32)
     with pytest.raises(ValueError):
         crypto.encrypt({"value":"x"*70000},owner_id=101,purpose="checkout-result")
+
+
+def test_saved_party_uses_unique_people_and_age_on_travel_date():
+    from datetime import date
+    adult={**saved_profile(birthday="1990-01-01"),"person_id":"adult"}
+    child={**saved_profile(birthday="2024-12-03"),"person_id":"child"}
+    second={**saved_profile(birthday="2024-12-03",document_type="RUSSIAN_PASSPORT",document_number="1234567890"),"person_id":"child"}
+    collection=web._pack_profiles({"primary":adult,"doc1":child,"doc2":second})
+    before=web._party_people(collection,date(2026,12,2))
+    after=web._party_people(collection,date(2026,12,3))
+    assert len(before)==2
+    assert web._party_counts_for_people("avia",before,["adult","child"])=={"adults":1,"children":0,"infants":1}
+    assert web._party_counts_for_people("avia",after,["adult","child"])=={"adults":1,"children":1,"infants":0}
+    assert web._party_counts_for_people("bus",after,["adult","child"])=={"adults":2,"children":0,"infants":0}
+    with pytest.raises(HTTPException): web._party_counts_for_people("avia",after,["child"])
+    with pytest.raises(HTTPException): web._party_counts_for_people("avia",after,["adult","adult"])
+
+
+def test_party_api_returns_no_documents_and_cannot_edit_profiles(monkeypatch):
+    from datetime import date,timedelta
+    adult={**saved_profile(),"person_id":"adult"}
+    child={**saved_profile(birthday=(date.today()-timedelta(days=365*5)).isoformat()),"person_id":"child"}
+    collection=web._pack_profiles({"primary":adult,"doc1":child})
+    day=(date.today()+timedelta(days=2)).isoformat()
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value={"telegram_id":101,"purpose":"party","launch_id":55,"payload":{"mode":"avia","day":day}}))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,3)))
+    save=AsyncMock(return_value=True)
+    monkeypatch.setattr(web,"save_party_counts",save)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            response=await client.get("/api/context")
+            assert response.status_code==200
+            assert set(response.json()["people"][0])=={"id","name","age"}
+            assert "TEST1234" not in response.text and "synthetic@example" not in response.text
+            assert (await client.post("/api/profile/read",json={"profile_id":"primary"})).status_code==403
+            assert (await client.post("/api/party/select",json={"person_ids":["adult","child"],"expected_version":2})).status_code==409
+            assert (await client.post("/api/party/select",json={"person_ids":["adult","child"],"expected_version":3})).status_code==200
+            save.assert_awaited_once_with(101,55,3,{"adults":1,"children":1,"infants":0})
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
+def test_party_bridge_owner_version_and_one_use(monkeypatch):
+    from datetime import date,timedelta
+    from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
+    from database.models import Base
+    from bot.services import passenger_profile_store as store
+    async def run():
+        engine=create_async_engine(os.environ["PROFILE_TEST_DATABASE_URL"])
+        sessions=async_sessionmaker(engine,expire_on_commit=False)
+        monkeypatch.setattr(store,"async_session_maker",sessions)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            owner=90281
+            envelope=ProfileCrypto(b"x"*32).encrypt(saved_profile(),owner_id=owner)
+            version=await store.save_profile_envelope(owner,envelope,expected_version=0)
+            day=(date.today()+timedelta(days=2)).isoformat()
+            token=await store.create_web_launch(owner,"party",{"mode":"avia","day":day})
+            counts={"adults":1,"children":0,"infants":0}
+            assert await store.consume_party_counts(owner,token,"avia",day) is None
+            session=await store.exchange_web_launch(token,owner,"f1"*32,"party-test-session","party-test-csrf")
+            assert session and session["purpose"]=="party"
+            assert not await store.save_party_counts(owner+1,session["launch_id"],version,counts)
+            assert not await store.save_party_counts(owner,session["launch_id"],version+1,counts)
+            assert await store.save_party_counts(owner,session["launch_id"],version,counts)
+            assert await store.consume_party_counts(owner+1,token,"avia",day) is None
+            assert await store.consume_party_counts(owner,token,"bus",day) is None
+            results=await asyncio.gather(store.consume_party_counts(owner,token,"avia",day),store.consume_party_counts(owner,token,"avia",day))
+            assert results.count(counts)==1 and results.count(None)==1
+            assert await store.authenticate_web_session("party-test-session") is None
+            await store.delete_passenger_profile(owner,expected_version=version)
+        finally:
+            await engine.dispose()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode",["bus","rail"])
+def test_ground_checkout_uses_cyrillic_and_exact_ref(mode):
+    profile=saved_profile(document_type="RUSSIAN_PASSPORT",document_number="1234567890",expires_at=None)
+    dep="2090-10-01T10:00:00+03:00"
+    summary={"from":"А","to":"Б","departure_at":dep,"arrival_at":"2090-10-01T12:00:00+03:00","price_amount":100,"segments":[{"from":"А","to":"Б","departure_at":dep,"flight":"TEST","carrier":"Тест"}]}
+    if mode=="bus":
+        ref={"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":dep,"passengers":1,"passengers_adult":1,"passengers_child":0}
+    else:
+        ref={"offer_hash":"synthetic","segment_hash":"segment","train_number":"001","departure_at":dep,"departure_geo_point_id":1,"arrival_geo_point_id":2,"departure_station_code":"100","arrival_station_code":"200","car_number":"2","seat_numbers":[5],"fare_type":"REFUNDABLE"}
+        summary.update(car_number="2",seat_number=5,fare_type="REFUNDABLE")
+    payload={"booking_product":mode,"checkout_ref":ref,"offer_summary":summary}
+    web._validate_air_passenger(profile,payload)
+    snapshot=web._booking_snapshot(profile,payload)
+    assert snapshot["product"]==mode and snapshot["offer"]==ref
+    assert snapshot["passenger"]["first_name"]=="ТЕСТ"
+    assert snapshot["customer"]["first_name"]=="ТЕСТ"
+    if mode=="bus": ref["passengers"]=2
+    else: ref["seat_numbers"]=[6]
+    with pytest.raises(HTTPException): web._booking_snapshot(profile,payload)
+
+
+@pytest.mark.parametrize("mode",["bus","rail"])
+def test_ground_profile_review_and_confirmation_provider_payload(monkeypatch,mode):
+    profile=saved_profile(document_type="RUSSIAN_PASSPORT",document_number="1234567890",expires_at=None)
+    dep="2090-10-01T10:00:00+03:00"
+    summary={"from":"А","to":"Б","departure_at":dep,"arrival_at":"2090-10-01T12:00:00+03:00","price_amount":100,"segments":[{"from":"А","to":"Б","departure_at":dep,"flight":"TEST","carrier":"Тест"}]}
+    if mode=="bus":
+        ref={"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":dep,"passengers":1,"passengers_adult":1,"passengers_child":0}
+    else:
+        ref={"offer_hash":"synthetic","segment_hash":"segment","train_number":"001","departure_at":dep,"departure_geo_point_id":1,"arrival_geo_point_id":2,"departure_station_code":"100","arrival_station_code":"200","car_number":"2","seat_numbers":[5],"fare_type":"REFUNDABLE"}
+        summary.update(car_number="2",seat_number=5,fare_type="REFUNDABLE")
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":{"booking_product":mode,"checkout_ref":ref,"offer_summary":summary}}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(profile,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"x"*32))
+    monkeypatch.setattr(web,"_rate_limit",lambda *args:None)
+    prepared={}
+    async def prepare(launch,owner,fingerprint,version,token_hash):
+        prepared.update(fingerprint=fingerprint,version=version,token_hash=token_hash)
+        return True
+    async def begin(launch,owner,token,fingerprint,version):
+        return prepared["fingerprint"]==fingerprint and prepared["version"]==version and prepared["token_hash"]==web.hashlib_sha256(token)
+    monkeypatch.setattr(web,"prepare_booking",prepare)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    monkeypatch.setattr(web,"finish_booking",AsyncMock())
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            response=await client.post("/api/booking/prepare",json={"profile_id":"primary","review_full":True,"expected_version":1})
+            assert response.status_code==200,response.text
+            assert response.json()["review"]["first_name"]=="ТЕСТ"
+            provider.assert_not_awaited()
+            payload={"confirmed":True,"reviewed_full":True,"profile_id":"primary","confirmation_token":response.json()["confirmation_token"]}
+            assert (await client.post("/api/booking/confirm",json={**payload,"confirmed":False})).status_code==422
+            provider.assert_not_awaited()
+            response=await client.post("/api/booking/confirm",json=payload)
+            assert response.status_code==200,response.text
+            provider.assert_awaited_once_with(passengers=[{**profile["passenger"],"voyager_type":"ADULT"}],customer=profile["customer"],**{mode+"_offer":ref})
+            assert "1234567890" not in response.text
+    asyncio.run(run())
+
+
+def test_ground_recovery_requires_no_active_cart(monkeypatch):
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":{"booking_product":"rail"}}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_rate_limit",lambda *args:None)
+    release=AsyncMock(return_value=True)
+    monkeypatch.setattr(web,"acknowledge_no_previous_booking",release)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            payload={"previous_id":111,"provider_confirmed_no_order":True}
+            assert (await client.post("/api/booking/recover",json=payload)).status_code==409
+            release.assert_not_awaited()
+            assert (await client.post("/api/booking/recover",json={**payload,"provider_confirmed_no_active_cart":True})).status_code==200
+            release.assert_awaited_once_with(123,456,111,ground_cart_cleared=True)
+    asyncio.run(run())

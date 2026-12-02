@@ -1,7 +1,7 @@
 import hashlib
 import json
 import secrets
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import case, delete, exists, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -46,6 +46,11 @@ def _checkout_hash(payload: dict | None) -> str | None:
         "offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at",
         "return_departure_at", "service_class", "passengers_full", "passengers_child", "passengers_infant",
     )
+    mode = payload.get("booking_product", "avia")
+    if mode in {"bus", "rail"}:
+        fields = ("offer_hash", "departure_at", "departure_id", "arrival_id", "passengers", "passengers_adult", "passengers_child") if mode == "bus" else ("offer_hash", "segment_hash", "train_number", "departure_at", "departure_station_code", "arrival_station_code", "car_number", "seat_numbers")
+        normalized = {"product": mode, **{key: ref[key] for key in fields if key in ref}}
+        return _hash(json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
     normalized = {key: ref[key] for key in stable if key in ref}
     normalized.setdefault("passengers_full", 1)
     normalized.setdefault("passengers_child", 0)
@@ -62,8 +67,13 @@ async def create_web_launch(
     *,
     ttl_minutes: int = 10,
 ) -> str:
-    if purpose not in {"profile", "booking"}:
+    if purpose not in {"profile", "booking", "party"}:
         raise ValueError("Unsupported web launch purpose")
+    if purpose == "party":
+        if not isinstance(payload, dict) or set(payload) != {"mode", "day"} or payload["mode"] not in {"avia", "bus", "railway", "etrain"}:
+            raise ValueError("Invalid party launch")
+        if date.fromisoformat(payload["day"]) < date.today():
+            raise ValueError("Invalid departure date")
     raw_token = secrets.token_urlsafe(32)
     now = datetime.utcnow()
     checkout_hash = _checkout_hash(payload)
@@ -176,7 +186,7 @@ async def previous_booking_attempt(telegram_id: int, checkout_hash: str, launch_
         return {"id": row.id, "state": row.checkout_state}
 
 
-async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, previous_id: int) -> bool:
+async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, previous_id: int, *, ground_cart_cleared: bool = False) -> bool:
     """Owner explicitly verified absence with provider; never retry the write here."""
     async with async_session_maker() as session:
         await _lock_owner(session, telegram_id)
@@ -191,6 +201,8 @@ async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, prev
             PassengerWebLaunch.expires_at > now,
         ).with_for_update())
         if launch is None or not launch.checkout_hash or previous_id == launch_id:
+            return False
+        if (launch.payload_json or {}).get("booking_product", "avia") in {"bus", "rail"} and not ground_cart_cleared:
             return False
         result = await session.execute(update(PassengerWebLaunch).where(
             PassengerWebLaunch.id == previous_id,
@@ -487,3 +499,49 @@ async def purge_expired_web_data() -> None:
             )
         )
         await session.commit()
+
+
+async def save_party_counts(owner: int, launch_id: int, version: int, counts: dict) -> bool:
+    """Persist only anonymous counts in the short-lived owner-bound launch."""
+    now = datetime.utcnow()
+    async with async_session_maker() as session:
+        user = await _lock_owner(session, owner)
+        current = await session.scalar(select(PassengerProfile.profile_version).where(PassengerProfile.user_id == user.id))
+        if current != version:
+            return False
+        launch = await session.scalar(select(PassengerWebLaunch).where(
+            PassengerWebLaunch.id == launch_id, PassengerWebLaunch.telegram_id == owner,
+            PassengerWebLaunch.purpose == "party", PassengerWebLaunch.session_hash.is_not(None),
+            PassengerWebLaunch.session_expires_at > now, PassengerWebLaunch.expires_at > now,
+        ).with_for_update())
+        if launch is None:
+            return False
+        launch.payload_json = {**launch.payload_json, "counts": counts, "profile_version": version}
+        await session.commit()
+        return True
+
+
+async def consume_party_counts(owner: int, token: str, mode: str, day: str) -> dict | None:
+    """One-use read. Never decrypt a profile in the Telegram bot process."""
+    now = datetime.utcnow()
+    async with async_session_maker() as session:
+        user = await _lock_owner(session, owner)
+        launch = await session.scalar(select(PassengerWebLaunch).where(
+            PassengerWebLaunch.token_hash == _hash(token), PassengerWebLaunch.telegram_id == owner,
+            PassengerWebLaunch.purpose == "party", PassengerWebLaunch.session_hash.is_not(None),
+            PassengerWebLaunch.session_expires_at > now, PassengerWebLaunch.expires_at > now,
+        ).with_for_update())
+        if launch is None:
+            return None
+        payload = launch.payload_json or {}
+        if payload.get("mode") != mode or payload.get("day") != day or not payload.get("counts"):
+            return None
+        current = await session.scalar(select(PassengerProfile.profile_version).where(PassengerProfile.user_id == user.id))
+        if current != payload.get("profile_version"):
+            await session.delete(launch)
+            await session.commit()
+            return None
+        counts = payload["counts"]
+        await session.delete(launch)
+        await session.commit()
+        return counts

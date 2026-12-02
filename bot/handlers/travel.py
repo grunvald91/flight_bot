@@ -1081,7 +1081,7 @@ def _ground_card(key,payload):
         lines.extend([f"<b>{i+1}. {time} · {price_text}</b>",f"{_ground_label(first.get('from') or leg_from)} → {_ground_label(last.get('to') or leg_to)}",f"{_ground_label(number)} · {carrier}",""])
         url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
         if item.get("checkout_ref") or url:
-            label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
+            label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Купить билет")
             rows.append([InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
     if not payload["offers"]: lines.append("В полученной выдаче нет подтверждённых вариантов для выбранного состава.")
     nav=[]
@@ -1176,6 +1176,11 @@ async def ground_buy(callback: CallbackQuery):
         await callback.answer("Дата поездки прошла. Начните новый поиск.",show_alert=True)
         return
     item=data["offers"][int(parts[2])]
+    mode=data["meta"]["mode"]
+    party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
+    if mode in {"bus","railway"} and party=={"adults":1,"children":0,"infants":0}:
+        if await _ground_checkout_start(callback,data,item):
+            return
     await callback.answer()
     url=_ground_url(item.get("checkout_url"))
     if not url and isinstance(item.get("checkout_ref"),dict) and item["checkout_ref"]:
@@ -1220,12 +1225,23 @@ def _party_card(data):
         rows.append([InlineKeyboardButton(text="−",callback_data=f"party:{nonce}:{field}:minus"),
                      InlineKeyboardButton(text=f"{labels[field]}: {party[field]}",callback_data="calnoop"),
                      InlineKeyboardButton(text="+",callback_data=f"party:{nonce}:{field}:plus")])
+    if data.get("party_token"):
+        from bot.config import PASSENGER_WEBAPP_URL
+        from aiogram.types import WebAppInfo
+        rows.append([InlineKeyboardButton(text="🔐 Выбрать сохранённых пассажиров",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={data['party_token']}"))])
+        rows.append([InlineKeyboardButton(text="✓ Применить выбор",callback_data=f"party:{nonce}:apply"),
+                     InlineKeyboardButton(text="Открыть заново",callback_data=f"party:{nonce}:saved")])
+    else:
+        rows.append([InlineKeyboardButton(text="👥 Из сохранённых профилей",callback_data=f"party:{nonce}:saved")])
     rows.append([InlineKeyboardButton(text=f"🔍 Найти · {sum(party.values())} пасс.",callback_data=f"party:{nonce}:go")])
     rows.append([InlineKeyboardButton(text="⬅️ Изменить дату",callback_data=f"party:{nonce}:back")])
     note={"avia":"Возраст на дату вылета. Младенец без отдельного места; максимум один на взрослого. Лимит поиска бота — 9 человек.",
           "bus":"Детский тариф зависит от перевозчика и возраста на дату поездки. Каждый ребёнок занимает место. До 8 мест.",
           "railway":"API поиска принимает число взрослых мест. Детские тарифы и места без отдельного места уточняются при выборе вагона на Туту.",
           "etrain":"API возвращает расписание и цену одного билета, не проверяет наличие мест для группы. Количество — для вашей поездки."}[mode]
+    if data.get("party_token"): note+="\nОткройте защищённую форму, отметьте людей, затем нажмите «Применить выбор»."
+    if data.get("party_applied") and mode=="bus": note+="\nУкажите количество детских тарифов вручную: уменьшите число взрослых и добавьте детей, если перевозчик допускает такой тариф."
+    if data.get("party_date_changed"): note+="\nДата изменилась: проверьте возрастные категории или выберите сохранённых пассажиров заново."
     text=f"<b>{html.escape(data['party_origin'])} → {html.escape(data['party_destination'])}</b>\n📅 {_fmt_date(data['party_day'])}\n\n<b>Кто поедет?</b>\n{note}"
     return text,InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1237,8 +1253,9 @@ async def start_party_search(message,state,mode,origin,destination,day,owner,*,e
     old=await state.get_data()
     same_route=(old.get("party_mode"),old.get("party_origin"),old.get("party_destination"),old.get("party_owner"),old.get("party_source"))==(mode,origin,destination,owner,source)
     counts=old.get("party_counts") if same_route and _party_valid(mode,old.get("party_counts")) else {"adults":1,"children":0,"infants":0}
+    changed_date=bool(same_route and mode=="avia" and (old.get("party_date_changed") or (old.get("party_applied") and old.get("party_day")!=day)))
     await state.update_data(party_mode=mode,party_origin=origin,party_destination=destination,party_day=day,party_owner=owner,party_source=source,
-                            party_counts=counts,party_nonce=token_urlsafe(7))
+                            party_counts=counts,party_nonce=token_urlsafe(7),party_token=None,party_applied=bool(same_route and old.get("party_applied") and not changed_date),party_date_changed=changed_date)
     await state.set_state(PartySearchStates.choosing_party)
     text,markup=_party_card(await state.get_data())
     if edit:
@@ -1259,11 +1276,44 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
         await callback.answer("Выбор устарел. Начните новый поиск.",show_alert=True)
         return
     mode=data["party_mode"]; party=data["party_counts"]
+    if len(parts)==3 and parts[2] in {"saved","apply"}:
+        from bot.services.passenger_profile_store import has_passenger_profile,create_web_launch,consume_party_counts
+        if not _ground_day(data["party_day"]):
+            await callback.answer("Дата поездки прошла.",show_alert=True)
+            return
+        try:
+            if parts[2]=="saved":
+                if not await has_passenger_profile(callback.from_user.id):
+                    await callback.answer("Нет сохранённых пассажиров. Добавьте их в разделе «Пассажир» или задайте количество вручную.",show_alert=True)
+                    return
+                token=await create_web_launch(callback.from_user.id,"party",{"mode":mode,"day":data["party_day"]})
+                await state.update_data(party_token=token,party_applied=False)
+            else:
+                token=data.get("party_token")
+                result=await consume_party_counts(callback.from_user.id,token,mode,data["party_day"]) if token else None
+                if not _party_valid(mode,result):
+                    await callback.answer("Выбор ещё не подтверждён, устарел или недоступен. Откройте форму либо задайте количество вручную.",show_alert=True)
+                    return
+                await state.update_data(party_counts=result,party_token=None,party_applied=True,party_date_changed=False)
+        except Exception:
+            logger.warning("Saved party selection unavailable; details suppressed")
+            await callback.answer("Не удалось получить выбор. Можно задать количество вручную.",show_alert=True)
+            return
+        await callback.answer()
+        text,markup=_party_card(await state.get_data())
+        await callback.message.edit_text(text,reply_markup=markup)
+        return
     if parts[2]=="back" and len(parts)==3:
         await callback.answer()
         await party_back(callback.message,state,edit=True)
         return
     if parts[2]=="go" and len(parts)==3:
+        if data.get("party_date_changed"):
+            # Explicitly accept the displayed counts only after reminding the
+            # user that the previous profile-derived ages are no longer valid.
+            await state.update_data(party_date_changed=False,party_applied=False)
+            await callback.answer("Дата изменилась. Проверьте состав и нажмите поиск ещё раз либо выберите профили заново.",show_alert=True)
+            return
         if not _ground_day(data.get("party_day")):
             await callback.answer("Дата поездки прошла. Выберите новую.",show_alert=True)
             await party_back(callback.message,state,edit=True)
@@ -1289,7 +1339,7 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
     if not _party_valid(mode,changed):
         await callback.answer("Достигнут лимит или такой состав недоступен.",show_alert=True)
         return
-    await state.update_data(party_counts=changed)
+    await state.update_data(party_counts=changed,party_token=None,party_applied=False,party_date_changed=False)
     await callback.answer()
     text,markup=_party_card(await state.get_data())
     await callback.message.edit_text(text,reply_markup=markup)
@@ -1324,3 +1374,180 @@ async def party_back(message,state,*,edit=False):
         await ground_calendar(message,state,edit=edit)
     else:
         await start_transport_picker(message,state)
+
+
+# Minimal single-adult ground checkout. All passport handling stays in HTTPS form.
+def _ground_trip_summary(item,mode):
+    segments=[s for leg in item.get("legs") or [] if isinstance(leg,dict) for s in leg.get("segments") or [] if isinstance(s,dict)]
+    if len(segments)!=1 or _price(item) is None:
+        return None
+    s=segments[0]
+    def label(value):
+        if isinstance(value,dict):
+            value=value.get("name") or value.get("station_name") or value.get("city_name")
+        return value if isinstance(value,str) and value.strip() else None
+    origin,destination=label(s.get("from")),label(s.get("to"))
+    carrier=label(s.get("carrier") or item.get("carrier"))
+    if not carrier and isinstance(item.get("carriers"),list) and len(item["carriers"])==1:
+        carrier=label(item["carriers"][0])
+    dep=s.get("departure_at") or item.get("departure_at")
+    arr=s.get("arrival_at") or item.get("arrival_at")
+    number=label(s.get("voyage_no") or s.get("train_number") or item.get("number"))
+    if not all((origin,destination,carrier,dep,arr)):
+        return None
+    ref=item.get("checkout_ref") or {}
+    if dep!=ref.get("departure_at"):
+        return None
+    number=number or ("Номер не указан" if mode=="bus" else label(ref.get("train_number")))
+    if not number: return None
+    return {"from":origin,"to":destination,"departure_at":dep,"arrival_at":arr,
+            "price_amount":_price(item),"price_currency":"RUB","carrier":carrier,"service":number,
+            "segments":[{"from":origin,"to":destination,"departure_at":dep,"arrival_at":arr,"flight":number,"carrier":carrier}]}
+
+
+async def _open_ground_profile(callback,ref,summary,mode):
+    from bot.services.passenger_profile_store import create_web_launch
+    from bot.config import PASSENGER_WEBAPP_URL
+    from aiogram.types import WebAppInfo
+    token=await create_web_launch(callback.from_user.id,"booking",{"checkout_ref":ref,"offer_summary":summary,"booking_product":mode})
+    await callback.message.answer("Проверьте поездку и сохранённые данные. После подтверждения Туту подготовит оплату; списания автоматически не будет.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔐 Проверить данные и оформить",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={token}"))]]))
+
+
+def _rail_site_button(item):
+    url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
+    return [InlineKeyboardButton(text="Выбрать место на Туту",url=url)] if url else []
+
+
+async def _ground_checkout_start(callback,data,item):
+    mode=data["meta"]["mode"]
+    ref=item.get("checkout_ref")
+    summary=_ground_trip_summary(item,"bus" if mode=="bus" else "rail")
+    if not isinstance(ref,dict) or not summary:
+        return False
+    if mode=="bus":
+        if not all(ref.get(k) is not None and ref[k]!="" for k in ("offer_hash","departure_id","arrival_id","departure_at")) or (ref.get("passengers"),ref.get("passengers_adult"),ref.get("passengers_child"))!=(1,1,0):
+            return False
+        await callback.answer()
+        try:
+            await _open_ground_profile(callback,ref,summary,"bus")
+        except Exception:
+            logger.warning("Bus profile launch failed; details suppressed")
+            await callback.message.answer("Не удалось открыть форму. Повторите поиск или оформите на Туту.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[_rail_site_button(item)]) if _rail_site_button(item) else None)
+        return True
+    details=item.get("details_ref")
+    if not isinstance(details,dict) or not all(ref.get(k) for k in ("offer_hash","segment_hash","train_number","departure_geo_point_id","arrival_geo_point_id","departure_station_code","arrival_station_code")):
+        return False
+    await callback.answer("Загружаю вагоны…")
+    try:
+        seatmap=await tutu_mcp.get_rail_seatmap(details)
+        cars=[c for c in seatmap.get("cars",[]) if isinstance(c,dict) and c.get("car_number") is not None]
+        if seatmap.get("seatmap_status")!="ok" or not cars:
+            raise ValueError("No accessible seat map")
+        # No passport details, only offer and car IDs; owner-bound existing cache.
+        key=tutu_search_cache.put({"offers":[item],"meta":{**data["meta"],"mode":"railway"},"rail_cars":cars,"rail_summary":summary})
+        rows=[[InlineKeyboardButton(text="Вагон "+str(c["car_number"])+" · "+str(c.get("service_class") or ""),callback_data=f"railcar:{key}:{i}")] for i,c in enumerate(cars[:40])]
+        if _rail_site_button(item): rows.append(_rail_site_button(item))
+        await callback.message.answer("Выберите вагон. Затем выберите конкретное место и тариф.",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    except Exception:
+        logger.warning("Rail seat map unavailable; details suppressed")
+        rows=[_rail_site_button(item)] if _rail_site_button(item) else []
+        await callback.message.answer("Схема мест недоступна в боте. Выберите место на Туту; наличие билетов не исключено.",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+    return True
+
+
+def _rail_owned(callback,key):
+    if not _private_callback(callback): return None
+    data=tutu_search_cache.get(key)
+    meta=(data or {}).get("meta") or {}
+    if meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=callback.message.chat.id or meta.get("mode")!="railway" or not _ground_day(meta.get("departure_date")):
+        return None
+    return data
+
+
+def _rail_options(car):
+    # Avoid gender-dependent compartments in this minimal path: choose them on site.
+    groups=car.get("seat_groups") or []
+    options=[]
+    for seat in car.get("seats") or []:
+        if not isinstance(seat,dict) or seat.get("number") is None: continue
+        idx=seat.get("group_index")
+        if type(idx) is not int or not 0<=idx<len(groups): continue
+        group=groups[idx]
+        if not isinstance(group,dict) or group.get("is_gender") or seat.get("gender") not in (None,"NO_GENDER","UNDEFINED"): continue
+        for fare in group.get("fares") or []:
+            if not isinstance(fare,dict) or fare.get("discounted") or fare.get("fare_type") not in {"REFUNDABLE","NON_REFUNDABLE"}: continue
+            p=fare.get("price")
+            if isinstance(p,dict): price=_price({"price":p})
+            else:
+                try: price=float(p) if not isinstance(p,bool) else None
+                except (ValueError,TypeError): price=None
+                if price is not None and (not math.isfinite(price) or price<=0): price=None
+            if price is None: continue
+            options.append({"seat":seat["number"],"type":seat.get("type") or "","fare_type":fare["fare_type"],"price":price,"class":group.get("service_class") or car.get("service_class")})
+    return options
+
+
+@router.callback_query(F.data.startswith("railcar:"))
+async def rail_car(callback:CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=_rail_owned(callback,parts[1]) if len(parts)==3 else None
+    if not data or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])>2 or int(parts[2])>=len(data.get("rail_cars",[])):
+        await callback.answer("Выбор устарел. Повторите поиск.",show_alert=True); return
+    await callback.answer("Загружаю места…")
+    item=data["offers"][0]
+    number=str(data["rail_cars"][int(parts[2])]["car_number"])
+    try:
+        result=await tutu_mcp.get_rail_seatmap(item["details_ref"],car_number=number)
+        car=next(c for c in result.get("cars",[]) if str(c.get("car_number"))==number)
+        options=_rail_options(car) if result.get("seatmap_status")=="ok" else []
+        if not options: raise ValueError("No supported fares")
+        key=tutu_search_cache.put({"offers":[item],"meta":data["meta"],"rail_summary":data["rail_summary"],"rail_car":number,"rail_options":options})
+        text,markup=_rail_seats_card(key,number,options,0,item)
+        await callback.message.edit_text(text,reply_markup=markup)
+    except Exception:
+        rows=[_rail_site_button(item)] if _rail_site_button(item) else []
+        await callback.message.answer("Не удалось получить подходящие места и тарифы. Выберите место на Туту.",reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+
+
+def _rail_seats_card(key,number,options,page,item):
+    start=page*8
+    rows=[]
+    for i,op in enumerate(options[start:start+8],start):
+        kind={"LOWER":"нижнее","UPPER":"верхнее","SIDE_LOWER":"боковое нижнее","SIDE_UPPER":"боковое верхнее","SEDENTARY":"сидячее"}.get(op["type"],op["type"])
+        fare="возвратный" if op["fare_type"]=="REFUNDABLE" else "невозвратный"
+        rows.append([InlineKeyboardButton(text=f"{op['seat']} · {kind} · {fare} · {op['price']:.2f} ₽",callback_data=f"railseat:{key}:{i}")])
+    nav=[]
+    if page: nav.append(InlineKeyboardButton(text="←",callback_data=f"railseats:{key}:{page-1}"))
+    if start+8<len(options): nav.append(InlineKeyboardButton(text="→",callback_data=f"railseats:{key}:{page+1}"))
+    if nav: rows.append(nav)
+    if _rail_site_button(item): rows.append(_rail_site_button(item))
+    return f"Вагон {html.escape(number)}. Выберите место и тариф. Цены схемы предварительные, итог с сервисным сбором — в корзине Туту.",InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data.startswith("railseats:"))
+async def rail_seats_page(callback:CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=_rail_owned(callback,parts[1]) if len(parts)==3 else None
+    if not data or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])>3 or int(parts[2])*8>=len(data.get("rail_options",[])):
+        await callback.answer("Страница недоступна.",show_alert=True); return
+    await callback.answer()
+    text,markup=_rail_seats_card(parts[1],data["rail_car"],data["rail_options"],int(parts[2]),data["offers"][0])
+    await callback.message.edit_text(text,reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("railseat:"))
+async def rail_seat(callback:CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=_rail_owned(callback,parts[1]) if len(parts)==3 else None
+    if not data or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])>4 or int(parts[2])>=len(data.get("rail_options",[])):
+        await callback.answer("Выбор устарел.",show_alert=True); return
+    choice=data["rail_options"][int(parts[2])]
+    ref={**data["offers"][0]["checkout_ref"],"car_number":data["rail_car"],"seat_numbers":[choice["seat"]],"fare_type":choice["fare_type"]}
+    ref.pop("gender_type",None)
+    summary={**data["rail_summary"],"car_number":data["rail_car"],"seat_number":choice["seat"],"fare_type":choice["fare_type"],"service_class":choice["class"],"price_amount":choice["price"],"price_preliminary":True}
+    await callback.answer()
+    try: await _open_ground_profile(callback,ref,summary,"rail")
+    except Exception:
+        logger.warning("Rail profile launch failed; details suppressed")
+        await callback.message.answer("Не удалось открыть форму. Повторите поиск или выберите место на Туту.")

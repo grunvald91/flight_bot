@@ -500,3 +500,55 @@ async def test_party_counts_preserved_when_changing_date():
 def test_ground_datetime_shows_arrival_day_and_keeps_provider_local_time():
     assert travel._ground_datetime("2090-10-02T03:05:00+05:00")=="02.10 03:05"
     assert travel._ground_datetime(None)=="время не указано"
+
+
+@pytest.mark.asyncio
+async def test_saved_party_selection_passes_only_counts(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    from bot.services import passenger_profile_store as store
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    day=(date.today()+timedelta(days=1)).isoformat()
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
+    await travel.start_party_search(message,state,"avia","AER","MOW",day,42,edit=True)
+    data=await state.get_data()
+    monkeypatch.setattr(store,"has_passenger_profile",AsyncMock(return_value=True))
+    monkeypatch.setattr(store,"create_web_launch",AsyncMock(return_value="synthetic-token"))
+    counts={"adults":2,"children":1,"infants":0}
+    consume=AsyncMock(return_value=counts)
+    monkeypatch.setattr(store,"consume_party_counts",consume)
+    callback=SimpleNamespace(message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock(),data=f"party:{data['party_nonce']}:saved")
+    await travel.change_party(callback,state)
+    assert (await state.get_data())["party_token"]=="synthetic-token"
+    callback.data=f"party:{data['party_nonce']}:apply"
+    callback.from_user.id=99
+    await travel.change_party(callback,state)
+    consume.assert_not_awaited()
+    callback.from_user.id=42
+    await travel.change_party(callback,state)
+    consume.assert_awaited_once_with(42,"synthetic-token","avia",day)
+    data=await state.get_data()
+    assert data["party_counts"]==counts and data["party_token"] is None
+
+
+def test_rail_options_use_group_index_and_skip_gender_and_discounted():
+    car={"service_class":"2","seat_groups":[{"service_class":"2К","fares":[{"fare_type":"REFUNDABLE","price":1000}]},{"service_class":"3Э","is_gender":True,"fares":[{"fare_type":"REFUNDABLE","price":500}]}],
+        "seats":[{"number":1,"group_index":0,"type":"LOWER","gender":"NO_GENDER"},{"number":2,"group_index":1,"type":"LOWER","gender":"FEMALE"}]}
+    options=travel._rail_options(car)
+    assert len(options)==1 and options[0]["seat"]==1 and options[0]["class"]=="2К"
+
+
+@pytest.mark.asyncio
+async def test_register_ground_passengers_sends_exactly_one_source(monkeypatch):
+    from unittest.mock import AsyncMock
+    client=TutuMCPClient()
+    call=AsyncMock(return_value={"pay_url":"synthetic"})
+    monkeypatch.setattr(client,"_call",call)
+    for mode in ("bus","rail"):
+        ref={"offer_hash":"synthetic"}
+        await client.register_checkout_passengers(passengers=[{}],customer={},**{mode+"_offer":ref})
+        call.assert_awaited_with("register_checkout_passengers",{"passengers":[{}],"customer":{},mode+"_offer":ref})

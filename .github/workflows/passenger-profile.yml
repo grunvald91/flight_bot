@@ -113,7 +113,14 @@ jobs:
                           child = {"first_name":"ТЕСТ","last_name":"РЕБЁНОК","birthday":"2085-01-01","sex":"MALE","voyager_type":"CHILD","document":{"document_type":"BIRTH_CERTIFICATE","number":"II-МЮ-123456"}}
                           bus = {"passengers":[child],"customer":args["customer"],"bus_offer":{"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":"2090-10-01","passengers":1,"passengers_adult":0,"passengers_child":1}}
                           assert validator.is_valid(bus), "Synthetic child document arguments do not match live input schema"
+                          adult = {"first_name":"ТЕСТ","last_name":"ПАССАЖИР","birthday":"1990-01-01","sex":"MALE","voyager_type":"ADULT","document":{"document_type":"RUSSIAN_PASSPORT","number":"0000000000"}}
+                          bus["passengers"]=[adult]
+                          bus["bus_offer"].update(passengers_adult=1,passengers_child=0)
+                          assert validator.is_valid(bus), "Adult bus payload does not match live input schema"
+                          rail={"passengers":[adult],"customer":args["customer"],"rail_offer":{"offer_hash":"synthetic","segment_hash":"synthetic","train_number":"001","departure_at":"2090-10-01","departure_geo_point_id":1,"arrival_geo_point_id":2,"departure_station_code":"100","arrival_station_code":"200","car_number":"1","seat_numbers":[1],"fare_type":"REFUNDABLE"}}
+                          assert validator.is_valid(rail), "Rail seat registration payload does not match live input schema"
                           tools = {t.name:t for t in result.tools}
+                          assert Draft202012Validator(tools["get_rail_seatmap"].inputSchema).is_valid({"details_ref":{"departure_station_code":"100","arrival_station_code":"200","departure_at":"2090-10-01","train_number":"001"},"car_number":"1","view":"compact"}), "Seatmap schema changed"
                           common = {"origin":"Москва","destination":"Казань","departure_date":"2090-10-01","page":1,"page_size":5,"sort":"price_asc","view":"compact"}
                           for name,counts in [
                               ("search_avia",{"adults":2,"children":1,"infants":1,"service_class":"Y","direct_only":False}),
