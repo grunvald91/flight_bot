@@ -169,6 +169,7 @@
     $('loading').classList.add('hidden');
     $('profileCard').classList.remove('hidden');
     if (context.purpose !== 'booking') return;
+    $('pageTitle').textContent='Покупка билета';
     $('pageLead').textContent='Проверьте выбранный билет. Данные передаются в Туту только после вашего подтверждения.';
     $('profileCard').classList.toggle('hidden',context.has_profile && !editorOpen);
     $('existingCard').classList.toggle('hidden',!context.has_profile || !editorOpen);
@@ -181,6 +182,7 @@
       $('editBookingProfile').classList.add('hidden'); $('ordinaryCheckout').classList.add('hidden');
     }
     $('bookingCard').classList.remove('hidden');
+    $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state));
     renderTrip(context.offer_summary || {});
     if (context.booking_state === 'SUCCEEDED') { showPayment(context.booking_result); return; }
     if (context.booking_state === 'UNKNOWN') {
@@ -373,10 +375,10 @@
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
       $('editBookingProfile').classList.add('hidden'); $('ordinaryCheckout').classList.add('hidden');
-      context.booking_state='SUCCEEDED'; showPayment(result);
+      context.booking_state='SUCCEEDED'; $('bookingDetails').classList.add('hidden'); showPayment(result);
     } catch(err) {
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
-      context.booking_state='UNKNOWN'; $('ordinaryCheckout').classList.add('hidden');
+      context.booking_state='UNKNOWN'; $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
       setStatus('bookingStatus',err.message+' Откройте оформление заново, чтобы проверить состояние брони.','error');
     }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
