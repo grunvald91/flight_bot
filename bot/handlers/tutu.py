@@ -111,7 +111,7 @@ async def tutu_date(message: Message, state: FSMContext):
 
 
 async def _run_tutu_search(message: Message, origin: str, destination: str, departure_date: str,
-                           owner_id: int | None = None, compare_url: str | None = None) -> bool:
+                           owner_id: int | None = None, compare_url: bool = False) -> bool:
     await message.answer(
         f"Ищу на Туту: <b>{html.escape(origin)} → {html.escape(destination)}</b> "
         f"на {_format_date(departure_date)}…"
@@ -146,14 +146,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
                    "Найдено прямых: 0 среди полученных предложений.")
     coverage_note = ("\n⚠️ Выдача Туту неполная: другие прямые рейсы могут не попасть в список. "
                      "Смотрите все результаты на сайте Туту." if meta.get("complete") is False else "")
-    await message.answer(
-        f"<b>Туту: {html.escape(str(resolved_from))} → {html.escape(str(resolved_to))}</b>\n"
-        f"Найдено вариантов: {total}. {direct_line}\n"
-        "Сначала прямые; сортировку по цене можно выбрать под карточкой. "
-        "Цена в карточке — итог за 1 взрослого."
-        f"{coverage_note}",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Сравнить цены на Aviasales", url=compare_url)]]) if compare_url else None,
-    )
+
 
     for source_index, offer in enumerate(offers):
         offer["_source_index"] = source_index
@@ -161,19 +154,27 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     scope = {"owner_id": owner_id if owner_id is not None else
              getattr(getattr(message, "from_user", None), "id", None),
              "chat_id": getattr(getattr(message, "chat", None), "id", None)}
-    payload["meta"] = {**meta, "kind": "tutu", **scope}
+    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "compare_fares": compare_url, **scope}
     search_key = tutu_search_cache.put(payload)
     archive_saved = True
     try:
         discovery_archive.put(search_key, {
             "offers": offers,
             "booking_summaries": [_booking_summary(offer) for offer in offers],
-            "meta": {"origin": origin, "departure_date": departure_date,
+            "meta": {"origin": origin, "destination": destination, "compare_fares": compare_url, "departure_date": departure_date,
                      "kind": "tutu", **scope},
         })
     except Exception:
         archive_saved = False
         logger.exception("Could not archive Tutu results")
+    await message.answer(
+        f"<b>Туту: {html.escape(str(resolved_from))} → {html.escape(str(resolved_to))}</b>\n"
+        f"Найдено вариантов: {total}. {direct_line}\n"
+        "Сначала прямые; сортировку по цене можно выбрать под карточкой. "
+        "Цена в карточке — итог за 1 взрослого."
+        f"{coverage_note}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Сравнить цены на Aviasales", callback_data=f"tutufare:{search_key}")]]) if compare_url else None,
+    )
     ordered = _sort_offers(offers, "stops")
     if archive_saved and await send_offers_widget(
         message.bot, message.chat.id, search_key,
@@ -656,3 +657,19 @@ def _format_offer(offer: dict) -> str:
         f"↩️ {refund_text}; {change_text}"
         f"{review_line}"
     )
+
+
+@router.callback_query(F.data.startswith("tutufare:"))
+async def cb_compare_aviasales(callback: CallbackQuery):
+    key = callback.data.split(":", 1)[1]
+    payload = tutu_search_cache.get(key) or discovery_archive.get(key)
+    meta = (payload or {}).get("meta") or {}
+    if (not callback.message or meta.get("kind") != "tutu" or not meta.get("compare_fares")
+            or meta.get("owner_id") != callback.from_user.id
+            or meta.get("chat_id") != callback.message.chat.id):
+        await callback.answer("Поиск недоступен. Начните новый.", show_alert=True)
+        return
+    await callback.answer()
+    from bot.handlers.search import _do_search
+    await _do_search(callback.message, meta["origin"], meta["destination"], meta["departure_date"],
+                     owner_id=callback.from_user.id, prefer_tutu=False)
