@@ -113,17 +113,25 @@ def test_archive_keeps_provider_link_for_selected_flight(tmp_path):
 
 @pytest.mark.asyncio
 async def test_calendar_search_reuses_message(monkeypatch):
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    from bot.handlers import travel
     run=AsyncMock()
     monkeypatch.setattr(search,"_do_search",run)
-    state=SimpleNamespace(get_data=AsyncMock(return_value={"origin":"AER","destination":"MOW"}),clear=AsyncMock())
-    message=SimpleNamespace(edit_text=AsyncMock())
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    await state.set_state(search.SearchStates.choosing_date)
+    await state.update_data(origin="AER",destination="MOW",search_calendar_id=123)
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
     callback=SimpleNamespace(data=f"caldate:search:{DAY}",message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock())
     await search.cb_search_calendar_date(callback,state)
     run.assert_not_awaited()
-    from bot.handlers.travel import PartySearchStates
-    assert await state.get_state()==PartySearchStates.choosing_party.state
-    assert (await state.get_data())["party_day"]==DAY
-    message.edit_text.assert_not_awaited()
+    data=await state.get_data()
+    assert await state.get_state()==travel.PartySearchStates.choosing_party.state
+    assert data["party_day"]==DAY
+    callback.data=f"party:{data['party_nonce']}:go"
+    await travel.change_party(callback,state)
+    run.assert_awaited_once_with(message,"AER","MOW",DAY,owner_id=42,replace=True,prefer_tutu=True,party={"adults":1,"children":0,"infants":0})
 
 
 @pytest.mark.asyncio

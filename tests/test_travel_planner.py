@@ -412,3 +412,24 @@ async def test_provider_avia_and_bus_receive_group_counts(monkeypatch):
     assert (args["adults"],args["children"],args["infants"])==(2,2,1)
     await client.search_bus("Москва","Казань","2090-01-01",adults=2,children=2)
     assert call.call_args.args[1]["children"]==2
+
+
+@pytest.mark.asyncio
+async def test_tutu_group_search_preserves_airport_names(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    from bot.handlers import tutu
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    day=(date.today()+timedelta(days=1)).isoformat()
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
+    await travel.start_party_search(message,state,"avia","Шереметьево","Стамбул",day,42,edit=True,source="tutu")
+    data=await state.get_data()
+    run=AsyncMock(return_value=True)
+    monkeypatch.setattr(tutu,"_run_tutu_search",run)
+    callback=SimpleNamespace(message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock(),data=f"party:{data['party_nonce']}:go")
+    await travel.change_party(callback,state)
+    run.assert_awaited_once_with(message,"Шереметьево","Стамбул",day,owner_id=42,progress_message=message,party={"adults":1,"children":0,"infants":0})

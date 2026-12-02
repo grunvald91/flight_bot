@@ -1067,7 +1067,7 @@ def _ground_card(key,payload):
         if item.get("checkout_ref") or url:
             label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
             rows.append([InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
-    if not payload["offers"]: lines.append("В полученной выдаче нет вариантов.")
+    if not payload["offers"]: lines.append("В полученной выдаче нет подтверждённых вариантов для выбранного состава.")
     nav=[]
     if meta["page"]>1: nav.append(InlineKeyboardButton(text="← Назад",callback_data=f"groundpage:{key}:prev"))
     if meta["has_next"]: nav.append(InlineKeyboardButton(text="Далее →",callback_data=f"groundpage:{key}:next"))
@@ -1097,6 +1097,11 @@ async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page
         items=raw.get("offers")
         if not isinstance(items,list): raise ValueError("Unexpected search response")
         offers=[item for item in items if isinstance(item,dict)][:GROUND_PAGE_SIZE]
+        if mode=="bus" and sum(party.values())>1:
+            def matching_bus(item):
+                ref=item.get("checkout_ref") or {}
+                return isinstance(ref,dict) and (ref.get("passengers"),ref.get("passengers_adult"),ref.get("passengers_child"))==(sum(party.values()),party["adults"],party["children"])
+            offers=[item for item in offers if matching_bus(item)]
         meta=raw.get("meta") or {}
         # The provider paginates. A full page may have a successor; do not claim a total without metadata.
         has_next=len(items)>=GROUND_PAGE_SIZE
@@ -1199,9 +1204,9 @@ def _party_card(data):
     return text,InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def start_party_search(message,state,mode,origin,destination,day,owner,*,edit=False):
+async def start_party_search(message,state,mode,origin,destination,day,owner,*,edit=False,source="search"):
     if mode not in {*GROUND_MODES,"avia"} or not _ground_day(day): return
-    await state.update_data(party_mode=mode,party_origin=origin,party_destination=destination,party_day=day,party_owner=owner,
+    await state.update_data(party_mode=mode,party_origin=origin,party_destination=destination,party_day=day,party_owner=owner,party_source=source,
                             party_counts={"adults":1,"children":0,"infants":0},party_nonce=token_urlsafe(7))
     await state.set_state(PartySearchStates.choosing_party)
     text,markup=_party_card(await state.get_data())
@@ -1230,7 +1235,12 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
     if parts[2]=="go" and len(parts)==3:
         await state.clear()
         await callback.answer()
-        if mode=="avia":
+        if mode=="avia" and data.get("party_source")=="tutu":
+            from bot.handlers.tutu import _run_tutu_search
+            await callback.message.edit_text("Ищу билеты на Туту…",reply_markup=None)
+            if not await _run_tutu_search(callback.message,data["party_origin"],data["party_destination"],data["party_day"],owner_id=callback.from_user.id,progress_message=callback.message,party=party):
+                await callback.message.edit_text("Туту не вернул подтверждённые предложения на выбранный состав. Повторите поиск.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Новый поиск",callback_data="tutu:start")]]))
+        elif mode=="avia":
             from bot.handlers.search import _do_search
             await _do_search(callback.message,data["party_origin"],data["party_destination"],data["party_day"],
                              owner_id=callback.from_user.id,replace=True,prefer_tutu=True,party=party)
@@ -1253,7 +1263,17 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
 async def party_back(message,state,*,edit=False):
     data=await state.get_data()
     mode=data.get("party_mode")
-    if mode=="avia":
+    if mode=="avia" and data.get("party_source")=="tutu":
+        from bot.states.search import TutuSearchStates
+        await state.set_state(TutuSearchStates.choosing_date)
+        await state.update_data(tutu_origin=data["party_origin"],tutu_destination=data["party_destination"])
+        if edit:
+            await message.edit_text("Выберите дату вылета:",reply_markup=calendar_keyboard("tutu"))
+            card=message
+        else:
+            card=await message.answer("Выберите дату вылета:",reply_markup=calendar_keyboard("tutu"))
+        await state.update_data(tutu_calendar_id=getattr(card,"message_id",None))
+    elif mode=="avia":
         from bot.handlers.search import SearchStates, open_route_calendar
         if edit:
             await open_route_calendar(message,state,data["party_origin"],data["party_destination"])

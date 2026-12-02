@@ -71,10 +71,11 @@ async def tutu_destination(message: Message, state: FSMContext):
         return
     await state.update_data(tutu_destination=destination)
     await state.set_state(TutuSearchStates.choosing_date)
-    await message.answer(
+    card=await message.answer(
         "Выберите дату вылета в календаре. При желании дату можно ввести вручную:",
         reply_markup=calendar_keyboard("tutu"),
     )
+    await state.update_data(tutu_calendar_id=getattr(card,"message_id",None))
 
 
 @router.callback_query(F.data.startswith("caldate:tutu:"))
@@ -83,13 +84,14 @@ async def tutu_calendar_date(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     origin = data.get("tutu_origin")
     destination = data.get("tutu_destination")
-    if not origin or not destination:
-        await callback.answer("Поиск устарел. Начните заново.", show_alert=True)
+    from bot.handlers.travel import _ground_day
+    if not origin or not destination or not _ground_day(departure_date) or (data.get("tutu_calendar_id") is not None and data["tutu_calendar_id"]!=getattr(callback.message,"message_id",None)):
+        await callback.answer("Поиск устарел или дата недоступна. Начните заново.", show_alert=True)
         return
     if getattr(callback.message.chat,"type",None)=="private" and callback.message.chat.id==callback.from_user.id:
         from bot.handlers.travel import start_party_search
         await callback.answer()
-        await start_party_search(callback.message,state,"avia",origin,destination,departure_date,callback.from_user.id,edit=True)
+        await start_party_search(callback.message,state,"avia",origin,destination,departure_date,callback.from_user.id,edit=True,source="tutu")
         return
     await state.clear()
     await callback.message.edit_text(
@@ -103,14 +105,15 @@ async def tutu_calendar_date(callback: CallbackQuery, state: FSMContext):
 @router.message(TutuSearchStates.choosing_date)
 async def tutu_date(message: Message, state: FSMContext):
     departure_date = _parse_date((message.text or "").strip())
-    if not departure_date:
-        await message.answer("Не удалось распознать дату. Пример: <code>01.10</code>")
+    from bot.handlers.travel import _ground_day
+    if not _ground_day(departure_date):
+        await message.answer("Введите дату не раньше сегодняшней. Пример: <code>01.10</code>")
         return
 
     data = await state.get_data()
     if getattr(message.chat,"type",None)=="private" and message.chat.id==message.from_user.id:
         from bot.handlers.travel import start_party_search
-        await start_party_search(message,state,"avia",data["tutu_origin"],data["tutu_destination"],departure_date,message.from_user.id)
+        await start_party_search(message,state,"avia",data["tutu_origin"],data["tutu_destination"],departure_date,message.from_user.id,source="tutu")
         return
     await state.clear()
     await _run_tutu_search(
@@ -412,7 +415,7 @@ def _carousel_keyboard(
             rows.append([InlineKeyboardButton(text="🎟 Купить билет", web_app=WebAppInfo(url=booking_url))])
         else:
             rows.append([InlineKeyboardButton(
-                text="🎟 Оформить на Туту",
+                text="🎟 Купить билет" if _supports_saved_checkout(offer) else "🎟 Оформить на Туту",
                 callback_data=f"tutubuychoice:{search_key}:{index}:{sort_mode}",
             )])
 

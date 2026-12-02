@@ -191,7 +191,7 @@ async def cb_search_calendar_date(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Выберите действительную будущую дату.", show_alert=True)
         return
     await callback.answer()
-    if getattr(callback.message.chat,"type",None)=="private" and callback.message.chat.id==callback.from_user.id:
+    if getattr(getattr(callback.message,"chat",None),"type",None)=="private" and callback.message.chat.id==callback.from_user.id:
         from bot.handlers.travel import start_party_search
         await start_party_search(callback.message,state,"avia",origin,destination,date_str,callback.from_user.id,edit=True)
         return
