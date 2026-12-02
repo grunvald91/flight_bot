@@ -268,13 +268,15 @@ async def send_offer_actions(bot, chat_id: int, key: str, index: int, kind: str)
             rank = next((i for i, offer in enumerate(ordered) if offer is selected), None)
         if rank is None:
             return
-        buy = f"tutulink:{key}:{rank}:price"
-        profile = f"tutuprofile:{key}:{rank}:price"
+        buy = f"tutubuychoice:{key}:{rank}:price"
+        profile = None
     await bot.send_message(
         chat_id,
         "🎟 Выбранный билет. Перед оплатой проверьте цену, условия и наличие на Туту.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔗 Открыть оформление на Туту", callback_data=buy)],
-            [InlineKeyboardButton(text="👤 С моим пассажиром", callback_data=profile)],
-        ]),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=(
+            [[InlineKeyboardButton(text="🎟 Купить билет", callback_data=buy)]] if profile is None else [
+                [InlineKeyboardButton(text="🔗 Открыть оформление на Туту", callback_data=buy)],
+                [InlineKeyboardButton(text="👤 С моим пассажиром", callback_data=profile)],
+            ]
+        )),
     )
