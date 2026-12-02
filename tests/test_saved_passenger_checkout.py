@@ -745,3 +745,39 @@ def test_party_api_returns_no_documents_and_cannot_edit_profiles(monkeypatch):
             assert (await client.post("/api/party/select",json={"person_ids":["adult","child"],"expected_version":3})).status_code==200
             save.assert_awaited_once_with(101,55,3,{"adults":1,"children":1,"infants":0})
     asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
+def test_party_bridge_owner_version_and_one_use(monkeypatch):
+    from datetime import date,timedelta
+    from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
+    from database.models import Base
+    from bot.services import passenger_profile_store as store
+    async def run():
+        engine=create_async_engine(os.environ["PROFILE_TEST_DATABASE_URL"])
+        sessions=async_sessionmaker(engine,expire_on_commit=False)
+        monkeypatch.setattr(store,"async_session_maker",sessions)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            owner=90281
+            envelope=ProfileCrypto(b"x"*32).encrypt(saved_profile(),owner_id=owner)
+            version=await store.save_profile_envelope(owner,envelope,expected_version=0)
+            day=(date.today()+timedelta(days=2)).isoformat()
+            token=await store.create_web_launch(owner,"party",{"mode":"avia","day":day})
+            counts={"adults":1,"children":0,"infants":0}
+            assert await store.consume_party_counts(owner,token,"avia",day) is None
+            session=await store.exchange_web_launch(token,owner,"e"*64,"party-test-session","party-test-csrf")
+            assert session and session["purpose"]=="party"
+            assert not await store.save_party_counts(owner+1,session["launch_id"],version,counts)
+            assert not await store.save_party_counts(owner,session["launch_id"],version+1,counts)
+            assert await store.save_party_counts(owner,session["launch_id"],version,counts)
+            assert await store.consume_party_counts(owner+1,token,"avia",day) is None
+            assert await store.consume_party_counts(owner,token,"bus",day) is None
+            results=await asyncio.gather(store.consume_party_counts(owner,token,"avia",day),store.consume_party_counts(owner,token,"avia",day))
+            assert results.count(counts)==1 and results.count(None)==1
+            assert await store.authenticate_web_session("party-test-session") is None
+            await store.delete_passenger_profile(owner,expected_version=version)
+        finally:
+            await engine.dispose()
+    asyncio.run(run())
