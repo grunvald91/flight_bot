@@ -216,6 +216,28 @@
     invalidateConfirmation();
     csrf=(await api('api/session/csrf',{method:'POST',body:'{}'})).csrf;
     context=await api('api/context',{method:'GET'});
+    if (context.purpose==='party') {
+      $('loading').classList.add('hidden');
+      $('profileCard').classList.add('hidden');
+      $('existingCard').classList.add('hidden');
+      $('bookingCard').classList.add('hidden');
+      $('pageTitle').textContent='Выбор пассажиров';
+      $('pageLead').textContent='Документы остаются в защищённом хранилище. В бот передаётся только количество пассажиров.';
+      $('partyCard').classList.remove('hidden');
+      $('partyTrip').textContent='Возраст на дату поездки: '+fmtDate(context.day);
+      $('partyNote').textContent=context.mode==='avia'?'Категория определяется на дату вылета. Условия сопровождения уточняйте у перевозчика.':context.mode==='bus'?'Детский тариф зависит от перевозчика. После возврата в бот уточните количество детских тарифов вручную.':context.mode==='railway'?'Каждый выбранный пассажир учитывается как место. Детский тариф и поездку без отдельного места уточните при оформлении.':'Поиск показывает тариф одного билета.';
+      const box=$('partyPeople'); box.textContent='';
+      for (const p of context.people || []) {
+        const label=document.createElement('label'); label.className='check';
+        const input=document.createElement('input'); input.type='checkbox'; input.value=p.id;
+        const span=document.createElement('span'); span.textContent=p.name+' · '+p.age+' лет';
+        label.append(input,span); box.appendChild(label);
+        input.addEventListener('change',()=>{$('partyApply').disabled=!box.querySelector('input:checked');});
+      }
+      if (!context.people?.length) setStatus('partyStatus','Нет сохранённых пассажиров. Вернитесь в бот и задайте количество вручную.');
+      return;
+    }
+    $('partyCard').classList.add('hidden');
     renderProfiles(preferred);
     $('loading').classList.add('hidden');
     $('profileCard').classList.remove('hidden');
@@ -500,6 +522,19 @@
       }
     }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
+  });
+
+  $('partyApply').addEventListener('click', async () => {
+    if (profileBusy || context?.purpose!=='party') return;
+    const ids=Array.from($('partyPeople').querySelectorAll('input:checked'),el=>el.value);
+    if (!ids.length) return;
+    profileBusy=true; $('partyApply').disabled=true;
+    try {
+      await api('api/party/select',{method:'POST',body:JSON.stringify({person_ids:ids,expected_version:context.profile_version})});
+      setStatus('partyStatus','Выбор сохранён. Вернитесь в бот и нажмите «Применить выбор».','ok');
+      if (tg?.close) tg.close();
+    } catch(err) { setStatus('partyStatus',err.message,'error'); }
+    finally { profileBusy=false; $('partyApply').disabled=false; }
   });
 
   $('payLink').addEventListener('click', e => {

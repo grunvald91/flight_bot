@@ -30,6 +30,7 @@ from bot.services.passenger_profile_store import (
     purge_expired_web_data,
     rotate_session_csrf,
     save_profile_envelope,
+    save_party_counts,
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
 from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
@@ -87,6 +88,11 @@ class ProfileInput(BaseModel):
 class ProfileWrite(ProfileInput):
     profile_id: str | None = None  # None adds a document.
     document_for: str | None = None  # Explicit link to another document of the same passenger.
+    expected_version: int
+
+
+class PartySelection(BaseModel):
+    person_ids: list[str]
     expected_version: int
 
 
@@ -419,6 +425,38 @@ def _selected_profile(collection: dict, profile_id: str) -> dict:
     return profile
 
 
+def _party_people(collection: dict | None, day: date) -> list[dict]:
+    people = {}
+    for key, profile in _profiles(collection).items():
+        person = _person_key(key, profile)
+        passenger = profile["passenger"]
+        age = _age_on(date.fromisoformat(passenger["birthday"]), day)
+        if age < 0:
+            continue
+        if person not in people:
+            people[person] = {"id": person, "name": f"{passenger['first_name']} {passenger['last_name'][:1]}.", "age": age}
+    return list(people.values())
+
+
+def _party_counts_for_people(mode: str, people: list[dict], ids: list[str]) -> dict:
+    by_id = {p["id"]: p for p in people}
+    if not ids or len(ids) != len(set(ids)) or any(key not in by_id for key in ids):
+        raise HTTPException(422, "Выберите пассажиров без повторов")
+    if len(ids) > (8 if mode == "bus" else 9):
+        raise HTTPException(422, "Превышено допустимое число пассажиров")
+    ages = [by_id[key]["age"] for key in ids]
+    if mode == "avia":
+        counts = {"adults": sum(a >= 12 for a in ages), "children": sum(2 <= a < 12 for a in ages), "infants": sum(a < 2 for a in ages)}
+        if not counts["adults"] or counts["infants"] > counts["adults"]:
+            raise HTTPException(422, "Выберите пассажира от 12 лет; не более одного младенца на взрослого тарифа. Условия сопровождения уточняйте у перевозчика.")
+        return counts
+    if mode not in {"bus", "railway", "etrain"}:
+        raise HTTPException(422, "Вид транспорта недоступен")
+    # Rail supports only adult-seat search; bus child-fare thresholds vary.
+    # Return seat counts conservatively; the bot lets the user adjust fares.
+    return {"adults": len(ages), "children": 0, "infants": 0}
+
+
 async def _write_collection(owner: int, profiles: dict, expected_version: int, launch_id: int) -> int:
     try:
         envelope = _profile_crypto().encrypt(_pack_profiles(profiles), owner_id=owner)
@@ -586,6 +624,14 @@ async def _require_no_previous_attempt(session: dict) -> None:
 async def api_context(request: Request):
     session = await _session(request)
     loaded = await _load_profile(session["telegram_id"])
+    if session["purpose"] == "party":
+        payload = session["payload"]
+        day = date.fromisoformat(payload["day"])
+        if day < date.today():
+            raise HTTPException(409, "Дата поездки прошла. Начните новый поиск.")
+        return {"purpose": "party", "mode": payload["mode"], "day": payload["day"],
+                "people": _party_people(loaded[0] if loaded else None, day),
+                "profile_version": loaded[1] if loaded else 0}
     base = {
         "purpose": session["purpose"],
         "has_profile": loaded is not None,
@@ -614,6 +660,24 @@ async def api_context(request: Request):
     if not loaded:
         return {**base, "booking_state": "NEEDS_PROFILE", "offer_summary": session["payload"].get("offer_summary")}
     return {**base, "booking_state": "DRAFT", "offer_summary": session["payload"].get("offer_summary")}
+
+
+@app.post("/api/party/select")
+async def api_party_select(data: PartySelection, request: Request):
+    session = await _session(request, csrf=True, rate_limit=True)
+    if session["purpose"] != "party":
+        raise HTTPException(403, "Откройте выбор пассажиров из поиска.")
+    payload = session["payload"]
+    day = date.fromisoformat(payload["day"])
+    if day < date.today():
+        raise HTTPException(409, "Дата поездки прошла.")
+    loaded = await _load_profile(session["telegram_id"])
+    if not loaded or loaded[1] != data.expected_version:
+        raise HTTPException(409, "Профили изменились. Откройте выбор заново.")
+    counts = _party_counts_for_people(payload["mode"], _party_people(loaded[0], day), data.person_ids)
+    if not await save_party_counts(session["telegram_id"], session["launch_id"], loaded[1], counts):
+        raise HTTPException(409, "Сессия истекла или профили изменились. Откройте выбор заново.")
+    return {"ok": True}
 
 
 @app.post("/api/session/csrf")
@@ -702,6 +766,8 @@ def hashlib_sha256(value: str) -> str:
 @app.post("/api/profile")
 async def api_save_profile(data: ProfileWrite, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
+    if session["purpose"] == "party":
+        raise HTTPException(403, "Изменение и чтение документов недоступны в режиме выбора пассажиров.")
     owner = session["telegram_id"]
     loaded = await _load_profile(owner)
     profiles = _profiles(loaded[0] if loaded else None)
@@ -762,6 +828,8 @@ async def api_save_profile(data: ProfileWrite, request: Request):
 @app.post("/api/profile/read")
 async def api_read_profile(data: ProfileSelection, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
+    if session["purpose"] == "party":
+        raise HTTPException(403, "Изменение и чтение документов недоступны в режиме выбора пассажиров.")
     loaded = await _load_profile(session["telegram_id"])
     if not loaded:
         raise HTTPException(404, "Пассажир не найден")
@@ -771,6 +839,8 @@ async def api_read_profile(data: ProfileSelection, request: Request):
 @app.post("/api/profile/remove")
 async def api_remove_profile(data: ProfileRemoval, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
+    if session["purpose"] == "party":
+        raise HTTPException(403, "Изменение и чтение документов недоступны в режиме выбора пассажиров.")
     owner = session["telegram_id"]
     loaded = await _load_profile(owner)
     if not loaded or loaded[1] != data.expected_version:
@@ -790,6 +860,8 @@ async def api_remove_profile(data: ProfileRemoval, request: Request):
 @app.delete("/api/profile")
 async def api_delete_profile(data: DeleteProfiles, request: Request, response: Response):
     session = await _session(request, csrf=True, rate_limit=True)
+    if session["purpose"] == "party":
+        raise HTTPException(403, "Изменение и чтение документов недоступны в режиме выбора пассажиров.")
     _rate_limit(f"delete-user:{session['telegram_id']}", 4)
     try:
         deleted = await delete_passenger_profile(session["telegram_id"], expected_version=data.expected_version, launch_id=session["launch_id"])

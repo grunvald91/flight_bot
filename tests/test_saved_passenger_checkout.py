@@ -706,3 +706,42 @@ def test_crypto_refuses_oversized_checkout_result_before_storage():
     crypto=ProfileCrypto(b"t"*32)
     with pytest.raises(ValueError):
         crypto.encrypt({"value":"x"*70000},owner_id=101,purpose="checkout-result")
+
+
+def test_saved_party_uses_unique_people_and_age_on_travel_date():
+    from datetime import date
+    adult={**saved_profile(birthday="1990-01-01"),"person_id":"adult"}
+    child={**saved_profile(birthday="2024-12-03"),"person_id":"child"}
+    second={**saved_profile(birthday="2024-12-03",document_type="RUSSIAN_PASSPORT",document_number="1234567890"),"person_id":"child"}
+    collection=web._pack_profiles({"primary":adult,"doc1":child,"doc2":second})
+    before=web._party_people(collection,date(2026,12,2))
+    after=web._party_people(collection,date(2026,12,3))
+    assert len(before)==2
+    assert web._party_counts_for_people("avia",before,["adult","child"])=={"adults":1,"children":0,"infants":1}
+    assert web._party_counts_for_people("avia",after,["adult","child"])=={"adults":1,"children":1,"infants":0}
+    assert web._party_counts_for_people("bus",after,["adult","child"])=={"adults":2,"children":0,"infants":0}
+    with pytest.raises(HTTPException): web._party_counts_for_people("avia",after,["child"])
+    with pytest.raises(HTTPException): web._party_counts_for_people("avia",after,["adult","adult"])
+
+
+def test_party_api_returns_no_documents_and_cannot_edit_profiles(monkeypatch):
+    from datetime import date,timedelta
+    adult={**saved_profile(),"person_id":"adult"}
+    child={**saved_profile(birthday=(date.today()-timedelta(days=365*5)).isoformat()),"person_id":"child"}
+    collection=web._pack_profiles({"primary":adult,"doc1":child})
+    day=(date.today()+timedelta(days=2)).isoformat()
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value={"telegram_id":101,"purpose":"party","launch_id":55,"payload":{"mode":"avia","day":day}}))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,3)))
+    save=AsyncMock(return_value=True)
+    monkeypatch.setattr(web,"save_party_counts",save)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            response=await client.get("/api/context")
+            assert response.status_code==200
+            assert set(response.json()["people"][0])=={"id","name","age"}
+            assert "TEST1234" not in response.text and "synthetic@example" not in response.text
+            assert (await client.post("/api/profile/read",json={"profile_id":"primary"})).status_code==403
+            assert (await client.post("/api/party/select",json={"person_ids":["adult","child"],"expected_version":2})).status_code==409
+            assert (await client.post("/api/party/select",json={"person_ids":["adult","child"],"expected_version":3})).status_code==200
+            save.assert_awaited_once_with(101,55,3,{"adults":1,"children":1,"infants":0})
+    asyncio.run(run())
