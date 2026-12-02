@@ -110,7 +110,7 @@
 
   function renderPassenger(profile) {
     const box=$('passengerSummary'); box.textContent='';
-    if (!profile) { addLine(box,'Профиль','Не заполнен — сохраните данные выше'); return; }
+    if (!profile) { addLine(box,'Профиль','Не заполнен — сохраните данные в форме'); return; }
     addLine(box,'Пассажир',profile.name);
     addLine(box,'Год рождения',profile.birth_year);
     addLine(box,'Документ',(profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ ':'Загранпаспорт ')+profile.document);
@@ -147,6 +147,7 @@
     $('bookingConsent').disabled=true;
     $('bookingBtn').disabled=true;
     $('reviewProfile').classList.remove('hidden');
+    ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
   }
 
   // Do not leave an opened passport review on a backgrounded Mini App.
@@ -188,7 +189,7 @@
     }
     if (context.booking_state === 'NEEDS_PROFILE') {
       renderPassenger(null);
-      setStatus('bookingStatus','Сначала сохраните профиль пассажира выше.');
+      setStatus('bookingStatus','Сохраните профиль пассажира в форме ниже или оформите на сайте.');
       return;
     }
     renderPassenger((context.profiles || []).find(p=>p.id===$('bookingProfile').value));
@@ -197,7 +198,7 @@
 
   async function prepareReview() {
     if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state) || document.visibilityState==='hidden') return;
-    const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true;
+    const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const requestId=reviewRequest;
     try {
@@ -209,7 +210,7 @@
       $('reviewProfile').classList.add('hidden');
       setStatus('bookingStatus','Сверьте полные данные и подтвердите оформление.');
     } catch(err) { setStatus('bookingStatus',err.message,'error'); }
-    finally { profileBusy=wasBusy; $('reviewProfile').disabled=false; }
+    finally { profileBusy=wasBusy; $('reviewProfile').disabled=false; $('bookingProfile').disabled=false; }
   }
   $('reviewProfile').addEventListener('click', () => { if (!profileBusy) prepareReview(); });
   $('bookingProfile').addEventListener('change', () => {
@@ -265,6 +266,28 @@
       for (const [key,value] of Object.entries(result.profile)) if (form.elements[key]) form.elements[key].value=value ?? '';
       syncExpiry();
       $('profileHeading').textContent='Изменить пассажира';
+    } catch(err) { setStatus('profileStatus',err.message,'error'); }
+    finally { profileBusy=false; }
+  });
+  $('addDocument').addEventListener('click', async () => {
+    if (bookingInFlight || profileBusy || !context) return;
+    profileBusy=true; invalidateConfirmation();
+    const id=$('profileSelect').value;
+    const requestId=++editorRequest;
+    try {
+      const result=await api('api/profile/read',{method:'POST',body:JSON.stringify({profile_id:id})});
+      if (requestId!==editorRequest || id!==$('profileSelect').value) return;
+      if (result.profile_version!==context.profile_version) throw new Error('Список изменился. Откройте форму заново.');
+      resetEditor();
+      const form=$('profileForm');
+      for (const [key,value] of Object.entries(result.profile)) {
+        if (form.elements[key] && !['document_type','document_number','expires_at'].includes(key)) form.elements[key].value=value ?? '';
+      }
+      form.elements.document_type.value=result.profile.document_type==='FOREIGN_PASSPORT'?'RUSSIAN_PASSPORT':'FOREIGN_PASSPORT';
+      syncExpiry();
+      $('profileHeading').textContent='Добавить другой паспорт';
+      setStatus('profileStatus','Проверьте написание имени для нового документа, введите его номер и сохраните.');
+      form.elements.document_number.focus();
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
     finally { profileBusy=false; }
   });
@@ -348,7 +371,7 @@
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
       $('editBookingProfile').classList.add('hidden'); $('ordinaryCheckout').classList.add('hidden');
-      showPayment(result);
+      context.booking_state='SUCCEEDED'; showPayment(result);
     } catch(err) {
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
       context.booking_state='UNKNOWN'; $('ordinaryCheckout').classList.add('hidden');
