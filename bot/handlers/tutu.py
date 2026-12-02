@@ -445,7 +445,8 @@ def _carousel_keyboard(
 
     if compare_fares:
         rows.append([InlineKeyboardButton(text="Сравнить цены на Aviasales", callback_data=f"tutufare:{search_key}")])
-    search_url = offer.get("search_results_url") or checkout_ref.get("search_results_url")
+    from bot.handlers.travel import _ground_url
+    search_url = _ground_url(offer.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
     if search_url:
         rows.append([InlineKeyboardButton(text="Все результаты на сайте Туту", url=search_url)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -535,6 +536,7 @@ async def cb_tutu_buy(callback: CallbackQuery):
 
 async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
     """Build a provider link on explicit click; do not re-search or book here."""
+    from bot.handlers.travel import _ground_url
     await callback.answer("Готовлю ссылку Туту…")
     try:
         result = await tutu_mcp.create_checkout_link(checkout_ref)
@@ -549,7 +551,7 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
     if kind == "deeplink_parts" and result.get("checkout_parts"):
         rows = []
         for part in result["checkout_parts"]:
-            url = part.get("checkout_url")
+            url = _ground_url(part.get("checkout_url"))
             if url:
                 label = f"Билет {part.get('ticket', len(rows) + 1)} из {part.get('of', '?')}"
                 rows.append([InlineKeyboardButton(text=label, url=url)])
@@ -560,8 +562,8 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
             )
             return
 
-    checkout_url = result.get("checkout_url")
-    fallback_url = result.get("search_results_url") or checkout_ref.get("search_results_url")
+    checkout_url = _ground_url(result.get("checkout_url"))
+    fallback_url = _ground_url(result.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
     rows = []
     if checkout_url:
         rows.append([InlineKeyboardButton(text="Перейти к оформлению на Туту", url=checkout_url)])
@@ -577,7 +579,7 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
     )
     if kind == "search_redirect":
         note = "Откроется страница результатов Туту — выберите нужный рейс там."
-    await callback.message.answer(note, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await callback.message.answer(note, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),disable_web_page_preview=True)
 
 
 def _format_date(value: str) -> str:

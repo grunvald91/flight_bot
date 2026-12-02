@@ -474,3 +474,29 @@ async def test_ground_page_invalidates_old_result_buttons(monkeypatch):
     assert travel.tutu_search_cache.get(key) is None
     await travel.ground_page(callback)
     assert run.await_count==1
+
+
+@pytest.mark.asyncio
+async def test_party_counts_preserved_when_changing_date():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    day=date.today()+timedelta(days=1)
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
+    await travel.start_party_search(message,state,"avia","AER","MOW",day.isoformat(),42,edit=True)
+    party={"adults":2,"children":1,"infants":1}
+    await state.update_data(party_counts=party)
+    await travel.party_back(message,state,edit=True)
+    await travel.start_party_search(message,state,"avia","AER","MOW",(day+timedelta(days=1)).isoformat(),42,edit=True)
+    assert (await state.get_data())["party_counts"]==party
+    await travel.start_party_search(message,state,"avia","AER","LED",day.isoformat(),42,edit=True)
+    assert (await state.get_data())["party_counts"]=={"adults":1,"children":0,"infants":0}
+
+
+def test_ground_datetime_shows_arrival_day_and_keeps_provider_local_time():
+    assert travel._ground_datetime("2090-10-02T03:05:00+05:00")=="02.10 03:05"
+    assert travel._ground_datetime(None)=="время не указано"

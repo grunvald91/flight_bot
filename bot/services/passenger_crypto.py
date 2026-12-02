@@ -11,6 +11,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 SCHEMA_VERSION = 3
 PREFIX = b"PP3"
+# A collection can contain up to 27 documents; per-field AEAD and repeated
+# field paths make the encrypted representation larger than plain JSON.
+MAX_PROFILE_ENVELOPE = 256 * 1024
+MAX_RESULT_ENVELOPE = 64 * 1024
 
 
 def _encode(data: bytes) -> str:
@@ -91,7 +95,7 @@ class ProfileCrypto:
 
     @staticmethod
     def metadata(envelope: bytes) -> dict:
-        if not isinstance(envelope, bytes) or not envelope.startswith(PREFIX) or len(envelope) > 65536:
+        if not isinstance(envelope, bytes) or not envelope.startswith(PREFIX) or len(envelope) > MAX_PROFILE_ENVELOPE:
             raise ValueError("Unsupported passenger profile envelope; explicit migration required")
         try:
             data = json.loads(envelope[len(PREFIX):])
@@ -102,6 +106,8 @@ class ProfileCrypto:
                     or data["purpose"] not in {"passenger-profile", "checkout-result"}
                     or not isinstance(data["fields"], dict) or not data["fields"]):
                 raise ValueError("Invalid encrypted profile metadata")
+            if data["purpose"] == "checkout-result" and len(envelope) > MAX_RESULT_ENVELOPE:
+                raise ValueError("Checkout result too large")
             if len(_decode(data["wrapped_dek"])) < 28:
                 raise ValueError("Invalid wrapped key")
             return data
@@ -146,9 +152,12 @@ class ProfileCrypto:
         manifest = {"profile_id": profile_id, "purpose": purpose, "fields": fields}
         wrapped = wrap_nonce + AESGCM(self._keys[self.kek_id]).encrypt(
             wrap_nonce, dek, self._dek_aad(owner_id, manifest))
-        return PREFIX + _canonical({"schema": SCHEMA_VERSION, "profile_id": profile_id,
+        envelope = PREFIX + _canonical({"schema": SCHEMA_VERSION, "profile_id": profile_id,
                                     "kek_id": self.kek_id, "wrapped_dek": _encode(wrapped),
                                     "fields": fields, "purpose": purpose})
+        # Never return a ciphertext that the store or decryptor will reject.
+        self.metadata(envelope)
+        return envelope
 
     def decrypt(self, envelope: bytes, *, owner_id: int, purpose: str = "passenger-profile") -> dict:
         data = self.metadata(envelope)

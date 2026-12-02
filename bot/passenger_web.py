@@ -420,7 +420,10 @@ def _selected_profile(collection: dict, profile_id: str) -> dict:
 
 
 async def _write_collection(owner: int, profiles: dict, expected_version: int, launch_id: int) -> int:
-    envelope = _profile_crypto().encrypt(_pack_profiles(profiles), owner_id=owner)
+    try:
+        envelope = _profile_crypto().encrypt(_pack_profiles(profiles), owner_id=owner)
+    except ValueError:
+        raise HTTPException(422, "Не удалось сохранить коллекцию документов. Проверьте объём данных.") from None
     try:
         return await save_profile_envelope(owner, envelope, expected_version=expected_version, launch_id=launch_id)
     except ValueError:

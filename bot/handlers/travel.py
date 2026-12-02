@@ -1040,6 +1040,15 @@ def _ground_url(value):
     return None
 
 
+def _ground_datetime(value):
+    # Local date and clock time from provider, not the bot server's time zone.
+    try:
+        stamp=datetime.fromisoformat(str(value).replace("Z","+00:00"))
+        return stamp.strftime("%d.%m %H:%M")
+    except (ValueError,TypeError):
+        return "время не указано"
+
+
 def _ground_label(value):
     if isinstance(value,dict):
         value=value.get("name") or value.get("station_name") or value.get("city_name") or value.get("city")
@@ -1064,7 +1073,7 @@ def _ground_card(key,payload):
         price=_price(item)
         number=first.get("voyage_no") or first.get("train_number") or item.get("number")
         carrier=_ground_label(first.get("carrier") or item.get("carrier"))
-        time=f"{html.escape(_fmt_time(dep)[:50])} → {html.escape(_fmt_time(arr)[:50])}"
+        time=f"{html.escape(_ground_datetime(dep))} → {html.escape(_ground_datetime(arr))}"
         leg_from=next((leg.get("from") for leg in item.get("legs") or [] if isinstance(leg,dict)),None)
         leg_to=next((leg.get("to") for leg in reversed(item.get("legs") or []) if isinstance(leg,dict)),None)
         price_text = ("цена не указана" if price is None else
@@ -1222,9 +1231,14 @@ def _party_card(data):
 
 
 async def start_party_search(message,state,mode,origin,destination,day,owner,*,edit=False,source="search"):
-    if mode not in {*GROUND_MODES,"avia"} or not _ground_day(day): return
+    if mode not in {*GROUND_MODES,"avia"} or not _ground_day(day):
+        await message.answer("Дата поездки недоступна. Выберите новую дату.")
+        return
+    old=await state.get_data()
+    same_route=(old.get("party_mode"),old.get("party_origin"),old.get("party_destination"),old.get("party_owner"),old.get("party_source"))==(mode,origin,destination,owner,source)
+    counts=old.get("party_counts") if same_route and _party_valid(mode,old.get("party_counts")) else {"adults":1,"children":0,"infants":0}
     await state.update_data(party_mode=mode,party_origin=origin,party_destination=destination,party_day=day,party_owner=owner,party_source=source,
-                            party_counts={"adults":1,"children":0,"infants":0},party_nonce=token_urlsafe(7))
+                            party_counts=counts,party_nonce=token_urlsafe(7))
     await state.set_state(PartySearchStates.choosing_party)
     text,markup=_party_card(await state.get_data())
     if edit:
@@ -1250,6 +1264,10 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
         await party_back(callback.message,state,edit=True)
         return
     if parts[2]=="go" and len(parts)==3:
+        if not _ground_day(data.get("party_day")):
+            await callback.answer("Дата поездки прошла. Выберите новую.",show_alert=True)
+            await party_back(callback.message,state,edit=True)
+            return
         await state.clear()
         await callback.answer()
         if mode=="avia" and data.get("party_source")=="tutu":

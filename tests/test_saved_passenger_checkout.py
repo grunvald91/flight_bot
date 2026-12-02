@@ -677,3 +677,32 @@ def test_add_birth_certificate_and_link_passport_api(monkeypatch):
             assert removed.status_code==200
             assert web._profiles(current["collection"])["primary"]["person_id"]==profiles[key]["person_id"]
     asyncio.run(run())
+
+
+def test_full_family_collection_encrypts_and_roundtrips():
+    # Worst-case realistic permitted field lengths, 9 people × 3 documents.
+    profiles={}
+    for i in range(9):
+        for j,kind in enumerate(("FOREIGN_PASSPORT","RUSSIAN_PASSPORT","BIRTH_CERTIFICATE")):
+            russian=kind!="FOREIGN_PASSPORT"
+            doc=("X"*20+str(i)) if j==0 else f"{i:010d}" if j==1 else f"II-МЮ-{i:06d}"
+            profile=saved_profile(first_name=("Я" if russian else "A")*60,
+                last_name=("Ю" if russian else "B")*60,middle_name=("Ё" if russian else "C")*60,
+                document_type=kind,document_number=doc,expires_at="2099-01-01" if j==0 else None,
+                avia_first_name="A"*60 if russian else None,avia_last_name="B"*60 if russian else None,
+                avia_middle_name="C"*60 if russian else None,email="x"*230+"@example.invalid")
+            profile["person_id"]=f"{i:032x}"
+            key="primary" if i==j==0 else f"{i*3+j:032x}"
+            profiles[key]=profile
+    crypto=ProfileCrypto(b"t"*32)
+    collection=web._pack_profiles(profiles)
+    envelope=crypto.encrypt(collection,owner_id=101)
+    assert len(profiles)==27 and len(envelope)>65536
+    assert crypto.decrypt(envelope,owner_id=101)==collection
+    assert len({web._person_key(k,v) for k,v in web._profiles(collection).items()})==9
+
+
+def test_crypto_refuses_oversized_checkout_result_before_storage():
+    crypto=ProfileCrypto(b"t"*32)
+    with pytest.raises(ValueError):
+        crypto.encrypt({"value":"x"*70000},owner_id=101,purpose="checkout-result")

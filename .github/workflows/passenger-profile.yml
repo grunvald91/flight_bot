@@ -113,7 +113,18 @@ jobs:
                           child = {"first_name":"ТЕСТ","last_name":"РЕБЁНОК","birthday":"2085-01-01","sex":"MALE","voyager_type":"CHILD","document":{"document_type":"BIRTH_CERTIFICATE","number":"II-МЮ-123456"}}
                           bus = {"passengers":[child],"customer":args["customer"],"bus_offer":{"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":"2090-10-01","passengers":1,"passengers_adult":0,"passengers_child":1}}
                           assert validator.is_valid(bus), "Synthetic child document arguments do not match live input schema"
-                          print("Synthetic document payloads match the live input schema; no booking called.")
+                          tools = {t.name:t for t in result.tools}
+                          common = {"origin":"Москва","destination":"Казань","departure_date":"2090-10-01","page":1,"page_size":5,"sort":"price_asc","view":"compact"}
+                          for name,counts in [
+                              ("search_avia",{"adults":2,"children":1,"infants":1,"service_class":"Y","direct_only":False}),
+                              ("search_bus",{"adults":2,"children":1}),
+                              ("search_rail",{"passengers":3}),
+                              ("search_etrain",{}),
+                          ]:
+                              schema = Draft202012Validator(tools[name].inputSchema)
+                              for sort in ("price_asc","duration_asc"):
+                                  assert schema.is_valid({**common,**counts,"sort":sort}), f"Review live {name} search schema"
+                          print("Synthetic family document and group search payloads match the live tool schemas; no booking called.")
           asyncio.run(main())
           PY
 
