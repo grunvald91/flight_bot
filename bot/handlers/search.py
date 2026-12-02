@@ -20,21 +20,101 @@ from bot.utils.formatters import format_date_short, format_date_full, format_tim
 from bot.keyboards.common_kb import watch_price_button, search_input_keyboard
 from bot.services.discovery_archive import discovery_archive
 from bot.keyboards.calendar_kb import calendar_keyboard
+from database.crud import get_recent_air_routes, save_air_route_search
 
 logger = logging.getLogger(__name__)
 
 router = Router()
 
 
+RECENT_ROUTE_LIMIT = 5
+
+
+async def _recent_routes(owner_id: int) -> list[tuple[str, str]]:
+    routes = []
+    try:
+        routes.extend(await get_recent_air_routes(owner_id, limit=RECENT_ROUTE_LIMIT * 3))
+    except Exception:
+        logger.warning("Could not read recent routes; details suppressed")
+    if len(routes) < RECENT_ROUTE_LIMIT:
+        try:
+            routes.extend(await asyncio.to_thread(discovery_archive.recent_air_routes, owner_id, RECENT_ROUTE_LIMIT))
+        except Exception:
+            logger.warning("Could not read archived routes; details suppressed")
+    unique = []
+    for origin, destination in routes:
+        if not all(isinstance(code, str) and _IATA.fullmatch(code) for code in (origin, destination)) or origin == destination:
+            continue
+        if (origin, destination) not in unique:
+            unique.append((origin, destination))
+        if len(unique) >= RECENT_ROUTE_LIMIT:
+            break
+    return unique
+
+
+def _origin_prompt() -> str:
+    return ("<b>Поиск авиабилетов</b>\n\n"
+            "Введите город вылета (название или IATA код):\n"
+            "Например: <code>Москва</code> или <code>MOW</code>")
+
+
 @router.message(Command("search"))
-async def cmd_search(message: Message, state: FSMContext):
+async def cmd_search(message: Message, state: FSMContext, *, owner_id: int | None = None):
     await state.clear()
     await state.set_state(SearchStates.choosing_origin)
-    await message.answer(
-        "<b>Поиск авиабилетов</b>\n\n"
-        "Введите город вылета (название или IATA код):\n"
-        "Например: <code>Москва</code> или <code>MOW</code>",
-        reply_markup=search_input_keyboard(),
+    owner = owner_id if owner_id is not None else getattr(message.from_user, "id", None)
+    if getattr(message.chat, "type", None) == "private" and owner == message.chat.id:
+        routes = await _recent_routes(owner)
+        if routes:
+            nonce = token_urlsafe(8)
+            await state.update_data(recent_picker=nonce, recent_owner=owner,
+                                    recent_routes=[list(route) for route in routes])
+            rows = [[InlineKeyboardButton(
+                text=f"{city_resolver.get_city_name(origin)} ({origin}) → {city_resolver.get_city_name(destination)} ({destination})",
+                callback_data=f"recentroute:{nonce}:{index}")]
+                for index, (origin, destination) in enumerate(routes)]
+            rows.append([InlineKeyboardButton(text="➕ Новый маршрут", callback_data=f"recentroute:{nonce}:new")])
+            await message.answer("<b>Поиск авиабилетов</b>\n\nВыберите недавний маршрут или введите новый город вылета:",
+                                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+            return
+    await message.answer(_origin_prompt(), reply_markup=search_input_keyboard())
+
+
+@router.callback_query(F.data.startswith("recentroute:"))
+async def cb_recent_route(callback: CallbackQuery, state: FSMContext):
+    parts = (callback.data or "").split(":")
+    data = await state.get_data()
+    if (len(parts) != 3 or await state.get_state() != SearchStates.choosing_origin.state
+            or not data.get("recent_picker") or parts[1] != data["recent_picker"]
+            or not callback.message or callback.message.chat.type != "private"
+            or callback.message.chat.id != callback.from_user.id
+            or data.get("recent_owner") != callback.from_user.id):
+        await callback.answer("Этот выбор маршрута устарел. Начните новый поиск.", show_alert=True)
+        return
+    if parts[2] == "new":
+        await state.update_data(recent_picker=None, recent_routes=[], recent_owner=None)
+        await callback.answer()
+        await callback.message.edit_text(_origin_prompt(), reply_markup=None)
+        return
+    routes = data.get("recent_routes") or []
+    if not parts[2].isdigit() or len(parts[2]) > 2 or int(parts[2]) >= len(routes):
+        await callback.answer("Маршрут недоступен. Начните новый поиск.", show_alert=True)
+        return
+    origin, destination = routes[int(parts[2])]
+    if not _IATA.fullmatch(origin) or not _IATA.fullmatch(destination) or origin == destination:
+        await callback.answer("Маршрут недоступен. Начните новый поиск.", show_alert=True)
+        return
+    origin_name = city_resolver.get_city_name(origin)
+    dest_name = city_resolver.get_city_name(destination)
+    await state.update_data(origin=origin, origin_name=origin_name, destination=destination,
+                            dest_name=dest_name, recent_picker=None, recent_routes=[], recent_owner=None,
+                            from_recent_route=True)
+    await state.set_state(SearchStates.choosing_date)
+    await callback.answer()
+    await callback.message.edit_text(
+        f"Маршрут: <b>{html.escape(origin_name)} ({origin}) → {html.escape(dest_name)} ({destination})</b>\n\n"
+        "Выберите дату вылета в календаре или введите её вручную:",
+        reply_markup=calendar_keyboard("search", include_no_date=True),
     )
 
 
@@ -49,7 +129,8 @@ async def process_origin(message: Message, state: FSMContext):
         return
 
     origin_name = city_resolver.get_city_name(origin)
-    await state.update_data(origin=origin, origin_name=origin_name)
+    await state.update_data(origin=origin, origin_name=origin_name, recent_picker=None,
+                            recent_routes=[], recent_owner=None, from_recent_route=False)
     await state.set_state(SearchStates.choosing_destination)
 
     await message.answer(
@@ -374,6 +455,8 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
         _store_result(key,payload)
         text, markup = _list_card(key,payload)
         await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
+        if getattr(message.chat, "type", None) == "private" and message.chat.id == owner_id:
+            await save_air_route_search(owner_id, origin, destination, depart_date, len(tickets))
     except Exception:
         logger.exception("Flight search failed")
         await status.edit_text("Не удалось получить билеты. Попробуйте снова.",

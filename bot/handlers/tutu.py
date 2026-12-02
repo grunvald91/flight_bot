@@ -10,6 +10,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from urllib.parse import quote
 from bot.config import PASSENGER_WEBAPP_URL
 from bot.services.passenger_profile_store import create_web_launch
+from database.crud import save_air_route_search
+import re
 
 from bot.services.tutu_mcp import (
     tutu_checkout_cache,
@@ -166,6 +168,11 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
              getattr(getattr(message, "from_user", None), "id", None),
              "chat_id": getattr(getattr(message, "chat", None), "id", None)}
     payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "compare_fares": compare_url, **scope}
+    if (getattr(message.chat, "type", None) == "private"
+            and scope["owner_id"] == scope["chat_id"]
+            and all(isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code) for code in (origin, destination))
+            and origin != destination):
+        await save_air_route_search(scope["owner_id"], origin, destination, departure_date, total)
     search_key = tutu_search_cache.put(payload)
     archive_saved = True
     try:

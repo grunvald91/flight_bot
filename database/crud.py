@@ -1,7 +1,7 @@
 import logging
 from datetime import datetime, date
 
-from sqlalchemy import select, delete, update
+from sqlalchemy import select, delete, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.database import async_session_maker
@@ -318,6 +318,35 @@ async def update_subscription_price(sub_id: int, price: int):
             .values(last_price=price, last_checked_at=datetime.utcnow())
         )
         await session.commit()
+
+
+async def get_recent_air_routes(telegram_id: int, limit: int = 5) -> list[tuple[str, str]]:
+    """Most recent distinct directed routes, independent of travel date."""
+    async with async_session_maker() as session:
+        result = await session.execute(
+            select(SearchHistory.origin, SearchHistory.destination)
+            .join(User, SearchHistory.user_id == User.id)
+            .where(User.telegram_id == telegram_id, SearchHistory.search_type == "route",
+                   SearchHistory.destination.is_not(None), SearchHistory.origin != SearchHistory.destination)
+            .group_by(SearchHistory.origin, SearchHistory.destination)
+            .order_by(func.max(SearchHistory.created_at).desc(), func.max(SearchHistory.id).desc())
+            .limit(max(1, min(limit, 30)))
+        )
+        return [(row[0], row[1]) for row in result.all()]
+
+
+async def save_air_route_search(telegram_id: int, origin: str, destination: str,
+                                depart_date: str | None, results_count: int) -> None:
+    """Append a completed route search to the same history used by inline search."""
+    try:
+        user = await get_or_create_user(telegram_id)
+        async with async_session_maker() as session:
+            session.add(SearchHistory(user_id=user.id, origin=origin, destination=destination,
+                                      depart_date=date.fromisoformat(depart_date) if depart_date else None,
+                                      search_type="route", results_count=results_count))
+            await session.commit()
+    except Exception:
+        logger.warning("Could not save route search history; details suppressed")
 
 
 async def get_search_history(telegram_id: int, limit: int = 10) -> list[SearchHistory]:

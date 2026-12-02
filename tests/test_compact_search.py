@@ -191,3 +191,66 @@ async def test_primary_search_keeps_one_card_on_tutu_and_fallback(monkeypatch, t
     else:
         fallback.assert_awaited_once()
         assert "1 вар." in card.edit_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_recent_route_picker_deduplicates_and_skips_origin_destination(monkeypatch):
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    monkeypatch.setattr(search,"get_recent_air_routes",AsyncMock(return_value=[("AER","MOW"),("AER","MOW"),("MOW","AER"),("bad","MOW"),("MOW","MOW")]))
+    monkeypatch.setattr(search.discovery_archive,"recent_air_routes",Mock(return_value=[("AER","MOW"),("LED","MOW")]))
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),from_user=SimpleNamespace(id=42),answer=AsyncMock(),edit_text=AsyncMock())
+    await search.cmd_search(message,state)
+    markup=message.answer.call_args.kwargs["reply_markup"]
+    assert len(markup.inline_keyboard)==4
+    first=markup.inline_keyboard[0][0]
+    assert "AER" in first.text and "MOW" in first.text
+    callback=SimpleNamespace(data=first.callback_data,from_user=SimpleNamespace(id=42),message=message,answer=AsyncMock())
+    await search.cb_recent_route(callback,state)
+    data=await state.get_data()
+    assert data["origin"]=="AER" and data["destination"]=="MOW"
+    assert await state.get_state()==search.SearchStates.choosing_date.state
+    assert "календаре" in message.edit_text.call_args.args[0]
+    assert any(b.callback_data=="search:nodate" for row in message.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row)
+    await search.cb_recent_route(callback,state)
+    assert message.edit_text.await_count==1
+
+
+@pytest.mark.asyncio
+async def test_recent_route_private_scope_and_new_route(monkeypatch):
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    lookup=AsyncMock(return_value=[("AER","MOW")])
+    monkeypatch.setattr(search,"get_recent_air_routes",lookup)
+    monkeypatch.setattr(search.discovery_archive,"recent_air_routes",Mock(return_value=[]))
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),from_user=SimpleNamespace(id=999),answer=AsyncMock(),edit_text=AsyncMock())
+    await search.cmd_search(message,state,owner_id=42)
+    lookup.assert_awaited_once_with(42,limit=15)
+    button=message.answer.call_args.kwargs["reply_markup"].inline_keyboard[-1][0]
+    callback=SimpleNamespace(data=button.callback_data,from_user=SimpleNamespace(id=99),message=message,answer=AsyncMock())
+    await search.cb_recent_route(callback,state)
+    message.edit_text.assert_not_awaited()
+    callback.from_user.id=42
+    await search.cb_recent_route(callback,state)
+    assert await state.get_state()==search.SearchStates.choosing_origin.state
+    assert (await state.get_data())["recent_picker"] is None
+    assert "Введите город вылета" in message.edit_text.call_args.args[0]
+    message.chat.type="group"
+    await search.cmd_search(message,state,owner_id=42)
+    assert lookup.await_count==1
+    assert "Введите город вылета" in message.answer.call_args.args[0]
+
+
+def test_archive_recent_routes_scoped_to_private_owner(tmp_path):
+    archive=DiscoveryArchive(tmp_path/"recent.sqlite3")
+    first=sample(1)
+    archive.put_fares("abcdefghij",first)
+    archive.put("abcdefghik",{"meta":{"kind":"tutu","owner_id":42,"chat_id":42,"origin":"MOW","destination":"AER"},"offers":[]})
+    archive.put("abcdefghil",{"meta":{"kind":"tutu","owner_id":99,"chat_id":99,"origin":"LED","destination":"MOW"},"offers":[]})
+    archive.put("abcdefghim",{"meta":{"kind":"tutu","owner_id":42,"chat_id":-100,"origin":"LED","destination":"AER"},"offers":[]})
+    assert archive.recent_air_routes(42)==[("MOW","AER"),("AER","MOW")]
+    assert archive.recent_air_routes(99)==[("LED","MOW")]

@@ -171,7 +171,7 @@ class DiscoveryArchive:
             "offers": [_display_offer(offer, summaries[index] if index < len(summaries) else None)
                        for index, offer in enumerate(payload.get("offers", []))],
             "meta": {name: (payload.get("meta") or {}).get(name)
-                     for name in ("origin", "departure_date", "unverified", "owner_id", "chat_id", "kind")},
+                     for name in ("origin", "destination", "departure_date", "unverified", "owner_id", "chat_id", "kind")},
         }
         encoded = json.dumps(display, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as conn:
@@ -258,6 +258,31 @@ class DiscoveryArchive:
             with conn:
                 conn.execute("INSERT OR REPLACE INTO search_archive (key, expires_at, payload) VALUES (?, ?, ?)",
                              (key, 0, encoded))
+
+    def recent_air_routes(self, owner_id: int, limit: int = 5) -> list[tuple[str, str]]:
+        """Recover exact private routes from previously archived searches."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT payload FROM search_archive WHERE "
+                "json_extract(payload, '$.meta.owner_id') = ? AND "
+                "json_extract(payload, '$.meta.chat_id') = ? AND "
+                "json_extract(payload, '$.meta.kind') IN ('fare','tutu') "
+                "ORDER BY rowid DESC LIMIT 100", (owner_id, owner_id)
+            ).fetchall()
+        found = []
+        for (encoded,) in rows:
+            payload = json.loads(encoded)
+            meta = payload.get("meta") or {}
+            origin, destination = meta.get("origin"), meta.get("destination")
+            if not all(isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code)
+                       for code in (origin, destination)) or origin == destination:
+                continue
+            route = (origin, destination)
+            if route not in found:
+                found.append(route)
+            if len(found) >= limit:
+                break
+        return found
 
     def get(self, key: str) -> dict | None:
         if not _KEY.fullmatch(key):
