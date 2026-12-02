@@ -125,7 +125,7 @@ def test_booking_summary_and_callback_are_safe_and_bounded():
     assert summary["from"] == "Москва" and summary["to"] == "Стамбул"
     markup = _carousel_keyboard("searchkey", [offer], 0, "price")
     callbacks = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
-    assert any(value.startswith("tutubook:") for value in callbacks)
+    assert any(value.startswith("tutuprofile:") for value in callbacks)
     assert all(len(value.encode()) <= 64 for value in callbacks)
 
 
@@ -141,3 +141,5 @@ def test_profile_page_uses_dedicated_assets_and_telegram_auth():
     assert 'id="bookingBtn" class="primary" type="button" disabled' in html
     assert "profile_full" not in js
     assert "context.profile_masked" in js
+    assert "reviewed_profile:" not in js
+    assert "confirmation_token:token" in js
