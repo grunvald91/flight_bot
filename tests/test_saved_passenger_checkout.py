@@ -863,7 +863,8 @@ def test_ground_recovery_requires_no_active_cart(monkeypatch):
 
 
 @pytest.mark.parametrize("mode",["avia","bus"])
-def test_group_checkout_full_review_and_payload(monkeypatch,mode):
+@pytest.mark.parametrize("provider_fields,expected_status",[({"validated":True,"passengers_registered":2},200),({"validated":False,"passengers_registered":2},502),({"validated":True,"passengers_registered":1},502)])
+def test_group_checkout_full_review_and_payload(monkeypatch,mode,provider_fields,expected_status):
     from datetime import date
     adult=saved_profile(document_type="RUSSIAN_PASSPORT",document_number="1234567890",expires_at=None,avia_first_name="TEST",avia_last_name="PASSAZHIR")
     child=saved_profile(document_type="BIRTH_CERTIFICATE",first_name="ТЕСТ",last_name="РЕБЁНОК",birthday="2024-01-01",document_number="II-МЮ-123456",expires_at=None,avia_first_name="TEST",avia_last_name="REBENOK")
@@ -889,7 +890,7 @@ def test_group_checkout_full_review_and_payload(monkeypatch,mode):
     monkeypatch.setattr(web,"prepare_booking",prepare)
     monkeypatch.setattr(web,"begin_booking_invocation",begin)
     monkeypatch.setattr(web,"finish_booking",AsyncMock())
-    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic",**provider_fields})
     monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
@@ -919,7 +920,13 @@ def test_group_checkout_full_review_and_payload(monkeypatch,mode):
             assert (await client.post("/api/booking/confirm",json={**payload,"customer_profile_id":"duplicate"})).status_code==409
             provider.assert_not_awaited()
             response=await client.post("/api/booking/confirm",json=payload)
-            assert response.status_code==200,response.text
+            assert response.status_code==expected_status,response.text
+            provider.assert_awaited_once()
+            if expected_status==502:
+                web.finish_booking.assert_awaited_once_with(456,"UNKNOWN")
+                assert "pay_url" not in response.json()
+            else:
+                assert response.json()["pay_url"]=="https://www.tutu.ru/synthetic"
             sent=provider.call_args.kwargs
             assert [p["voyager_type"] for p in sent["passengers"]]==["ADULT","CHILD"]
             assert sent["passengers"][1]["first_name"]==("TEST" if mode=="avia" else "ТЕСТ")
