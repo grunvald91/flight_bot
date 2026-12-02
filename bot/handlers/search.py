@@ -328,11 +328,6 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
     if not _IATA.fullmatch(origin) or not _IATA.fullmatch(destination) or origin == destination:
         await message.answer("Маршрут недоступен. Начните новый поиск.")
         return
-    if prefer_tutu and depart_date and message.chat.type == "private":
-        from bot.handlers.tutu import _run_tutu_search
-        if await _run_tutu_search(message, origin, destination, depart_date,
-                                  owner_id=owner_id, compare_url=True):
-            return
     origin_name = city_resolver.get_city_name(origin)
     dest_name = city_resolver.get_city_name(destination)
     header = f"🔎 Ищу билеты {_safe(origin_name)} → {_safe(dest_name)}…"
@@ -341,6 +336,15 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
         await status.edit_text(header, reply_markup=None)
     else:
         status = await message.answer(header)
+    if prefer_tutu and depart_date and message.chat.type == "private":
+        from bot.handlers.tutu import _run_tutu_search
+        try:
+            if await _run_tutu_search(message, origin, destination, depart_date,
+                                      owner_id=owner_id, compare_url=True,
+                                      progress_message=status):
+                return
+        except Exception:
+            logger.exception("Tutu primary search failed; trying Aviasales")
     try:
         nearby = []
         if depart_date:
