@@ -46,3 +46,44 @@ jobs:
             if grep -Fq 'Sensitive booking result is unknown; launch_id=%s phase=%s' bot/passenger_web.py; then echo "Production checkout phase instrumentation present"; fi
             if grep -Fq 'structuredContent' bot/services/tutu_mcp.py; then echo "Production structured MCP decoding present"; fi
             # No registration requests, no database writes, no raw logs.
+      - name: Read provider booking instructions and live search shape without registration
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          script: |
+            set -eu
+            cd /opt/flight_bot
+            venv/bin/python - <<'PY'
+            import asyncio, json
+            from mcp import ClientSession
+            from mcp.client.streamable_http import streamable_http_client
+            from bot.services.tutu_mcp import _decode_tool_result
+            async def main():
+                async with asyncio.timeout(90):
+                    async with streamable_http_client("https://mcp.tutu.ru/mcp") as (read, write, _):
+                        async with ClientSession(read, write) as session:
+                            await session.initialize()
+                            listed=await session.list_tools()
+                            for t in listed.tools:
+                                print("tool:",t.name)
+                                if t.name=="register_checkout_passengers":
+                                    print("public registration description:",t.description)
+                                if t.name=="get_avia_instructions":
+                                    print("public instructions schema:",json.dumps(t.inputSchema,ensure_ascii=False))
+                                    if not t.inputSchema.get("required"):
+                                        result=await session.call_tool(t.name,{})
+                                        for item in result.content:
+                                            if getattr(item,"text",None): print("public instructions:",item.text[:24000])
+                            result=await session.call_tool("search_avia",{"origin":"AER","destination":"MOW","departure_date":"2026-12-03","adults":1,"children":0,"infants":0,"service_class":"Y","page":1,"page_size":10,"sort":"price_asc","direct_only":False,"view":"compact"})
+                            print("search response:", "isError",result.isError, "content types",[item.type for item in result.content],"structured",bool(getattr(result,"structuredContent",None)))
+                            payload=_decode_tool_result(result)
+                            offers=payload.get("offers",[])
+                            print("search count",len(offers))
+                            for offer in offers[:3]:
+                                ref=offer.get("checkout_ref") or {}
+                                print("checkout keys/types", {k:type(v).__name__ for k,v in ref.items()})
+                                print("service class",ref.get("service_class"),"passenger counts",*[ref.get(k) for k in ("passengers_full","passengers_child","passengers_infant")])
+            asyncio.run(main())
+            PY
