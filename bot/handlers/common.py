@@ -5,9 +5,10 @@ import os
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
-from bot.keyboards.common_kb import main_menu_keyboard, persistent_menu_keyboard
+from bot.keyboards.common_kb import (main_menu_keyboard, cheap_menu_keyboard, more_menu_keyboard, search_input_keyboard, trip_menu_keyboard)
 from database.database import async_session_maker
 from database.models import User
 from sqlalchemy import select
@@ -18,50 +19,32 @@ router = Router()
 
 
 WELCOME_TEXT = (
-    "<b>✈️ A_TicketBot — найдите билет и подготовьтесь к поездке</b>\n\n"
-    "Если хотите просто посмотреть, <b>куда дешевле улететь за границу</b>, "
-    "начните с кнопки <b>⚡ Дешёвые за границу</b>.\n\n"
-    "<b>Что можно сделать:</b>\n"
-    "⚡ <b>Дешёвые за границу</b> — выберите город вылета, страну (или «Все страны») и дату. "
-    "Бот покажет самые дешёвые страны и города. Рядом с каждым вариантом есть "
-    "<b>ℹ️ Виза и документы</b>: нужна ли виза, сколько можно находиться в стране "
-    "и какие документы нужны.\n\n"
-    "🌍 <b>Подробный поиск</b> — если хотите, чтобы бот дольше проверил найденные "
-    "зарубежные направления и показал конкретные подтверждённые варианты.\n\n"
-    "📅 <b>Дешёвые на месяц</b> — выберите откуда и куда (город или целую страну), бот покажет "
-    "найденные билеты на ближайший месяц от дешёвых к дорогим. Можно оставить только рейсы без пересадок.\n\n"
-    "🟣 <b>Билеты через Туту</b> — если уже знаете, откуда, куда и когда хотите лететь.\n\n"
-    "🚦 <b>Сравнить транспорт</b> — самолёт, поезд, автобус и электричка в одном поиске.\n\n"
-    "🧭 <b>Поездка целиком</b> — подобрать транспорт туда и обратно, отель "
-    "и примерно посчитать стоимость всей поездки.\n\n"
-    "🔍 <b>Найти билеты</b> — обычный поиск, если уже знаете нужный маршрут.\n\n"
-    "🔔 <b>Оповещения</b> — следите за ценой маршрута и получайте сообщения о снижении.\n\n"
-    "🏠 <b>Меню</b> — все функции, включая профиль пассажира, избранное и настройки.\n"
-    "📖 <b>Инструкция</b> — подробные шаги.\n\n"
-    "Выберите, что хотите сделать 👇"
+    "<b>✈️ A_TicketBot — билеты и путешествия</b>\n\n"
+    "Выберите поиск авиабилетов, сравнение транспорта или дешёвые направления. "
+    "Избранное — для сохранённых маршрутов. Настройки, оповещения и инструкция — в «☰ Ещё»."
 )
 HELP_TEXT = (
     "<b>Как пользоваться A_TicketBot</b>\n\n"
-    "Выберите нужную функцию кнопками под полем ввода или откройте «🏠 Меню».\n"
+    "Выберите нужную функцию кнопками под полем ввода или откройте «☰ Ещё».\n"
     "Авиабилеты, сравнение транспорта, отели, поездка целиком, дешёвые направления, "
     "поиск на месяц и оповещения доступны через меню.\n\n"
-    "Нажмите «📖 Инструкция», чтобы увидеть подробные шаги.\n\n"
+    "В «☰ Ещё» нажмите «📖 Инструкция», чтобы увидеть подробные шаги.\n\n"
     "Дополнительно: <code>@{bot_username} Москва-Стамбул 15.03</code> — inline-поиск в любом чате."
 )
 
 
 GUIDE_SECTIONS = (
-    ("Начало работы", "Откройте личный чат A_TicketBot. Используйте кнопки под полем ввода. Кнопка «🏠 Меню» открывает полный список, включая избранное, историю, настройки и профиль пассажира. Чтобы начать другой поиск, вернитесь в меню."),
+    ("Начало работы", "Откройте личный чат A_TicketBot. В главном меню шесть обычных кнопок: поиск билетов, сравнение транспорта, дешёвые билеты, поездка целиком, избранное и «☰ Ещё». В «☰ Ещё» находятся Туту, мои оповещения, пассажир, история, настройки и инструкция. Во время ввода доступны «⬅️ Назад» и «🏠 Меню». «Найти билеты» запускает пошаговый поиск в чате без переключения в inline-режим."),
     ("🔍 Найти билеты", "Введите город вылета, город прибытия и выберите дату в календаре (или поиск без конкретной даты). Можно использовать русские названия и IATA-коды. Просмотрите предложения Aviasales и перейдите по ссылке для проверки цены и покупки. При необходимости откройте варианты с пересадками."),
-    ("🟣 Билеты через Туту", "Введите город или аэропорт отправления, город или аэропорт прибытия и дату. Бот покажет полученные авиапредложения Туту. Используйте доступные кнопки сортировки, страниц и покупки. Окончательная цена и наличие проверяются при оформлении."),
+    ("🟣 Билеты через Туту", "Откройте «☰ Ещё» → «🟣 Поиск через Туту». Введите город или аэропорт отправления, город или аэропорт прибытия и дату. Бот покажет полученные авиапредложения Туту. Используйте доступные кнопки сортировки, страниц и покупки. Окончательная цена и наличие проверяются при оформлении."),
     ("🚦 Сравнить транспорт", "Введите город отправления, город назначения и дату. Бот сравнит самолёт, поезд, автобус и электричку по минимальной цене и времени в пути из выдачи Туту и покажет конкретные дешёвые варианты с доступными ссылками. Минимальная цена и минимальное время могут относиться к разным рейсам. Если вида транспорта нет в выдаче, это не означает, что он не существует. Расчёт для одного взрослого."),
-    ("🧭 Поездка целиком и отели", "Откройте «🧭 Поездка целиком». Для отеля выберите «🏨 Найти отель», введите город, даты заезда и выезда. Для общего бюджета выберите «🧳 Поездка целиком», введите города, даты отправления и возвращения. Бот сравнит транспорт в обе стороны и подберёт проживание на весь период для одного взрослого. Это предварительная оценка без дополнительных расходов, а не пакетная бронь."),
-    ("⚡ Дешёвые за границу", "Укажите город вылета, страну или «🌍 Все страны», затем дату. Бот покажет найденные недорогие зарубежные направления. Выбирайте города, переключайте фильтр «Без пересадок» и проверяйте конкретные предложения. Где доступна кнопка «ℹ️ Виза и документы», откройте её для справки о въезде. Перед поездкой сверяйте требования с официальными источниками."),
-    ("🌍 Подробный поиск", "Введите город вылета и дату; пункт назначения задавать не нужно. Бот дополнительно проверяет найденные зарубежные направления через Туту. Листайте полученные варианты и используйте доступные ссылки на покупку и сведения о визе. Поиск может занять больше времени; выдача не гарантирует охват всех перевозчиков."),
-    ("📅 Дешёвые на месяц", "Введите город вылета и город или страну прибытия. Бот покажет найденные предложения на ближайший месяц в порядке возрастания цены. Переключайте «Без пересадок», проверяйте билеты на Aviasales. Для конкретного города можно включить слежение за ценой на 30 дней. Поиск по стране не равен оповещению по всем её городам."),
-    ("🔔 Оповещения", "В личном чате откройте «🔔 Оповещения» → «➕ Новое оповещение». Введите города, выберите конкретную дату или ближайшие 30 дней. Для конкретной даты можно указать возвращение или билет в одну сторону. Выберите целевую цену, введите свою сумму или пропустите. Можно также нажать «Следить за ценой» под подходящим результатом.\n\nПроверка запланирована каждый час. Уведомление срабатывает при снижении на установленный минимум или при первом достижении целевой цены (в том числе если первая найденная цена уже не выше цели). Целевая цена не блокирует отдельные уведомления о снижении. Повтор при неизменной цене не гарантируется. Если данных в кэше Aviasales нет, прежняя цена сохраняется.\n\nВ карточке оповещения доступны: включение уведомлений, пауза, возобновление, «Проверить сейчас», целевая цена, минимальное снижение и удаление. В «⚙️ Общие настройки» можно управлять всеми оповещениями, фильтром прямых рейсов, минимальным снижением и проверить доставку тестового сообщения."),
-    ("👤 Данные пассажира", "В полном меню выберите «👤 Данные пассажира» → «🔐 Открыть защищённую форму». В личном чате можно заполнить, изменить или удалить профиль. Не отправляйте документы и персональные данные обычными сообщениями. При наличии кнопки «Оформить с моим пассажиром» проверьте данные, рейс и цену в защищённой форме. Автооформление поддерживает только авиабилеты для одного взрослого. Неоплаченная бронь создаётся после отдельного подтверждения; оплата — отдельный шаг."),
-    ("⭐ Избранные маршруты, 📜 История и ⚙️ Настройки", "Нажмите «В избранное» в подходящем результате. В полном меню откройте «⭐ Избранные маршруты», чтобы повторить поиск, следить за ценой или удалить маршрут. В «📜 История» доступны сохранённые поиски. В «⚙️ Настройки» можно изменить фильтр прямых рейсов, уведомления и минимальное снижение цены."),
+    ("🧭 Поездка целиком и отели", "Откройте «🧭 Поездка целиком». Для отеля выберите «🏨 Найти отель», введите город, даты заезда и выезда. Для общего бюджета выберите «🧳 Рассчитать поездку», введите города, даты отправления и возвращения. Бот сравнит транспорт в обе стороны и подберёт проживание на весь период для одного взрослого. Это предварительная оценка без дополнительных расходов, а не пакетная бронь."),
+    ("⚡ Дешёвые за границу", "Откройте «🔥 Дешёвые билеты» → «⚡ За границу». Укажите город вылета, страну или «🌍 Все страны», затем дату. Бот покажет найденные недорогие зарубежные направления. Выбирайте города, переключайте фильтр «Без пересадок» и проверяйте конкретные предложения. Где доступна кнопка «ℹ️ Виза и документы», откройте её для справки о въезде. Перед поездкой сверяйте требования с официальными источниками."),
+    ("🌍 Подробный поиск", "Откройте «🔥 Дешёвые билеты» → «🌍 Подробный поиск». Введите город вылета и дату; пункт назначения задавать не нужно. Бот дополнительно проверяет найденные зарубежные направления через Туту. Листайте полученные варианты и используйте доступные ссылки на покупку и сведения о визе. Поиск может занять больше времени; выдача не гарантирует охват всех перевозчиков."),
+    ("📅 Дешёвые на месяц", "Откройте «🔥 Дешёвые билеты» → «📅 На месяц». Введите город вылета и город или страну прибытия. Бот покажет найденные предложения на ближайший месяц в порядке возрастания цены. Переключайте «Без пересадок», проверяйте билеты на Aviasales. Для конкретного города можно включить слежение за ценой на 30 дней. Поиск по стране не равен оповещению по всем её городам."),
+    ("🔔 Оповещения", "В личном чате откройте «☰ Ещё» → «🔔 Мои оповещения» → «➕ Новое оповещение». Выберите вид транспорта и введите города. Для авиабилетов можно выбрать конкретную дату или ближайшие 30 дней, а при конкретной дате — возвращение или билет в одну сторону. Для поездов, автобусов и электричек укажите дату поездки в одну сторону. Выберите целевую цену, введите свою сумму или пропустите. Под авиапредложением нажмите «🔔 Следить за ценой»: маршрут и известные даты уже заполнены. В результатах сравнения транспорта выберите «Следить» для поезда, автобуса или электрички; в расчёте поездки — отдельно туда или обратно. Для наземного транспорта слежение доступно на конкретную дату, цены берутся из Туту отдельно по виду транспорта. Для авиабилетов используется Aviasales. Выберите целевую цену или пропустите её; слежение проверяет минимальную цену маршрута, не конкретный рейс.\n\nПроверка запланирована каждый час. Уведомление срабатывает при снижении на установленный минимум или при первом достижении целевой цены (в том числе если первая найденная цена уже не выше цели). Целевая цена не блокирует отдельные уведомления о снижении. Повтор при неизменной цене не гарантируется. Если источник не вернул цену, прежняя цена сохраняется.\n\nВ карточке оповещения доступны: включение уведомлений, пауза, возобновление, «Проверить сейчас», целевая цена, минимальное снижение и удаление. В «⚙️ Общие настройки» можно управлять всеми оповещениями, фильтром прямых рейсов, минимальным снижением и проверить доставку тестового сообщения."),
+    ("👤 Данные пассажира", "В «☰ Ещё» выберите «👤 Пассажир» → «🔐 Открыть защищённую форму». В личном чате можно заполнить, изменить или удалить профиль. Не отправляйте документы и персональные данные обычными сообщениями. При наличии кнопки «Оформить с моим пассажиром» проверьте данные, рейс и цену в защищённой форме. Автооформление поддерживает только авиабилеты для одного взрослого. Неоплаченная бронь создаётся после отдельного подтверждения; оплата — отдельный шаг."),
+    ("⭐ Избранные маршруты, 📜 История и ⚙️ Настройки", "Нажмите «В избранное» в подходящем результате. В главном меню откройте «⭐ Избранное», чтобы повторить поиск, следить за ценой или удалить маршрут. В «☰ Ещё» → «📜 История» доступны сохранённые поиски. В «☰ Ещё» → «⚙️ Настройки» можно изменить фильтр прямых рейсов, уведомления и минимальное снижение цены."),
     ("Inline-поиск в любом чате", "Дополнительно можно использовать имя бота в поле ввода и запрос: Москва-Стамбул; Москва-Стамбул 15.03; Москва-Стамбул 15.03-22.03; Москва; избранные. Выберите результат из списка Telegram. В личном чате для пошагового поиска удобнее кнопки."),
     ("Важно о ценах и доступности", "Aviasales и Туту — разные источники; цена, наличие и охват могут различаться. Кэшированные цены не гарантируют доступность билета. Если карточка HTML не отображается, используйте обычную выдачу, когда бот предлагает её. При покупке проверяйте дату, маршрут, багаж, условия тарифа и итоговую стоимость на сайте оформления."),
 )
@@ -75,7 +58,7 @@ async def cmd_start(message: Message, state: FSMContext):
     bot_info = await message.bot.get_me()
     text = WELCOME_TEXT.format(bot_username=bot_info.username)
 
-    await message.answer(text, reply_markup=persistent_menu_keyboard())
+    await message.answer(text, reply_markup=main_menu_keyboard(user_id=message.from_user.id))
 
 
 @router.message(F.text.in_(("🏠 Главное меню", "🏠 Меню")))
@@ -88,13 +71,67 @@ async def persistent_home(message: Message, state: FSMContext):
     )
 
 
+@router.message(F.text == "🔥 Дешёвые билеты")
+async def persistent_cheap(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("Выберите способ поиска дешёвых билетов:", reply_markup=cheap_menu_keyboard())
+
+
+@router.message(F.text == "☰ Ещё")
+async def persistent_more(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("Дополнительные возможности:", reply_markup=more_menu_keyboard(message.from_user.id))
+
+
+@router.message(F.text == "⬅️ Назад")
+async def persistent_back(message: Message, state: FSMContext):
+    from bot.keyboards.calendar_kb import calendar_keyboard
+    from bot.states.search import (
+        SearchStates, TutuSearchStates, InternationalDiscoveryStates, FastBrowseStates,
+        MonthSearchStates, MultiTransportStates, HotelSearchStates, TripPlannerStates,
+    )
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    current = await state.get_state()
+    from bot.handlers.subscriptions import back_new_alert
+    if await back_new_alert(message, state, current):
+        return
+    steps = {}
+    for group in (SearchStates, TutuSearchStates, MultiTransportStates, TripPlannerStates):
+        steps[group.choosing_destination.state] = (group.choosing_origin, "Введите город отправления:", None)
+    for group in (SearchStates, TutuSearchStates, MultiTransportStates):
+        steps[group.choosing_date.state] = (group.choosing_destination, "Введите город назначения:", None)
+    steps.update({
+        InternationalDiscoveryStates.choosing_date.state: (InternationalDiscoveryStates.choosing_origin, "Введите город вылета:", None),
+        FastBrowseStates.choosing_country.state: (FastBrowseStates.choosing_origin, "Введите город вылета:", None),
+        FastBrowseStates.choosing_date.state: (FastBrowseStates.choosing_country, "Введите страну или выберите «Все страны»:", InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🌍 Все страны", callback_data="brc:any")]])),
+        MonthSearchStates.choosing_destination.state: (MonthSearchStates.choosing_origin, "Введите город вылета:", None),
+        HotelSearchStates.choosing_check_in.state: (HotelSearchStates.choosing_city, "Введите город проживания:", None),
+        HotelSearchStates.choosing_check_out.state: (HotelSearchStates.choosing_check_in, "Выберите дату заезда:", calendar_keyboard("hotelcin")),
+        TripPlannerStates.choosing_departure.state: (TripPlannerStates.choosing_destination, "Введите город назначения:", None),
+        TripPlannerStates.choosing_return.state: (TripPlannerStates.choosing_departure, "Выберите дату отправления:", calendar_keyboard("tripout")),
+    })
+    if current in steps:
+        previous, prompt, markup = steps[current]
+        await state.set_state(previous)
+        await message.answer(prompt, reply_markup=markup or search_input_keyboard())
+        return
+    if current in {FastBrowseStates.choosing_origin.state, InternationalDiscoveryStates.choosing_origin.state, MonthSearchStates.choosing_origin.state}:
+        await persistent_cheap(message, state)
+    elif current in {HotelSearchStates.choosing_city.state, TripPlannerStates.choosing_origin.state}:
+        await persistent_travel(message, state)
+    elif current == TutuSearchStates.choosing_origin.state:
+        await persistent_more(message, state)
+    else:
+        await persistent_home(message, state)
+
+
 @router.message(F.text == "🔍 Найти билеты")
 async def persistent_search(message: Message, state: FSMContext):
     from bot.handlers.search import cmd_search
     await cmd_search(message, state)
 
 
-@router.message(F.text.in_(("🟣 Поиск на Туту", "🟣 Билеты через Туту")))
+@router.message(F.text.in_(("🟣 Поиск на Туту", "🟣 Билеты через Туту", "🟣 Поиск через Туту")))
 async def persistent_tutu(message: Message, state: FSMContext):
     from bot.handlers.tutu import _start_tutu_search
     await _start_tutu_search(message, state)
@@ -112,38 +149,50 @@ async def persistent_travel(message: Message, state: FSMContext):
     await cmd_travel(message, state)
 
 
+@router.message(F.text == "🏨 Найти отель")
+async def persistent_hotel(message: Message, state: FSMContext):
+    from bot.handlers.travel import start_hotels
+    await start_hotels(message, state)
+
+
+@router.message(F.text == "🧳 Рассчитать поездку")
+async def persistent_trip_plan(message: Message, state: FSMContext):
+    from bot.handlers.travel import start_trip
+    await start_trip(message, state)
+
+
 @router.message(F.text.in_(("🌍 Куда дешевле за границу", "🌍 Глубокий", "🌍 Подробный поиск")))
 async def persistent_discover(message: Message, state: FSMContext):
     from bot.handlers.discover import _start_discovery
     await _start_discovery(message, state)
 
-@router.message(F.text.in_(("⚡ Быстрый обзор направлений", "⚡ Быстрый", "⚡ Дешёвые за границу")))
+@router.message(F.text.in_(("⚡ Быстрый обзор направлений", "⚡ Быстрый", "⚡ Дешёвые за границу", "⚡ За границу")))
 async def persistent_browse(message: Message, state: FSMContext):
     from bot.handlers.browse import _start_browse
     await _start_browse(message, state)
 
 
-@router.message(F.text == "📅 Дешёвые на месяц")
+@router.message(F.text.in_(("📅 Дешёвые на месяц", "📅 На месяц")))
 async def persistent_month(message: Message, state: FSMContext):
     from bot.handlers.month import _start as _start_month
     await _start_month(message, state)
 
 
-@router.message(F.text == "👤 Пассажир")
+@router.message(F.text.in_(("👤 Пассажир", "👤 Данные пассажира")))
 async def persistent_passenger_profile(message: Message, state: FSMContext):
     from bot.handlers.profile import _profile_message
     await state.clear()
     await _profile_message(message, message.from_user.id)
 
 
-@router.message(F.text == "⭐ Избранное")
+@router.message(F.text.in_(("⭐ Избранное", "⭐ Избранные маршруты")))
 async def persistent_favorites(message: Message, state: FSMContext):
     from bot.handlers.favorites import _send_favorites
     await state.clear()
     await _send_favorites(message.bot, message.from_user.id)
 
 
-@router.message(F.text.in_(("🔔 Слежение", "🔔 Оповещения", "🔔 Следить за ценой")))
+@router.message(F.text.in_(("🔔 Слежение", "🔔 Оповещения", "🔔 Следить за ценой", "🔔 Мои оповещения")))
 async def persistent_subscriptions(message: Message, state: FSMContext):
     from bot.handlers.subscriptions import cmd_subscriptions
     await cmd_subscriptions(message, state)
@@ -160,6 +209,23 @@ async def persistent_history(message: Message, state: FSMContext):
 async def persistent_settings(message: Message, state: FSMContext):
     from bot.handlers.settings import cmd_settings
     await cmd_settings(message, state)
+
+
+@router.message(F.text == "🛠 Админка")
+async def persistent_admin(message: Message, state: FSMContext):
+    from bot.handlers.admin import ADMIN_IDS, cmd_admin
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await state.clear()
+    await cmd_admin(message)
+
+
+@router.callback_query(F.data == "menu:search")
+async def cb_search_from_menu(callback: CallbackQuery, state: FSMContext):
+    # Compatibility for callback-based shortcuts; never switch to inline search.
+    from bot.handlers.search import cmd_search
+    await callback.answer()
+    await cmd_search(callback.message, state)
 
 
 @router.message(Command("help"))
@@ -193,11 +259,17 @@ async def cb_back_to_menu(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     bot_info = await callback.bot.get_me()
     text = WELCOME_TEXT.format(bot_username=bot_info.username)
-    await callback.message.edit_text(
+    await callback.answer()
+    # Telegram edit_text accepts only inline markup. Send a new message with
+    # the reply keyboard, and retire the contextual buttons when possible.
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await callback.message.answer(
         text,
         reply_markup=main_menu_keyboard(user_id=callback.from_user.id),
     )
-    await callback.answer()
 
 
 async def _ensure_user(telegram_id: int, username: str | None, first_name: str | None):

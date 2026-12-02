@@ -11,7 +11,8 @@ def _parse(path: str) -> ast.Module:
 
 def test_main_menu_contains_settings_button():
     text = (ROOT / "bot/keyboards/common_kb.py").read_text(encoding="utf-8")
-    assert "menu:settings" in text
+    from bot.keyboards.common_kb import more_menu_keyboard
+    assert any(button.text == "⚙️ Настройки" for row in more_menu_keyboard().keyboard for button in row)
 
 
 def test_settings_has_notifications_toggle():
@@ -51,7 +52,7 @@ def test_scheduler_checks_notifications_enabled():
 
 def test_subscription_keyboard_has_settings_shortcut():
     text = (ROOT / "bot/keyboards/common_kb.py").read_text(encoding="utf-8")
-    assert 'callback_data="menu:settings"' in text
+    assert 'callback_data="submgr:open"' in text
 
 
 def test_subscriptions_screen_has_settings_controls():

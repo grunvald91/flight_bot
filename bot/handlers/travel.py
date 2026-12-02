@@ -10,6 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.keyboards.calendar_kb import calendar_keyboard
+from bot.keyboards.common_kb import trip_menu_keyboard, search_input_keyboard
 from bot.services.tutu_mcp import tutu_mcp, tutu_search_cache
 from bot.states.search import HotelSearchStates, MultiTransportStates, TripPlannerStates
 from bot.utils.parsers import _parse_date
@@ -26,13 +27,8 @@ TRANSPORT_LABELS = {
 }
 
 
-def travel_menu_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🚦 Сравнить транспорт", callback_data="travel:compare")],
-        [InlineKeyboardButton(text="🏨 Найти отель", callback_data="travel:hotels")],
-        [InlineKeyboardButton(text="🧳 Поездка целиком", callback_data="travel:trip")],
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:back")],
-    ])
+def travel_menu_keyboard():
+    return trip_menu_keyboard()
 
 
 @router.message(Command("travel"))
@@ -40,9 +36,9 @@ async def cmd_travel(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "<b>🧭 Планировщик поездки</b>\n\n"
-        "🚦 <b>Сравнить транспорт</b> — самолёт, поезд, автобус и электричка в одном поиске.\n"
+
         "🏨 <b>Найти отель</b> — варианты на нужные даты.\n"
-        "🧳 <b>Поездка целиком</b> — транспорт туда + обратно + отель и общий бюджет.\n\n"
+        "🧳 <b>Рассчитать поездку</b> — транспорт туда + обратно + отель и общий бюджет.\n\n"
         "Первая версия считает для <b>1 взрослого</b>.",
         reply_markup=travel_menu_keyboard(),
     )
@@ -66,7 +62,8 @@ async def start_compare(message: Message, state: FSMContext):
     await message.answer(
         "<b>🚦 Сравнение транспорта</b>\n\n"
         "Самолёт, поезд, автобус и электричка.\n"
-        "Введите город отправления, например: <code>Москва</code>."
+        "Введите город отправления, например: <code>Москва</code>.",
+        reply_markup=search_input_keyboard(),
     )
 
 
@@ -123,10 +120,15 @@ async def compare_text_date(message: Message, state: FSMContext):
 @router.callback_query(F.data == "travel:hotels")
 async def cb_hotels_start(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
+    await start_hotels(callback.message, state)
+
+
+async def start_hotels(message: Message, state: FSMContext):
     await state.clear()
     await state.set_state(HotelSearchStates.choosing_city)
-    await callback.message.answer(
-        "<b>🏨 Поиск отелей</b>\n\nВведите город проживания, например: <code>Казань</code>."
+    await message.answer(
+        "<b>🏨 Поиск отелей</b>\n\nВведите город проживания, например: <code>Казань</code>.",
+        reply_markup=search_input_keyboard(),
     )
 
 
@@ -200,10 +202,15 @@ async def hotel_checkout_text(message: Message, state: FSMContext):
 @router.callback_query(F.data == "travel:trip")
 async def cb_trip_start(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
+    await start_trip(callback.message, state)
+
+
+async def start_trip(message: Message, state: FSMContext):
     await state.clear()
     await state.set_state(TripPlannerStates.choosing_origin)
-    await callback.message.answer(
-        "<b>🧳 Поездка целиком</b>\n\nВведите город отправления:"
+    await message.answer(
+        "<b>🧳 Поездка целиком</b>\n\nВведите город отправления:",
+        reply_markup=search_input_keyboard(),
     )
 
 
@@ -320,7 +327,7 @@ async def _run_compare(
         await status.edit_text("На эту дату варианты транспорта не найдены.")
         return
 
-    meta = payloads[0].get("meta") or {}
+    meta = _compare_meta(payloads, variants)
     key = tutu_search_cache.put({
         "offers": variants,
         "meta": {
@@ -329,12 +336,15 @@ async def _run_compare(
             "destination": destination,
             "departure_date": departure_date,
             "kind": "multitransport",
+            "watch_modes": [mode for mode in ("railway", "bus", "etrain") if
+                any(("railway" if v.get("transport") == "rail" else v.get("transport")) == mode for v in variants)
+                or ((meta.get("modes_summary") or {}).get(mode) or {}).get("count")],
         },
     })
     await status.edit_text(
         _format_compare(origin, destination, departure_date, variants, meta),
         disable_web_page_preview=True,
-        reply_markup=_transport_keyboard(key, variants[:6]),
+        reply_markup=_transport_keyboard(key, variants[:6], meta.get("modes_summary") or {}),
     )
 
 
@@ -422,7 +432,8 @@ async def _run_trip(
     components = [best_out, best_back, best_hotel]
     key = tutu_search_cache.put({
         "trip_components": components,
-        "meta": {"owner_id": owner_id, "kind": "trip"},
+        "meta": {"owner_id": owner_id, "kind": "trip", "origin": origin,
+                 "destination": destination, "departure_date": departure, "return_date": return_date},
     })
     await status.edit_text(
         _format_trip(origin, destination, departure, return_date, best_out, best_back, best_hotel),
@@ -498,11 +509,39 @@ def _merge_variants(payloads: list[dict]) -> list[dict]:
         for item in payload.get("variants") or []:
             if not isinstance(item, dict) or _price(item) is None:
                 continue
-            key = str(item.get("offer_id") or (
-                item.get("transport"), item.get("departure_at"), _price(item)
-            ))
+            mode = "railway" if item.get("transport") == "rail" else item.get("transport")
+            key = (mode, str(item.get("offer_id") or (item.get("departure_at"), _price(item))))
             merged[key] = item
     return sorted(merged.values(), key=lambda v: (_price(v), _duration_value(v)))
+
+
+def _compare_meta(payloads: list[dict], variants: list[dict]) -> dict:
+    summary = {}
+    unavailable = []
+    for payload in payloads:
+        meta = payload.get("meta") or {}
+        for mode, info in (meta.get("modes_summary") or {}).items():
+            if not isinstance(info, dict):
+                continue
+            mode = "railway" if mode == "rail" else mode
+            target = summary.setdefault(mode, {"count": 0})
+            count = info.get("count")
+            if isinstance(count, int) and not isinstance(count, bool):
+                target["count"] = max(target["count"], count)
+            for field in ("min_price", "min_duration_min"):
+                value = info.get(field)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+                    target[field] = min(target.get(field, value), value)
+        if meta.get("unavailable") or meta.get("complete") is False:
+            unavailable.append(True)
+    for item in variants:
+        mode = "railway" if item.get("transport") == "rail" else item.get("transport")
+        target = summary.setdefault(mode, {"count": 0})
+        target["count"] = max(target["count"], 1)
+        for field, value in (("min_price", _price(item)), ("min_duration_min", item.get("duration_min"))):
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+                target[field] = min(target.get(field, value), value)
+    return {"modes_summary": summary, "unavailable": unavailable}
 
 
 def _format_compare(origin: str, destination: str, date_value: str, variants: list[dict], meta: dict) -> str:
@@ -632,7 +671,7 @@ def _format_trip(
     return "\n".join(lines)
 
 
-def _transport_keyboard(key: str, variants: list[dict]) -> InlineKeyboardMarkup:
+def _transport_keyboard(key: str, variants: list[dict], summary: dict | None = None) -> InlineKeyboardMarkup:
     rows = []
     for i, item in enumerate(variants):
         label = f"{i + 1}. {_transport_name(item)} · {_money(_price(item))}"
@@ -641,6 +680,11 @@ def _transport_keyboard(key: str, variants: list[dict]) -> InlineKeyboardMarkup:
             rows.append([InlineKeyboardButton(text=label, url=url)])
         elif item.get("checkout_ref"):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{i}")])
+    modes = {("railway" if item.get("transport") == "rail" else item.get("transport")) for item in variants}
+    modes.update(mode for mode, info in (summary or {}).items() if isinstance(info, dict) and info.get("count"))
+    for mode in ("railway", "bus", "etrain"):
+        if mode in modes:
+            rows.append([InlineKeyboardButton(text=f"🔔 Следить: {TRANSPORT_LABELS[mode]}", callback_data=f"groundwatch:{key}:{mode}")])
     rows.append([InlineKeyboardButton(text="🧭 Новый поиск", callback_data="travel:start")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -670,6 +714,10 @@ def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel:
             rows.append([InlineKeyboardButton(text=label, url=url)])
         elif item.get("checkout_ref"):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{index}")])
+    for index, item in enumerate((outbound, inbound)):
+        if item and item.get("transport") in {"railway", "rail", "bus", "etrain"}:
+            direction = "туда" if index == 0 else "обратно"
+            rows.append([InlineKeyboardButton(text=f"🔔 Следить {direction}: {_transport_name(item)}", callback_data=f"groundwatch:{key}:leg{index}")])
     rows.append([InlineKeyboardButton(text="🧭 Новый расчёт", callback_data="travel:start")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -683,9 +731,12 @@ def _price(item: dict) -> float | None:
         info = item.get("price") or {}
         if info.get("currency") not in (None, "RUB"):
             return None
-        value = float(info.get("amount"))
+        raw = info.get("amount")
+        if isinstance(raw, bool):
+            return None
+        value = float(raw)
         return value if math.isfinite(value) and value > 0 else None
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError, OverflowError):
         return None
 
 

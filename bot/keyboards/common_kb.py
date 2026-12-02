@@ -18,23 +18,15 @@ def ticket_keyboard(
     query = search_query or f"{origin}-{destination}"
     dd = depart_date or ""
     rd = return_date or ""
-    sub_cb = f"sub:{origin}:{destination}:{dd}:{rd}"
+    watch = watch_price_button(origin, destination, dd, rd)
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(text="Купить на Aviasales", url=search_link),
             ],
-            [
-                InlineKeyboardButton(
-                    text="В избранное",
-                    callback_data=f"fav:{origin}:{destination}",
-                ),
-                InlineKeyboardButton(
-                    text="Следить за ценой",
-                    callback_data=sub_cb,
-                ),
-            ],
+            [watch],
+            [InlineKeyboardButton(text="⭐ В избранное", callback_data=f"fav:{origin}:{destination}")],
             [
                 InlineKeyboardButton(
                     text="Повторить поиск",
@@ -90,6 +82,7 @@ def subscription_keyboard(
     destination: str = "",
     is_paused: bool = False,
     notify_enabled: bool = True,
+    transport: str = "avia",
 ) -> InlineKeyboardMarkup:
     """Карточка подписки: уведомления / пауза / мин.снижение / удаление."""
     notif_text = "🔔 Уведомления: вкл" if notify_enabled else "🔕 Уведомления: выкл"
@@ -97,7 +90,9 @@ def subscription_keyboard(
 
     buttons: list[list[InlineKeyboardButton]] = []
 
-    if origin and destination:
+    if origin and destination and transport in {"railway", "bus", "etrain"}:
+        buttons.append([InlineKeyboardButton(text="🔍 Искать транспорт", callback_data=f"subtravel:{sub_id}")])
+    elif origin and destination:
         buttons.append([
             InlineKeyboardButton(
                 text="🔍 Искать билеты",
@@ -199,49 +194,59 @@ def history_entry_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def main_menu_keyboard(user_id: int | None = None) -> InlineKeyboardMarkup:
-    """Главное меню бота. Для админов добавляет кнопку '🛠 Админка'."""
-    rows = [
-        [InlineKeyboardButton(text="🔍 Найти билеты", switch_inline_query_current_chat="")],
-        [InlineKeyboardButton(text="🟣 Билеты через Туту", callback_data="tutu:start")],
-        [InlineKeyboardButton(text="🚦 Сравнить транспорт", callback_data="travel:compare")],
-        [InlineKeyboardButton(text="🧭 Поездка целиком", callback_data="travel:start")],
-        [InlineKeyboardButton(text="⚡ Дешёвые за границу", callback_data="menu:browse")],
-        [InlineKeyboardButton(text="📅 Дешёвые на месяц", callback_data="menu:month")],
-        [InlineKeyboardButton(text="🌍 Подробный поиск", callback_data="menu:discover")],
-        [InlineKeyboardButton(text="👤 Данные пассажира", callback_data="profile:open")],
-        [InlineKeyboardButton(text="⭐ Избранные маршруты", callback_data="menu:favorites")],
-        [InlineKeyboardButton(text="📖 Инструкция", callback_data="menu:guide")],
-        [InlineKeyboardButton(text="🔔 Оповещения", callback_data="menu:subscriptions")],
-        [
-            InlineKeyboardButton(text="📜 История", callback_data="menu:history"),
-            InlineKeyboardButton(text="⚙️ Настройки", callback_data="menu:settings"),
-        ],
-    ]
-
-    if user_id is not None:
-        try:
-            from bot.handlers.admin import ADMIN_IDS  # local import to avoid cycle
-            if user_id in ADMIN_IDS:
-                rows.append([InlineKeyboardButton(text="🛠 Админка", callback_data="adm:root")])
-        except Exception:
-            pass
-
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def persistent_menu_keyboard() -> ReplyKeyboardMarkup:
-    """Compact primary actions; the full set remains in the inline main menu."""
+def _reply_menu(rows: list[list[str]]) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="🔍 Найти билеты"), KeyboardButton(text="🟣 Билеты через Туту")],
-            [KeyboardButton(text="🚦 Сравнить транспорт")],
-            [KeyboardButton(text="🧭 Поездка целиком"), KeyboardButton(text="⚡ Дешёвые за границу")],
-            [KeyboardButton(text="🌍 Подробный поиск"), KeyboardButton(text="🏠 Меню")],
-            [KeyboardButton(text="📅 Дешёвые на месяц"), KeyboardButton(text="🔔 Оповещения")],
-            [KeyboardButton(text="📖 Инструкция")],
-        ],
+        keyboard=[[KeyboardButton(text=label) for label in row] for row in rows],
         resize_keyboard=True,
         is_persistent=True,
-        input_field_placeholder="Выберите функцию",
+        input_field_placeholder="Выберите действие",
     )
+
+
+def main_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
+    return _reply_menu([
+        ["🔍 Найти билеты", "🚦 Сравнить транспорт"],
+        ["🔥 Дешёвые билеты", "🧭 Поездка целиком"],
+        ["⭐ Избранное", "☰ Ещё"],
+    ])
+
+
+def cheap_menu_keyboard() -> ReplyKeyboardMarkup:
+    return _reply_menu([
+        ["⚡ За границу", "📅 На месяц"],
+        ["🌍 Подробный поиск", "⬅️ Назад"],
+    ])
+
+
+def trip_menu_keyboard() -> ReplyKeyboardMarkup:
+    return _reply_menu([
+        ["🏨 Найти отель", "🧳 Рассчитать поездку"],
+        ["⬅️ Назад"],
+    ])
+
+
+def more_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
+    rows = [
+        ["🟣 Поиск через Туту", "🔔 Мои оповещения"],
+        ["👤 Пассажир", "📜 История"],
+        ["⚙️ Настройки", "📖 Инструкция"],
+        ["⬅️ Назад"],
+    ]
+    if user_id is not None:
+        from bot.handlers.admin import ADMIN_IDS
+        if user_id in ADMIN_IDS:
+            rows[-1].insert(0, "🛠 Админка")
+    return _reply_menu(rows)
+
+
+def search_input_keyboard() -> ReplyKeyboardMarkup:
+    return _reply_menu([["⬅️ Назад", "🏠 Меню"]])
+
+
+def persistent_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
+    return main_menu_keyboard(user_id=user_id)
+
+
+def watch_price_button(origin: str, destination: str, depart_date: str | None = None,
+                       return_date: str | None = None, label: str = "🔔 Следить за ценой") -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=label, callback_data=f"watch:{origin}:{destination}:{depart_date or ''}:{return_date or ''}")

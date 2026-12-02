@@ -9,6 +9,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from bot.config import DAILY_CHANNEL_HOUR, DAILY_CHANNEL_MINUTE, MIN_PRICE_DROP, TIMEZONE
 from bot.services.aviasales_api import aviasales_api
+from bot.services.tutu_mcp import tutu_mcp
 from bot.services.notifications import notify_price_drop
 from bot.services.city_resolver import city_resolver
 from bot.services.channel_publisher import publish_tomorrow_channels
@@ -102,7 +103,47 @@ async def retry_missed_channel_publications(bot: Bot) -> dict[str, int]:
     return await publish_tomorrow_channels(bot)
 
 
+async def _ground_subscription_tickets(sub, today: date, mode: str) -> list[dict]:
+    if not sub.depart_date or sub.depart_date < today or sub.return_date:
+        return []
+    day = sub.depart_date.isoformat()
+    payload = await tutu_mcp.search_multitransport(
+        sub.origin, sub.destination, day, modes=[mode], optimize_for="price", page_size=12,
+    )
+    if not isinstance(payload, dict):
+        return []
+    meta = payload.get("meta") or {}
+    if not isinstance(meta, dict) or meta.get("complete") is False:
+        return []
+    rows = []
+    for item in payload.get("variants") or []:
+        if not isinstance(item, dict):
+            continue
+        actual = item.get("transport")
+        actual = "railway" if actual == "rail" else actual
+        if actual != mode or str(item.get("departure_at") or "")[:10] != day:
+            continue
+        info = item.get("price")
+        if not isinstance(info, dict) or info.get("currency") != "RUB":
+            continue
+        try:
+            raw = info.get("amount")
+            if isinstance(raw, bool):
+                continue
+            price = float(raw)
+            if math.isfinite(price) and 0 < price <= 10_000_000:
+                rows.append({**item, "price": math.ceil(price), "departure_at": day})
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return rows
+
+
 async def _subscription_tickets(sub, today: date, direct: bool) -> list[dict]:
+    mode = getattr(sub, "transport", "avia")
+    if mode in {"railway", "bus", "etrain"}:
+        return await _ground_subscription_tickets(sub, today, mode)
+    if mode != "avia":
+        return []
     end = today + timedelta(days=30)
     dates = ([sub.depart_date.isoformat()] if sub.depart_date else
              sorted({(today + timedelta(days=i)).strftime("%Y-%m") for i in range(30)}))
@@ -150,7 +191,7 @@ def _should_notify(sub, current_price: int, threshold: int) -> bool:
     return bool(drop or crossed)
 
 
-async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=False) -> str:
+async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=False, quote_cache=None) -> str:
     # Serialize checks so manual and scheduled jobs never notify from the same baseline.
     if manual and _price_check_lock.locked():
         return "busy"
@@ -167,8 +208,15 @@ async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=
         if manual and sub.last_checked_at and datetime.utcnow() - sub.last_checked_at < timedelta(minutes=1):
             return "recent"
         settings = await get_user_settings(telegram_id)
-        direct = bool(settings and settings.direct_flights_only)
-        tickets = await _subscription_tickets(sub, today, direct)
+        aviation = getattr(sub, "transport", "avia") == "avia"
+        direct = aviation and bool(settings and settings.direct_flights_only)
+        if quote_cache is not None and not aviation:
+            key = (getattr(sub, "transport", ""), sub.origin, sub.destination, sub.depart_date)
+            if key not in quote_cache:
+                quote_cache[key] = await _subscription_tickets(sub, today, direct)
+            tickets = quote_cache[key]
+        else:
+            tickets = await _subscription_tickets(sub, today, direct)
         if not tickets:
             return "no_data"
         cheapest = min(tickets, key=lambda t: t["price"])
@@ -177,8 +225,11 @@ async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=
         sub = await get_subscription(sub_id, telegram_id)
         if not sub or sub.is_paused:
             return "missing" if not sub else "paused"
+        if sub.depart_date and sub.depart_date < datetime.now(ZoneInfo(TIMEZONE)).date():
+            await deactivate_subscription(sub.id)
+            return "expired"
         settings = await get_user_settings(telegram_id)
-        if bool(settings and settings.direct_flights_only) != direct:
+        if aviation and bool(settings and settings.direct_flights_only) != direct:
             return "settings_changed"
         threshold = sub.min_price_drop or getattr(settings, "min_price_drop", None) or MIN_PRICE_DROP
         notifications_enabled = (getattr(settings, "notifications_enabled", True) is not False
@@ -194,9 +245,10 @@ async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=
 async def check_price_subscriptions(bot: Bot):
     logger.info("Checking price subscriptions...")
     subs = await get_all_active_subscriptions()
+    quote_cache = {}
     for sub, telegram_id in subs:
         try:
-            status = await check_subscription(bot, sub.id, telegram_id)
+            status = await check_subscription(bot, sub.id, telegram_id, quote_cache=quote_cache)
             if status == "delivery_failed":
                 logger.warning("Delivery failed for subscription %d", sub.id)
         except Exception as exc:

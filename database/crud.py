@@ -87,10 +87,20 @@ async def add_subscription(telegram_id: int, origin: str, destination: str,
                            max_price: int | None = None,
                            min_price_drop: int | None = None,
                            depart_date: date | None = None,
-                           return_date: date | None = None) -> bool:
-    """Подписаться на мониторинг цен. Возвращает True если создана, False если уже есть."""
+                           return_date: date | None = None,
+                           transport: str = "avia") -> bool:
+    """Create a route/date/mode subscription; old calls remain aviation."""
+    if transport not in {"avia", "railway", "bus", "etrain"}:
+        raise ValueError("Unsupported transport")
+    if transport != "avia" and (not depart_date or return_date or not origin.strip()
+                                or not destination.strip() or origin.casefold() == destination.casefold()
+                                or max(len(origin), len(destination)) > 120):
+        raise ValueError("Ground transport requires a one-way route and date")
+    if max_price is not None and not (1 if transport != "avia" else 100) <= max_price <= 10_000_000:
+        raise ValueError("Invalid target price")
     async with async_session_maker() as session:
-        user = await _get_user(session, telegram_id)
+        # Serialize creation for this owner on PostgreSQL, including duplicate checks.
+        user = (await session.execute(select(User).where(User.telegram_id == telegram_id).with_for_update())).scalar_one_or_none()
         if not user:
             return False
 
@@ -99,6 +109,7 @@ async def add_subscription(telegram_id: int, origin: str, destination: str,
             PriceSubscription.user_id == user.id,
             PriceSubscription.origin == origin,
             PriceSubscription.destination == destination,
+            PriceSubscription.transport == transport,
             PriceSubscription.is_active == True,
         )
         if depart_date is not None:
@@ -118,6 +129,7 @@ async def add_subscription(telegram_id: int, origin: str, destination: str,
             user_id=user.id,
             origin=origin,
             destination=destination,
+            transport=transport,
             depart_date=depart_date,
             return_date=return_date,
             max_price=max_price,
@@ -223,7 +235,7 @@ async def update_subscription_min_drop(sub_id: int, telegram_id: int, min_drop: 
 
 
 async def update_subscription_max_price(sub_id: int, telegram_id: int, max_price: int | None) -> bool:
-    if max_price is not None and not 100 <= max_price <= 10_000_000:
+    if max_price is not None and not 1 <= max_price <= 10_000_000:
         raise ValueError("Invalid target price")
     async with async_session_maker() as session:
         user = await _get_user(session, telegram_id)

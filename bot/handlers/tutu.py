@@ -17,6 +17,7 @@ from bot.services.discovery_archive import can_open_result, discovery_archive
 from bot.widgets.offers import send_offers_widget
 from bot.states.search import TutuSearchStates
 from bot.keyboards.calendar_kb import calendar_keyboard
+from bot.keyboards.common_kb import search_input_keyboard
 from bot.utils.formatters import format_price
 from bot.utils.parsers import _parse_date
 
@@ -41,7 +42,8 @@ async def _start_tutu_search(message: Message, state: FSMContext):
     await message.answer(
         "<b>Поиск через Туту</b>\n\n"
         "Введите город или конкретный аэропорт вылета.\n"
-        "Например: <code>Москва</code>, <code>Шереметьево</code> или <code>SVO</code>."
+        "Например: <code>Москва</code>, <code>Шереметьево</code> или <code>SVO</code>.",
+        reply_markup=search_input_keyboard(),
     )
 
 

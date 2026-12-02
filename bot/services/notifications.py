@@ -8,6 +8,7 @@ from bot.services.city_resolver import city_resolver
 from bot.services.aviasales_api import aviasales_api
 from bot.utils.formatters import format_price, format_date_full, format_transfers
 from database.models import PriceSubscription
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +16,9 @@ logger = logging.getLogger(__name__)
 async def notify_price_drop(bot: Bot, telegram_id: int, sub: PriceSubscription,
                             current_price: int, ticket: dict):
     """Отправляет уведомление о снижении цены."""
+    mode = getattr(sub, "transport", "avia")
+    if mode in {"railway", "bus", "etrain"}:
+        return await _notify_ground(bot, telegram_id, sub, current_price, ticket, mode)
     origin_name = html.escape(city_resolver.get_city_name(sub.origin))
     dest_name = html.escape(city_resolver.get_city_name(sub.destination))
 
@@ -76,4 +80,41 @@ async def notify_price_drop(bot: Bot, telegram_id: int, sub: PriceSubscription,
         return True
     except Exception as e:
         logger.error("Failed to send notification to %d: %s", telegram_id, e)
+        return False
+
+
+async def _notify_ground(bot, telegram_id, sub, current_price, ticket, mode):
+    label = {"railway": "🚆 Поезд", "bus": "🚌 Автобус", "etrain": "🚉 Электричка"}[mode]
+    title = "Цена снизилась!" if sub.last_price and current_price < sub.last_price else "Цена достигла вашего лимита!"
+    old = format_price(sub.last_price) if sub.last_price else "неизвестно"
+    text = (f"🔔 <b>{title}</b>\n\n{label}\n"
+            f"{html.escape(sub.origin)} → {html.escape(sub.destination)}\n"
+            f"📅 {sub.depart_date:%d.%m.%Y}\n"
+            f"Было: {old}\nСтало: <b>{format_price(current_price)}</b>\n"
+            "Минимальная найденная цена маршрута на Туту для одного взрослого. Проверьте наличие перед покупкой.")
+    rows = []
+    ref = ticket.get("checkout_ref") or {}
+    for url in (ticket.get("search_results_url"), ticket.get("checkout_url"), ref.get("fallback_url")):
+        if not isinstance(url, str):
+            continue
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme == "https" and not parsed.username and not parsed.password and (
+                parsed.hostname == "tutu.ru" or (parsed.hostname or "").endswith(".tutu.ru")
+            ):
+                rows.append([InlineKeyboardButton(text="Проверить на Туту", url=url)])
+                break
+        except ValueError:
+            continue
+    rows.extend([
+        [InlineKeyboardButton(text="🔍 Повторить поиск", callback_data=f"subtravel:{sub.id}")],
+        [InlineKeyboardButton(text="⚙️ Настроить оповещение", callback_data=f"subcard:{sub.id}")],
+        [InlineKeyboardButton(text="🔔 Все оповещения", callback_data="sublist:open")],
+    ])
+    try:
+        await bot.send_message(chat_id=telegram_id, text=text, parse_mode="HTML",
+            disable_web_page_preview=True, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        return True
+    except Exception:
+        logger.exception("Ground price notification failed for subscription %s", sub.id)
         return False
