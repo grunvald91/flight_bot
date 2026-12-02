@@ -85,3 +85,67 @@ def test_normalization_keeps_distinct_flights_and_rejects_wrong_date():
     other=dict(first,flight_number="different")
     wrong=dict(first,departure_at=(date.today()+timedelta(days=3)).isoformat())
     assert len(search._normalize([first,first,other,wrong],"AER","MOW",DAY))==2
+
+
+def test_old_flights_are_removed_and_adjacent_dates_expire():
+    payload=sample(2)
+    old=(date.today()-timedelta(days=1)).isoformat()
+    payload["options"][0]["departure_at"]=old
+    payload["meta"]["nearby"]=[{"day":old,"price":100}]
+    text,kb=search._list_card("abcdefghij",payload)
+    assert "1 вар." in text
+    assert "Соседние даты" not in text
+    assert not any(":date:" in (b.callback_data or "") for row in kb.inline_keyboard for b in row)
+
+
+def test_archive_keeps_provider_link_for_selected_flight(tmp_path):
+    payload=sample(1)
+    payload["options"][0]["link"]="/search/AER0312MOW1?flight=DP123"
+    archive=DiscoveryArchive(tmp_path/"fares.sqlite3")
+    archive.put_fares("abcdefghij",payload)
+    text,kb=search._detail_card("abcdefghij",archive.get("abcdefghij"),0,"a","p",0)
+    assert "flight=DP123" in kb.inline_keyboard[0][0].url
+    payload["options"][0]["link"]="//malicious.example"
+    text,kb=search._detail_card("abcdefghij",payload,0,"a","p",0)
+    assert kb.inline_keyboard[0][0].url.startswith("https://www.aviasales.ru/")
+    assert kb.inline_keyboard[0][0].text=="Проверить рейсы на Aviasales"
+
+
+@pytest.mark.asyncio
+async def test_calendar_search_reuses_message(monkeypatch):
+    run=AsyncMock()
+    monkeypatch.setattr(search,"_do_search",run)
+    state=SimpleNamespace(get_data=AsyncMock(return_value={"origin":"AER","destination":"MOW"}),clear=AsyncMock())
+    message=SimpleNamespace(edit_text=AsyncMock())
+    callback=SimpleNamespace(data=f"caldate:search:{DAY}",message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock())
+    await search.cb_search_calendar_date(callback,state)
+    run.assert_awaited_once_with(message,"AER","MOW",DAY,owner_id=42,replace=True)
+    message.edit_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_card_callback_does_not_duplicate_search(monkeypatch):
+    import asyncio
+    started,release=asyncio.Event(),asyncio.Event()
+    async def hold(callback):
+        started.set()
+        await release.wait()
+    monkeypatch.setattr(search,"_fare_card_action",hold)
+    callback=SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(id=42),message_id=123),answer=AsyncMock())
+    task=asyncio.create_task(search.fare_card_action(callback))
+    await started.wait()
+    await search.fare_card_action(callback)
+    callback.answer.assert_awaited_once()
+    release.set()
+    await task
+    assert not search._ACTIVE_CARDS
+
+
+@pytest.mark.asyncio
+async def test_stale_button_on_current_message_is_rejected(monkeypatch):
+    payload=sample(1)
+    monkeypatch.setattr(search,"_load_result",lambda key:payload)
+    _,markup=search._list_card("abcdefghij",payload)
+    callback=SimpleNamespace(data="fare:abcdefghij:l:c:p:99",from_user=SimpleNamespace(id=42),message=SimpleNamespace(chat=SimpleNamespace(id=42),message_id=1,reply_markup=markup,edit_text=AsyncMock()),answer=AsyncMock())
+    await search.fare_card_action(callback)
+    callback.message.edit_text.assert_not_awaited()

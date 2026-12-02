@@ -246,9 +246,9 @@ class DiscoveryArchive:
         meta = payload.get("meta") or {}
         if meta.get("kind") != "fare" or type(meta.get("owner_id")) is not int or type(meta.get("chat_id")) is not int:
             raise ValueError("Missing fare owner")
-        fields = ("origin","destination","price","departure_at","arrival_at","transfers","airline","flight_number","duration")
+        fields = ("origin","destination","price","departure_at","arrival_at","transfers","airline","flight_number","duration","link")
         display = {"meta": {name: _scalar(meta.get(name)) for name in
-            ("kind","owner_id","chat_id","origin","destination","origin_name","target_name","departure_date")},
+            ("kind","owner_id","chat_id","message_id","origin","destination","origin_name","target_name","departure_date")},
             "options": [{name:_scalar(row[name]) for name in fields if name in row}
                         for row in payload.get("options",[]) if isinstance(row,dict)]}
         display["meta"]["nearby"] = [{"day":_scalar(row.get("day")),"price":_scalar(row.get("price"))}

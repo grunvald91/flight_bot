@@ -153,3 +153,28 @@ def test_strict_price_request_rejects_invalid_source(api):
     with pytest.raises(RuntimeError):
         asyncio.run(api.search_prices_for_dates("MOW","IST",strict=True))
     assert asyncio.run(api.search_prices_for_dates("MOW","IST")) == []
+
+
+def test_no_date_unknown_stops_does_not_crash(api):
+    from unittest.mock import AsyncMock
+    async def fares(**kwargs):
+        return [] if kwargs.get("direct") else [
+            {"price":1000,"departure_at":"2026-12-10T09:00","airline":"DP","transfers":None},
+            {"price":1500,"departure_at":"2026-12-10T10:00","airline":"SU","transfers":1},
+        ]
+    api.search_prices_for_dates=fares
+    api.get_latest_prices=AsyncMock(return_value=[])
+    api._get_cheap_as_list=AsyncMock(return_value=[])
+    rows=asyncio.run(api.search_all_options("AER","MOW"))
+    assert rows
+    assert any(r["transfers"] is None for r in rows)
+
+
+def test_direct_search_preserves_distinct_flight_numbers(api):
+    from unittest.mock import AsyncMock
+    api.search_prices_for_dates=AsyncMock(return_value=[
+        {"price":1000,"departure_at":"2026-12-10T09:00","airline":"DP","flight_number":1},
+        {"price":1000,"departure_at":"2026-12-10T09:00","airline":"DP","flight_number":2},
+    ])
+    rows=asyncio.run(api.search_direct_on_date("AER","MOW","2026-12-10"))
+    assert {r["flight_number"] for r in rows}=={1,2}
