@@ -9,6 +9,7 @@
   let editingId = null;
   let documentFor = null;
   let confirmedProfileId = null;
+  let confirmedGroup = null;
   let editorRequest = 0;
   let reviewRequest = 0;
   let ordinaryUrl = '';
@@ -32,7 +33,12 @@
     return data;
   };
 
-  const fmtDate = value => value ? new Date(value.length===10 ? value+'T00:00:00' : value).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:value.length===10?undefined:'short'}) : '—';
+  // Display the local clock in the provider's timestamp, not the phone's zone.
+  const fmtDate = value => {
+    const m=typeof value==='string' && value.match(/^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/);
+    if (!m) return '—';
+    return m[3]+'.'+m[2]+'.'+m[1]+(m[4]?' '+m[4]+':'+m[5]+(m[6]?' (UTC'+(m[6]==='Z'?'+00:00':m[6])+')':''):'');
+  };
   const addLine = (box, label, value) => { const div=document.createElement('div'); const b=document.createElement('b'); b.textContent=label+': '; div.appendChild(b); div.appendChild(document.createTextNode(value ?? '—')); box.appendChild(div); };
 
   const documentLabel = type => ({RUSSIAN_PASSPORT:'Паспорт РФ',FOREIGN_PASSPORT:'Загранпаспорт',BIRTH_CERTIFICATE:'Свидетельство о рождении РФ'}[type] || 'Документ');
@@ -102,7 +108,7 @@
         }
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false?' · пока только сайт':id==='bookingProfile' && profile.avia_ready===false?' · нужна латиница':'');
+        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false?' · пока только сайт':id==='bookingProfile' && (context.booking_product || 'avia')==='avia' && profile.avia_ready===false?' · нужна латиница':'');
         groups.get(person).appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
@@ -144,13 +150,19 @@
   function renderTrip(summary) {
     const box=$('tripSummary'); box.textContent='';
     addLine(box,'Маршрут',(summary.from || '—')+' → '+(summary.to || '—'));
-    addLine(box,'Вылет',fmtDate(summary.departure_at));
-    addLine(box,'Прилёт',fmtDate(summary.arrival_at));
-    addLine(box,'Класс',summary.service_class || 'Y');
+    const ground=context.booking_product && context.booking_product!=='avia';
+    addLine(box,ground?'Отправление':'Вылет',fmtDate(summary.departure_at));
+    addLine(box,ground?'Прибытие':'Прилёт',fmtDate(summary.arrival_at));
+    if (summary.carrier) addLine(box,'Перевозчик',summary.carrier);
+    if (summary.service) addLine(box,'Рейс / поезд',summary.service);
+    if (summary.car_number) addLine(box,'Вагон',summary.car_number);
+    if (summary.seat_number) addLine(box,'Место',summary.seat_number);
+    if (summary.fare_type) addLine(box,'Тариф',summary.fare_type==='REFUNDABLE'?'Возвратный':'Невозвратный');
+    if (!ground || summary.service_class) addLine(box,'Класс',summary.service_class || 'Y');
     if (summary.fare_family) addLine(box,'Тариф',summary.fare_family);
     if (summary.baggage) addLine(box,'Багаж',summary.baggage);
-    addLine(box,'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
-    (summary.segments || []).forEach((s,i) => addLine(box,'Сегмент '+(i+1),`${s.from || '—'} → ${s.to || '—'} · ${s.flight || 'рейс не указан'} · ${fmtDate(s.departure_at)}`));
+    addLine(box,summary.price_preliminary?'Предварительная цена (итог в корзине Туту)':isGroup()?'Цена за всю группу на момент поиска':'Цена на момент поиска',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
+    (summary.segments || []).forEach((s,i) => addLine(box,'Сегмент '+(i+1),`${s.from || '—'} → ${s.to || '—'} · ${s.flight || 'рейс не указан'} · ${fmtDate(s.departure_at)} → ${fmtDate(s.arrival_at)}`));
   }
 
   function renderPassenger(profile) {
@@ -164,9 +176,58 @@
     addLine(box,'Телефон',profile.phone);
   }
 
+  const isGroup=()=>context?.booking_party && Object.values(context.booking_party).reduce((a,b)=>a+b,0)>1;
+  const groupSelection=()=>({profile_ids:Array.from($('groupSlots').querySelectorAll('select'),el=>el.value),customer_profile_id:$('groupCustomer').value});
+  const groupKey=()=>JSON.stringify(groupSelection());
+  function renderGroupFields() {
+    $('groupFields').classList.toggle('hidden',!isGroup());
+    if (!isGroup()) return;
+    $('passengerHeading').textContent='Пассажиры и получатель билетов';
+    $('bookingProfileField').classList.add('hidden');
+    const slots=$('groupSlots'); slots.textContent='';
+    const profiles=context.profiles || [];
+    const fill=(select,buyer=false)=> {
+      const blank=document.createElement('option'); blank.value=''; blank.textContent='Выберите документ'; select.appendChild(blank);
+      for (const p of profiles) {
+        if (buyer && (p.age_years<18 || p.document_type==='BIRTH_CERTIFICATE')) continue;
+        const option=document.createElement('option'); option.value=p.id;
+        option.textContent=p.name+' · '+documentLabel(p.document_type)+' · '+p.document;
+        select.appendChild(option);
+      }
+      select.addEventListener('change',invalidateConfirmation);
+    };
+    for (const [kind,label] of [['adults','Взрослый тариф'],['children','Детский тариф'],['infants','Младенец без места']]) {
+      for(let i=0;i<context.booking_party[kind];i++) {
+        const row=document.createElement('label'); row.textContent=label+' '+(i+1);
+        const select=document.createElement('select'); fill(select); row.appendChild(select); slots.appendChild(row);
+      }
+    }
+    const buyer=$('groupCustomer'); buyer.textContent=''; fill(buyer,true);
+    $('groupNote').textContent=context.booking_product==='bus'?'Выберите документы по тарифам из поиска. Возрастные правила детского тарифа и допустимость документов уточняйте у перевозчика; конкретное место не выбирается.':'Выберите один документ на каждого человека. Возраст проверяется на даты поездки. Уточните правила сопровождения и допустимость документа у перевозчика.';
+    $('reviewProfile').classList.remove('hidden');
+    $('editBookingProfile').textContent='Изменить или добавить пассажира';
+    $('bookingConsentText').textContent='Я сверил все документы, возрастные категории, получателя, маршрут, тарифы и цену. Разрешаю передать данные в Туту и подготовить оплату.';
+  }
+
+  function renderGroupReview(review) {
+    const box=$('passengerSummary'); box.textContent='';
+    for (const [i,p] of review.group_review.entries()) {
+      const heading=document.createElement('h3'); heading.textContent='Пассажир '+(i+1); box.appendChild(heading);
+      addLine(box,'Тип тарифа',({ADULT:'Взрослый',CHILD:'Детский',INFANT:'Младенец без места'})[p.voyager_type]);
+      addLine(box,'ФИО в документе',[p.document_last_name,p.document_first_name,p.document_middle_name].filter(Boolean).join(' '));
+      addLine(box,'ФИО для билета',[p.last_name,p.first_name,p.middle_name].filter(Boolean).join(' '));
+      addLine(box,'Дата рождения',p.birthday); addLine(box,'Пол',p.sex==='MALE'?'Мужской':'Женский');
+      addLine(box,'Документ',documentLabel(p.document_type)); addLine(box,'Номер документа',p.document_number);
+      if (p.expires_at) addLine(box,'Действует до',p.expires_at);
+    }
+    const c=review.customer_review;
+    addLine(box,'Получатель билетов',[c.last_name,c.first_name,c.middle_name].filter(Boolean).join(' '));
+    addLine(box,'Email',c.email); addLine(box,'Телефон',c.phone);
+  }
+
   function renderFullReview(profile) {
     const box=$('passengerSummary'); box.textContent='';
-    const russian=profile.document_type==='RUSSIAN_PASSPORT';
+    const russian=profile.document_type==='RUSSIAN_PASSPORT' && (context.booking_product || 'avia')==='avia';
     const ticketName=[profile.last_name,profile.first_name,profile.middle_name].filter(Boolean).join(' ');
     const documentName=[profile.document_last_name,profile.document_first_name,profile.document_middle_name].filter(Boolean).join(' ') || ticketName;
     const customerName=[profile.customer_last_name,profile.customer_first_name,profile.customer_middle_name].filter(Boolean).join(' ') || ticketName;
@@ -190,13 +251,15 @@
     paymentUrl=result.pay_url;
     $('paymentBox').classList.remove('hidden');
     $('payLink').href=paymentUrl;
-    setStatus('bookingStatus','Бронь создана. Ссылка оплаты готова.','ok');
+    setStatus('bookingStatus',context.booking_product && context.booking_product!=='avia'?'Корзина подготовлена. Ссылка оплаты готова.':'Бронь создана. Ссылка оплаты готова.','ok');
   }
 
   function invalidateConfirmation() {
-    reviewRequest++; confirmationToken=''; confirmedProfileId=null;
+    reviewRequest++; confirmationToken=''; confirmedProfileId=null; confirmedGroup=null;
     $('passengerSummary').textContent='';
     $('bookingConsent').checked=false;
+    $('childFareConsent').checked=false; $('childFareConsentField').classList.add('hidden');
+    $('documentEligibilityConsent').checked=false; $('documentEligibilityConsentField').classList.add('hidden');
     $('bookingConsent').disabled=true;
     $('bookingBtn').disabled=true;
     $('reviewProfile').classList.remove('hidden');
@@ -216,11 +279,39 @@
     invalidateConfirmation();
     csrf=(await api('api/session/csrf',{method:'POST',body:'{}'})).csrf;
     context=await api('api/context',{method:'GET'});
+    if (context.purpose==='party') {
+      $('loading').classList.add('hidden');
+      $('profileCard').classList.add('hidden');
+      $('existingCard').classList.add('hidden');
+      $('bookingCard').classList.add('hidden');
+      $('pageTitle').textContent='Выбор пассажиров';
+      $('pageLead').textContent='Документы остаются в защищённом хранилище. В бот передаётся только количество пассажиров.';
+      $('partyCard').classList.remove('hidden');
+      $('partyTrip').textContent='Возраст на дату поездки: '+fmtDate(context.day);
+      $('partyNote').textContent=context.mode==='avia'?'Категория определяется на дату вылета. Условия сопровождения уточняйте у перевозчика.':context.mode==='bus'?'Детский тариф зависит от перевозчика. После возврата в бот уточните количество детских тарифов вручную.':context.mode==='railway'?'Каждый выбранный пассажир учитывается как место. Детский тариф и поездку без отдельного места уточните при оформлении.':'Поиск показывает тариф одного билета.';
+      const box=$('partyPeople'); box.textContent='';
+      for (const p of context.people || []) {
+        const label=document.createElement('label'); label.className='check';
+        const input=document.createElement('input'); input.type='checkbox'; input.value=p.id;
+        const span=document.createElement('span'); span.textContent=p.name+' · '+p.age+' лет';
+        label.append(input,span); box.appendChild(label);
+        input.addEventListener('change',()=>{$('partyApply').disabled=!box.querySelector('input:checked');});
+      }
+      if (!context.people?.length) setStatus('partyStatus','Нет сохранённых пассажиров. Вернитесь в бот и задайте количество вручную.');
+      return;
+    }
+    $('partyCard').classList.add('hidden');
     renderProfiles(preferred);
     $('loading').classList.add('hidden');
     $('profileCard').classList.remove('hidden');
     if (context.purpose !== 'booking') return;
     $('pageTitle').textContent='Покупка билета';
+    if (context.booking_product && context.booking_product!=='avia') {
+      $('bookingHeading').textContent='Проверка перед оформлением';
+      $('bookingNotice').textContent=context.booking_product==='rail'?'После подтверждения Туту удержит выбранное место и подготовит оплату. Цена схемы предварительная; проверьте итог в корзине.':'После подтверждения Туту заполнит корзину. Конкретное место не выбирается; для выбора места откройте сайт.';
+      $('bookingConsentText').textContent='Я сверил полные данные, перевозчика, маршрут, время, тариф, цену и выбранное место (если есть). Разрешаю передать данные в Туту и подготовить оплату.';
+      $('bookingBtn').textContent='Подтвердить и подготовить оплату';
+    }
     $('pageLead').textContent='Проверьте выбранный билет. Данные передаются в Туту только после вашего подтверждения.';
     $('profileCard').classList.toggle('hidden',context.has_profile && !editorOpen);
     $('existingCard').classList.toggle('hidden',!context.has_profile || !editorOpen);
@@ -241,11 +332,14 @@
     $('bookingCard').classList.remove('hidden');
     $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state));
     renderTrip(context.offer_summary || {});
+    renderGroupFields();
     if (context.booking_state === 'PREVIOUS_ATTEMPT') {
       const state=context.previous_attempt.state;
       $('recoveryBox').classList.remove('hidden');
       $('recoveryAction').classList.toggle('hidden',state!=='UNKNOWN');
-      $('recoveryText').textContent=state==='UNKNOWN'?'Ранее результат бронирования не был подтверждён. Если Туту подтвердит отсутствие заказа, можно начать новое оформление.':state==='SUCCEEDED'?'Предыдущая бронь создана. Проверьте заказ в Туту, не создавайте дубль.':'Предыдущий запрос ещё обрабатывается. Проверьте заказ в Туту.';
+      const ground=context.booking_product && context.booking_product!=='avia';
+      $('recoveryConsentText').textContent=ground?'Поддержка Туту подтвердила, что нет активной корзины, заказа или удерживаемого места. Понимаю риск повторного оформления.':'Я проверил в Туту (в личном кабинете или у поддержки), что прежний заказ на этот билет не создан. Понимаю риск дубля, если ошибся.';
+      $('recoveryText').textContent=ground?(state==='UNKNOWN'?'Результат предыдущего оформления неизвестен. Только после подтверждения поддержки Туту об отсутствии активной корзины, удерживаемого места или заказа можно начать заново.':state==='SUCCEEDED'?'Предыдущая корзина уже подготовлена. Проверьте её в Туту.':'Предыдущий запрос ещё обрабатывается.'):(state==='UNKNOWN'?'Ранее результат бронирования не был подтверждён. Если Туту подтвердит отсутствие заказа, можно начать новое оформление.':state==='SUCCEEDED'?'Предыдущая бронь создана. Проверьте заказ в Туту, не создавайте дубль.':'Предыдущий запрос ещё обрабатывается. Проверьте заказ в Туту.');
       setStatus('bookingStatus','Найдена предыдущая попытка оформления.','error');
       return;
     }
@@ -260,7 +354,7 @@
       renderPassenger(null);
       $('bookingConsent').disabled=true;
       $('recoveryBox').classList.remove('hidden');
-      $('recoveryText').textContent='Проверьте заказ в Туту. Если заказ не создан, вернитесь к результатам поиска и откройте новую форму для восстановления.';
+      $('recoveryText').textContent=context.booking_product && context.booking_product!=='avia'?'Уточните у поддержки Туту, не создана ли корзина и не удерживается ли место. Затем вернитесь к поиску и откройте новую форму.':'Проверьте заказ в Туту. Если заказ не создан, вернитесь к результатам поиска и откройте новую форму для восстановления.';
       setStatus('bookingStatus','Результат запроса к Туту не определён. Повтор заблокирован до проверки заказа.','error');
       return;
     }
@@ -269,22 +363,32 @@
       setStatus('bookingStatus','Сохраните профиль пассажира в форме ниже или оформите на сайте.');
       return;
     }
+    if (isGroup()) { setStatus('bookingStatus','Выберите документы всех пассажиров и получателя, затем нажмите «Показать данные для сверки».'); return; }
     renderPassenger((context.profiles || []).find(p=>p.id===$('bookingProfile').value));
     if (document.visibilityState==='visible') await prepareReview();
   }
 
   async function prepareReview() {
     if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state) || document.visibilityState==='hidden') return;
+    const group=isGroup();
+    const selection=group?groupSelection():null;
+    const key=group?groupKey():null;
+    if (group && (!selection.customer_profile_id || selection.profile_ids.some(id=>!id))) { setStatus('bookingStatus','Выберите документ каждого пассажира и получателя.','error'); return; }
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const selected=(context.profiles || []).find(p=>p.id===id);
-    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
+    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':(context.booking_product || 'avia')==='avia' && selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
-      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
-      if (requestId!==reviewRequest || $('bookingProfile').value!==id) return;
-      confirmationToken=review.confirmation_token; confirmedProfileId=id;
-      renderFullReview(review.review);
+      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({...(group?selection:{profile_id:id}),review_full:true,expected_version:context.profile_version})});
+      if (requestId!==reviewRequest || (group?groupKey()!==key:$('bookingProfile').value!==id)) return;
+      if (group) {
+        if (!review.group_review || !review.customer_review) throw new Error('Не удалось получить полную сверку группы.');
+        renderGroupReview(review); confirmedGroup=key;
+        $('childFareConsentField').classList.toggle('hidden',!review.require_child_fare_confirmation);
+        $('documentEligibilityConsentField').classList.toggle('hidden',!review.require_document_eligibility_confirmation);
+      } else { renderFullReview(review.review); confirmedProfileId=id; }
+      confirmationToken=review.confirmation_token;
       $('bookingConsent').disabled=false;
       $('reviewProfile').classList.add('hidden');
       setStatus('bookingStatus','Сверьте полные данные и подтвердите оформление.');
@@ -296,7 +400,7 @@
     if (profileBusy || bookingInFlight || context?.booking_state!=='PREVIOUS_ATTEMPT' || context.previous_attempt.state!=='UNKNOWN' || !$('recoveryConsent').checked) return;
     profileBusy=true; $('recoverBtn').disabled=true;
     try {
-      await api('api/booking/recover',{method:'POST',body:JSON.stringify({previous_id:context.previous_attempt.id,provider_confirmed_no_order:true})});
+      await api('api/booking/recover',{method:'POST',body:JSON.stringify({previous_id:context.previous_attempt.id,provider_confirmed_no_order:true,provider_confirmed_no_active_cart:context.booking_product==='bus'||context.booking_product==='rail'})});
       await loadContext();
     } catch(err) { setStatus('bookingStatus',err.message,'error'); }
     finally { profileBusy=false; $('recoverBtn').disabled=!$('recoveryConsent').checked; }
@@ -318,7 +422,7 @@
       $('profileSelect').value=$('bookingProfile').value;
       renderMasked((context.profiles || []).find(p=>p.id===$('profileSelect').value));
       const selected=(context.profiles || []).find(p=>p.id===$('profileSelect').value);
-      if (selected?.single_booking_supported!==false && selected?.avia_ready===false) {
+      if ((context.booking_product || 'avia')==='avia' && selected?.single_booking_supported!==false && selected?.avia_ready===false) {
         $('editProfile').click();
         $('profileCard').scrollIntoView({block:'start'});
       } else {
@@ -458,21 +562,28 @@
     finally { profileBusy=false; }
   });
 
-  $('bookingConsent').addEventListener('change', e => { $('bookingBtn').disabled=!e.target.checked || !confirmationToken || bookingInFlight || profileBusy; });
+  const eligibilityConfirmed=()=>($('childFareConsentField').classList.contains('hidden') || $('childFareConsent').checked) && ($('documentEligibilityConsentField').classList.contains('hidden') || $('documentEligibilityConsent').checked);
+  for (const id of ['bookingConsent','childFareConsent','documentEligibilityConsent']) {
+    $(id).addEventListener('change',()=>{$('bookingBtn').disabled=!$('bookingConsent').checked || !eligibilityConfirmed() || !confirmationToken || bookingInFlight || profileBusy;});
+  }
   $('bookingBtn').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy || !$('bookingConsent').checked || !confirmationToken) return;
+    if (bookingInFlight || profileBusy || !$('bookingConsent').checked || !eligibilityConfirmed() || !confirmationToken) return;
     bookingInFlight=true;
     const token=confirmationToken;
     const id=confirmedProfileId;
+    const group=isGroup();
+    const selection=group?groupSelection():null;
+    const groupConfirmed=confirmedGroup;
+    const eligibility={child_fare_confirmed:$('childFareConsent').checked,document_eligibility_confirmed:$('documentEligibilityConsent').checked};
     ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
-    if (!id || id!==$('bookingProfile').value) { invalidateConfirmation(); bookingInFlight=false; return; }
+    if (group?(!groupConfirmed || groupKey()!==groupConfirmed):(!id || id!==$('bookingProfile').value)) { invalidateConfirmation(); bookingInFlight=false; return; }
     invalidateConfirmation();
     $('saveBtn').disabled=true;
     $('deleteBtn').disabled=true;
-    setStatus('bookingStatus','Использую сохранённый профиль и создаю одну неоплаченную бронь на Туту…');
+    setStatus('bookingStatus','Использую сохранённый профиль и подготавливаю оплату на Туту…');
     try {
       const result=await api('api/booking/confirm',{method:'POST',body:JSON.stringify({
-        confirmed:true,reviewed_full:true,profile_id:id,confirmation_token:token
+        confirmed:true,reviewed_full:true,...(group?{...selection,...eligibility}:{profile_id:id}),confirmation_token:token
       })});
       $('profileForm').reset();
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
@@ -500,6 +611,19 @@
       }
     }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
+  });
+
+  $('partyApply').addEventListener('click', async () => {
+    if (profileBusy || context?.purpose!=='party') return;
+    const ids=Array.from($('partyPeople').querySelectorAll('input:checked'),el=>el.value);
+    if (!ids.length) return;
+    profileBusy=true; $('partyApply').disabled=true;
+    try {
+      await api('api/party/select',{method:'POST',body:JSON.stringify({person_ids:ids,expected_version:context.profile_version})});
+      setStatus('partyStatus','Выбор сохранён. Вернитесь в бот и нажмите «Применить выбор».','ok');
+      if (tg?.close) tg.close();
+    } catch(err) { setStatus('partyStatus',err.message,'error'); }
+    finally { profileBusy=false; $('partyApply').disabled=false; }
   });
 
   $('payLink').addEventListener('click', e => {
