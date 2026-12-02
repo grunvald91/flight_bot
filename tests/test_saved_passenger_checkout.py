@@ -51,18 +51,21 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
                                      base_url=web.EXPECTED_ORIGIN,
                                      headers={"Origin":web.EXPECTED_ORIGIN}) as client:
-            response = await client.post("/api/booking/prepare", json={})
+            response = await client.post("/api/booking/prepare", json={"profile_id":"primary","review_full":True,"expected_version":1})
             assert response.status_code == 200, response.text
-            assert "TEST1234" not in response.text
+            assert response.json()["review"]["document_number"] == profile["passenger"]["document"]["number"]
             token = response.json()["confirmation_token"]
             provider.assert_not_awaited()
-            payload = {"confirmed":True,"confirmation_token":token}
+            payload = {"confirmed":True,"reviewed_full":True,"profile_id":"primary","confirmation_token":token}
             # Stale profile version must never reach the provider.
             web._load_profile.return_value = (profile, 2)
             response = await client.post("/api/booking/confirm", json=payload)
             assert response.status_code == 409
             provider.assert_not_awaited()
             web._load_profile.return_value = (profile, 1)
+            unreviewed = await client.post("/api/booking/confirm", json={**payload,"reviewed_full":False})
+            assert unreviewed.status_code == 422
+            provider.assert_not_awaited()
             response = await client.post("/api/booking/confirm", json={**payload,"confirmed":False})
             assert response.status_code == 422
             provider.assert_not_awaited()
