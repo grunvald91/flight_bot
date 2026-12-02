@@ -204,3 +204,58 @@ def test_delete_all_requires_current_version_and_active_launch(monkeypatch):
             assert response.status_code == 200
             delete.assert_awaited_with(101, expected_version=2, launch_id=55)
     asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
+def test_real_storage_serializes_updates_and_revokes_old_launches(monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+    from sqlalchemy import select
+    from database.models import Base, PassengerWebLaunch
+    from bot.services import passenger_profile_store as store
+
+    async def run():
+        engine = create_async_engine(os.environ["PROFILE_TEST_DATABASE_URL"])
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(store, "async_session_maker", sessions)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            owner = 90101
+            crypto = ProfileCrypto(b"p" * 32)
+            envelope = crypto.encrypt(saved_profile(), owner_id=owner)
+            token = await store.create_web_launch(owner, "profile")
+            session = await store.exchange_web_launch(token, owner, "a"*64, "session-a", "csrf-a")
+            assert session is not None
+            launch = session["launch_id"]
+            assert await store.save_profile_envelope(owner, envelope, expected_version=0, launch_id=launch) == 1
+            async def write():
+                try:
+                    return await store.save_profile_envelope(owner, envelope, expected_version=1, launch_id=launch)
+                except ValueError:
+                    return "conflict"
+            results = await asyncio.gather(write(), write())
+            assert sorted(map(str, results)) == ["2", "conflict"]
+            with pytest.raises(ValueError):
+                await store.delete_passenger_profile(owner, expected_version=1, launch_id=launch)
+            unused = await store.create_web_launch(owner, "profile")
+            ref = {"offer_hash":"synthetic", "departure_geo_city_id":1,
+                   "arrival_geo_city_id":2, "departure_at":"2090-10-01"}
+            book = await store.create_web_launch(owner, "booking", {"checkout_ref":ref})
+            bsession = await store.exchange_web_launch(book, owner, "b"*64, "session-b", "csrf-b")
+            bid = bsession["launch_id"]
+            assert await store.prepare_booking(bid, owner, "snapshot", 2, store._hash("confirm"))
+            assert await store.begin_booking_invocation(bid, owner, "confirm", "snapshot", 2)
+            assert await store.delete_passenger_profile(owner, expected_version=2, launch_id=launch)
+            assert await store.get_profile_envelope(owner) is None
+            assert await store.authenticate_web_session("session-a") is None
+            assert await store.exchange_web_launch(unused, owner, "c"*64, "session-c", "csrf-c") is None
+            with pytest.raises(ValueError):
+                await store.save_profile_envelope(owner, envelope, expected_version=0, launch_id=launch)
+            await store.finish_booking(bid, "SUCCEEDED", b"synthetic-result")
+            async with sessions() as db:
+                row = await db.scalar(select(PassengerWebLaunch).where(PassengerWebLaunch.id == bid))
+                assert row.checkout_state == "SUCCEEDED"
+                assert row.result_encrypted is None
+        finally:
+            await engine.dispose()
+    asyncio.run(run())
