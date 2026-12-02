@@ -15,6 +15,16 @@ class TutuMCPTests(unittest.TestCase):
         )
         self.assertEqual(_decode_tool_result(result)["offers"][0]["offer_id"], "x")
 
+    def test_decodes_structured_checkout_result(self):
+        result = SimpleNamespace(isError=False, structuredContent={"result": {"pay_url": "https://www.tutu.ru/synthetic"}}, content=[])
+        self.assertEqual(_decode_tool_result(result)["pay_url"], "https://www.tutu.ru/synthetic")
+
+    def test_nested_error_and_non_object_are_not_success(self):
+        for nested in ({"error": "synthetic"}, ["synthetic"]):
+            result = SimpleNamespace(isError=False, structuredContent={"result": nested}, content=[])
+            with self.assertRaises(RuntimeError):
+                _decode_tool_result(result)
+
     def test_checkout_cache_expires(self):
         cache = CheckoutRefCache(ttl_seconds=10)
         with patch("bot.services.tutu_mcp.time.monotonic", return_value=100):

@@ -27,6 +27,7 @@ on:
       - 'bot/handlers/profile.py'
       - 'bot/services/passenger*.py'
       - 'bot/services/telegram_web_auth.py'
+      - 'bot/services/tutu_mcp.py'
       - 'bot/services/privacy.py'
       - 'bot/static/**'
       - 'bot/templates/passenger_profile.html'
@@ -35,7 +36,7 @@ permissions:
   contents: read
 
 env:
-  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html"
+  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html"
 
 jobs:
   test:
@@ -74,6 +75,33 @@ jobs:
           python -m compileall -q bot database tests
           node --check bot/static/passenger_profile.js
           pytest -q tests/test_passenger_profile.py tests/test_profile_callback.py tests/test_profile_crypto_v3.py tests/test_web_security.py tests/test_tutu_mcp.py tests/test_saved_passenger_checkout.py
+
+  provider-contract:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'mcp>=1.26,<2' jsonschema
+      - name: Read current public Tutu tool schema (no registration or passenger data)
+        run: |
+          python - <<'PY'
+          import asyncio, json
+          from mcp import ClientSession
+          from mcp.client.streamable_http import streamable_http_client
+          async def main():
+              async with asyncio.timeout(60):
+                  async with streamable_http_client("https://mcp.tutu.ru/mcp") as (read, write, _):
+                      async with ClientSession(read, write) as session:
+                          await session.initialize()
+                          result = await session.list_tools()
+                          tool = next(t for t in result.tools if t.name == "register_checkout_passengers")
+                          print(json.dumps({"inputSchema": tool.inputSchema, "outputSchema": getattr(tool, "outputSchema", None)}, ensure_ascii=False))
+          asyncio.run(main())
+          PY
 
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

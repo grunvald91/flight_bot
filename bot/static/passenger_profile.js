@@ -22,7 +22,12 @@
     const response = await fetch(url, options);
     let data = {};
     try { data = await response.json(); } catch (_) {}
-    if (!response.ok) throw new Error(data.detail || 'Ошибка защищённого сервиса');
+    if (!response.ok) {
+      const detail=data.detail;
+      const error=new Error(typeof detail==='string'?detail:detail?.message || 'Ошибка защищённого сервиса');
+      error.code=detail?.code;
+      throw error;
+    }
     return data;
   };
 
@@ -389,8 +394,9 @@
       context.booking_state='SUCCEEDED'; $('bookingDetails').classList.add('hidden'); showPayment(result);
     } catch(err) {
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
-      context.booking_state='UNKNOWN'; $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
-      setStatus('bookingStatus',err.message+' Откройте оформление заново, чтобы проверить состояние брони.','error');
+      const notSent=err.code==='BOOKING_NOT_SENT';
+      context.booking_state=notSent?'FAILED_DEFINITE':'UNKNOWN'; $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
+      setStatus('bookingStatus',err.message+(notSent?'':' Откройте оформление заново, чтобы проверить состояние брони.'),'error');
     }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
   });

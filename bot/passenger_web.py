@@ -30,7 +30,7 @@ from bot.services.passenger_profile_store import (
     save_profile_envelope,
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
-from bot.services.tutu_mcp import tutu_mcp
+from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
 from database.database import init_db
 
 logger = logging.getLogger("passenger_web")
@@ -675,12 +675,14 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     )
     if not started:
         raise HTTPException(409, "Подтверждение устарело или данные изменились. Перечитайте сведения заново.")
+    phase = "provider_call"
     try:
         result = await tutu_mcp.register_checkout_passengers(
             passengers=[profile["passenger"]],
             customer=profile["customer"],
             avia_offer=snapshot["offer"],
         )
+        phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))
         safe_result = {
             "ok": True,
@@ -688,14 +690,19 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
             "expires_at": result.get("pay_url_expires_at"),
             "notice": "Ссылка одноразовая. Не пересылайте её и открывайте самостоятельно.",
         }
+        phase = "persist_result"
         encrypted = _profile_crypto().encrypt(
             safe_result, owner_id=session["telegram_id"], purpose="checkout-result"
         )
         await finish_booking(session["launch_id"], "SUCCEEDED", encrypted)
         return safe_result
+    except CheckoutNotSent:
+        await finish_booking(session["launch_id"], "FAILED_DEFINITE")
+        logger.warning("Booking not sent; launch_id=%s", session["launch_id"])
+        raise HTTPException(503, {"code": "BOOKING_NOT_SENT", "message": "Запрос на создание брони не отправлен в Туту. Вернитесь к поиску и попробуйте оформить новый билет или откройте сайт Туту."}) from None
     except Exception:
         await finish_booking(session["launch_id"], "UNKNOWN")
-        logger.error("Sensitive booking result is unknown for launch_id=%s", session["launch_id"])
+        logger.error("Sensitive booking result is unknown; launch_id=%s phase=%s", session["launch_id"], phase)
         raise HTTPException(
             502,
             "Не удалось однозначно определить результат Туту. Повтор заблокирован, чтобы не создать дубль. Проверьте email и обратитесь в поддержку.",
