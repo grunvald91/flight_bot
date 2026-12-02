@@ -604,6 +604,8 @@ def _booking_summary(offer: dict) -> dict:
     last_leg = legs[-1] if legs else {}
     price = offer.get("price") or {}
     checkout_ref = offer.get("checkout_ref") or {}
+    variants = offer.get("variants") or []
+    conditions = (variants[0].get("conditions") or {}) if variants else {}
     return {
         "from": _plain_location(first_leg.get("from")),
         "to": _plain_location(last_leg.get("to")),
@@ -612,6 +614,8 @@ def _booking_summary(offer: dict) -> dict:
         "price_amount": price.get("amount"),
         "price_currency": price.get("currency") or "RUB",
         "service_class": checkout_ref.get("service_class") or "Y",
+        "fare_family": conditions.get("fare_family"),
+        "baggage": _format_baggage(conditions),
         "segments": segments,
     }
 
