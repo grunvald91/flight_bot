@@ -57,6 +57,14 @@
         <label><span id="firstNameLabel">Имя латиницей</span><input name="first_name" required minlength="2" maxlength="60" autocomplete="off"></label>
         <label><span id="lastNameLabel">Фамилия латиницей</span><input name="last_name" required minlength="2" maxlength="60" autocomplete="off"></label>
         <label class="full"><span id="middleNameLabel">Отчество латиницей, если есть</span><input name="middle_name" maxlength="60" autocomplete="off"></label>
+        <div id="aviaNameFields" class="full hidden">
+          <p class="muted">Для авиабилетов через Туту требуется латиница даже с паспортом РФ. Укажите точное написание, допустимое перевозчиком. Не угадывайте транслитерацию. Для хранения паспорта эти поля необязательны; без имени и фамилии латиницей автооформление самолёта недоступно.</p>
+          <div class="grid">
+            <label>Имя для авиабилета<input name="avia_first_name" maxlength="60" autocomplete="off"></label>
+            <label>Фамилия для авиабилета<input name="avia_last_name" maxlength="60" autocomplete="off"></label>
+            <label class="full">Отчество для авиабилета, если требуется<input name="avia_middle_name" maxlength="60" autocomplete="off"></label>
+          </div>
+        </div>
         <label>Дата рождения<input name="birthday" type="date" required autocomplete="off"></label>
         <label>Пол<select name="sex" required><option value="">Выберите</option><option value="MALE">Мужской</option><option value="FEMALE">Женский</option></select></label>
         <label><span id="documentLabel">Номер документа</span><input name="document_number" required maxlength="30" autocomplete="off"></label>

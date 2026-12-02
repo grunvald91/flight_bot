@@ -27,7 +27,7 @@ def saved_profile(**overrides):
 def test_saved_profile_checkout_without_reentering_data(monkeypatch, document_type):
     profile = saved_profile()
     second = saved_profile(**({"document_type": document_type, "document_number": "0" * 10, "expires_at": None,
-                               "first_name": "ВТОРОЙ"} if document_type == "RUSSIAN_PASSPORT" else {"first_name": "SECOND"}))
+                               "first_name": "ВТОРОЙ", "avia_first_name": "VTOROI", "avia_last_name": "PASSAZHIR", "avia_middle_name": "TESTOVICH"} if document_type == "RUSSIAN_PASSPORT" else {"first_name": "SECOND"}))
     collection = web._pack_profiles({"primary": profile, "secondary": second})
     ref = dict(offer_hash="synthetic", departure_geo_city_id=1, arrival_geo_city_id=2,
                departure_at="2090-10-01T10:00:00+03:00")
@@ -83,8 +83,16 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch, document_ty
             assert response.status_code == 200, response.text
             assert response.json()["ok"] is True
             assert "TEST1234" not in response.text
-            provider.assert_awaited_once_with(passengers=[second["passenger"]],
-                customer=second["customer"], avia_offer=ref)
+            expected_passenger = dict(second["passenger"])
+            expected_customer = dict(second["customer"])
+            if document_type == "RUSSIAN_PASSPORT":
+                assert response.json()["ok"]
+                expected_names = {"first_name":"VTOROI","last_name":"PASSAZHIR","middle_name":"TESTOVICH"}
+                expected_passenger.update(expected_names)
+                expected_customer.update(expected_names)
+                assert web._flatten_profile(second)["first_name"] == "ВТОРОЙ"
+            provider.assert_awaited_once_with(passengers=[expected_passenger],
+                customer=expected_customer, avia_offer=ref)
     asyncio.run(run())
 
 
@@ -436,3 +444,35 @@ def test_booking_failure_state_and_reopen(monkeypatch, failure, expected_state, 
             provider.assert_awaited_once()
             begin.assert_awaited_once()
     asyncio.run(run())
+
+
+def test_russian_avia_spelling_is_optional_in_storage_but_required_before_booking():
+    profile = saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0"*10, expires_at=None)
+    ref = {"offer_hash":"synthetic","departure_geo_city_id":1,"arrival_geo_city_id":2,"departure_at":"2090-10-01"}
+    payload = {"checkout_ref":ref,"offer_summary":{"from":"A","to":"B","price_amount":100,"departure_at":ref["departure_at"],"segments":[{"from":"A","to":"B","flight":"TEST1","departure_at":ref["departure_at"]}]}}
+    web._validate_saved_profile(profile)
+    with pytest.raises(HTTPException) as error:
+        web._booking_snapshot(profile, payload)
+    assert error.value.status_code == 422
+    assert "латиницу" in error.value.detail
+    updated = saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0"*10, expires_at=None,
+                            avia_first_name="Test", avia_last_name="Passazhir")
+    snapshot = web._booking_snapshot(updated, payload)
+    assert snapshot["passenger"]["first_name"] == "TEST"
+    assert snapshot["passenger"]["middle_name"] is None
+    assert snapshot["passenger"]["document"]["document_type"] == "RUSSIAN_PASSPORT"
+    assert snapshot["customer"]["last_name"] == "PASSAZHIR"
+    assert updated["passenger"]["first_name"] == "ТЕСТ"
+    assert updated["passenger"]["middle_name"] == "ТЕСТОВИЧ"
+    flat = web._flatten_profile(updated)
+    assert flat["avia_first_name"] == "TEST"
+    assert web._validated_profile(web.ProfileInput(**flat, storage_consent=True))["avia_names"] == updated["avia_names"]
+
+
+@pytest.mark.parametrize("names", [
+    {"avia_first_name":"TEST"}, {"avia_first_name":"ТЕСТ","avia_last_name":"TEST"},
+    {"avia_first_name":"TEST","avia_last_name":"PАSSAZHIR"},
+])
+def test_russian_avia_names_reject_missing_and_mixed_alphabet(names):
+    with pytest.raises(HTTPException):
+        saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0"*10, expires_at=None, **names)

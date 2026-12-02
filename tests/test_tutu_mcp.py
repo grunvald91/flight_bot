@@ -144,3 +144,18 @@ def test_registration_post_invocation_error_is_not_definite():
                 passengers=[], customer={}, avia_offer={}))
         assert not isinstance(error.value, module.CheckoutNotSent)
     session.call_tool.assert_awaited_once()
+
+
+def test_checkout_decode_error_categories_do_not_expose_provider_text():
+    import pytest
+    from bot.services.tutu_mcp import TutuResponseError
+    cases = [
+        (SimpleNamespace(isError=True,content=[SimpleNamespace(text="sensitive synthetic")]), "tool_error"),
+        (SimpleNamespace(isError=False,content=[SimpleNamespace(text="sensitive synthetic")]), "invalid_json"),
+        (SimpleNamespace(isError=False,structuredContent={"error":"sensitive synthetic"},content=[]), "payload_error"),
+        (SimpleNamespace(isError=False,structuredContent={"result":{"error":"sensitive synthetic"}},content=[]), "nested_error"),
+    ]
+    for result, category in cases:
+        with pytest.raises(TutuResponseError) as error:
+            _decode_tool_result(result)
+        assert str(error.value) == category
