@@ -148,6 +148,7 @@
     $('loading').classList.add('hidden');
     $('profileCard').classList.remove('hidden');
     if (context.purpose !== 'booking') return;
+    $('bookingProfile').disabled=false;
     if (context.booking_state === 'SUCCEEDED' || context.booking_state === 'UNKNOWN') {
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
@@ -171,11 +172,11 @@
   }
 
   $('reviewProfile').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy) return;
+    if (bookingInFlight || profileBusy || !context || !context.has_profile) return;
     profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true;
     const id=$('bookingProfile').value;
     try {
-      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true})});
+      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
       if ($('bookingProfile').value!==id) return;
       confirmationToken=review.confirmation_token; confirmedProfileId=id;
       renderFullReview(review.review);
