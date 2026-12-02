@@ -276,7 +276,7 @@ async def test_recent_picker_hard_limit_and_history_hint(monkeypatch):
 async def test_history_pages_are_compact_and_keep_repeat_buttons(monkeypatch):
     from datetime import datetime
     from bot.handlers import history
-    entries=[SimpleNamespace(origin="AER",destination="MOW",search_type="route",depart_date=date.today(),created_at=datetime.now(),results_count=i) for i in range(6)]
+    entries=[SimpleNamespace(id=i+1,origin="AER",destination="MOW",search_type="route",depart_date=date.today(),created_at=datetime.now(),results_count=i) for i in range(6)]
     load=AsyncMock(return_value=entries)
     monkeypatch.setattr(history,"get_search_history",load)
     message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),answer=AsyncMock(),edit_text=AsyncMock())
@@ -285,7 +285,7 @@ async def test_history_pages_are_compact_and_keep_repeat_buttons(monkeypatch):
     message.answer.assert_awaited_once()
     rows=message.answer.call_args.kwargs["reply_markup"].inline_keyboard
     assert len(rows)==7
-    assert all(row[0].switch_inline_query_current_chat.startswith("AER-MOW") for row in rows[:5])
+    assert [row[0].callback_data for row in rows[:5]]==[f"history:repeat:{i}" for i in range(1,6)]
     callback=SimpleNamespace(data="history:page:1",message=message,from_user=SimpleNamespace(id=99),answer=AsyncMock())
     state=SimpleNamespace(clear=AsyncMock())
     await history.cb_history_page(callback,state)
@@ -296,3 +296,64 @@ async def test_history_pages_are_compact_and_keep_repeat_buttons(monkeypatch):
     load.assert_awaited_with(42,limit=6,offset=5)
     message.edit_text.assert_awaited_once()
     assert "Страница 2" in message.edit_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_history_repeat_opens_fresh_calendar_and_rejects_foreign_entry(monkeypatch):
+    from bot.handlers import history
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    entry=SimpleNamespace(origin="AER",destination="MOW",search_type="route",return_date=None,depart_date=date(2020,1,1))
+    owned=AsyncMock(return_value=None)
+    monkeypatch.setattr(history,"get_owned_search_entry",owned)
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
+    callback=SimpleNamespace(data="history:repeat:7",message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock())
+    await history.cb_history_repeat(callback,state)
+    owned.assert_awaited_once_with(42,7)
+    message.edit_text.assert_not_awaited()
+    owned.return_value=entry
+    await history.cb_history_repeat(callback,state)
+    assert await state.get_state()==search.SearchStates.choosing_date.state
+    assert (await state.get_data())["search_calendar_id"]==123
+    run=AsyncMock()
+    monkeypatch.setattr(search,"_do_search",run)
+    old=SimpleNamespace(data=f"caldate:search:{DAY}",message=SimpleNamespace(message_id=100),from_user=callback.from_user,answer=AsyncMock())
+    await search.cb_search_calendar_date(old,state)
+    run.assert_not_awaited()
+    callback.data=f"caldate:search:{DAY}"
+    await search.cb_search_calendar_date(callback,state)
+    run.assert_awaited_once_with(message,"AER","MOW",DAY,owner_id=42,replace=True,prefer_tutu=True)
+
+
+@pytest.mark.asyncio
+async def test_route_history_database_order_limit_and_ownership(monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+    from database.models import Base
+    from database import crud
+    engine=create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(crud,"async_session_maker",async_sessionmaker(engine,expire_on_commit=False))
+        for dest in ("MOW","LED","IST","KZN","UFA","SVX","MOW"):
+            await crud.save_air_route_search(42,"AER",dest,DAY,2)
+        await crud.save_air_route_search(99,"LED","MOW",DAY,3)
+        assert await crud.get_recent_air_routes(42)==[("AER",d) for d in ("MOW","SVX","UFA","KZN","IST")]
+        first=await crud.get_search_history(42,limit=5)
+        second=await crud.get_search_history(42,limit=5,offset=5)
+        assert len(first)==5 and len(second)==2
+        assert {e.id for e in first}.isdisjoint(e.id for e in second)
+        assert await crud.get_owned_search_entry(99,first[0].id) is None
+        assert (await crud.get_owned_search_entry(42,first[0].id)).destination=="MOW"
+    finally:
+        await engine.dispose()
+
+
+def test_archive_recent_routes_not_starved_by_duplicate_searches(tmp_path):
+    archive=DiscoveryArchive(tmp_path/"many.sqlite3")
+    archive.put("older",{"meta":{"kind":"tutu","owner_id":42,"chat_id":42,"origin":"LED","destination":"MOW"},"offers":[]})
+    for i in range(110):
+        archive.put_fares(f"same{i}",sample(1))
+    assert archive.recent_air_routes(42)==[("AER","MOW"),("LED","MOW")]

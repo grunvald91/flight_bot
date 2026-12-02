@@ -1,5 +1,6 @@
 import html
 import logging
+import re
 
 from aiogram import Router, F
 from aiogram.filters import Command
@@ -9,7 +10,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKe
 from bot.services.city_resolver import city_resolver
 from bot.utils.formatters import format_date_short
 from bot.keyboards.common_kb import history_entry_keyboard
-from database.crud import get_search_history
+from database.crud import get_search_history, get_owned_search_entry
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -46,6 +47,37 @@ async def cb_history_page(callback: CallbackQuery, state: FSMContext):
     await _show_history(callback.message, edit=True, page=int(raw))
 
 
+def _is_one_way_route(entry) -> bool:
+    return (entry.search_type == "route" and not getattr(entry, "return_date", None)
+            and all(isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code)
+                    for code in (entry.origin, entry.destination))
+            and entry.origin != entry.destination)
+
+
+@router.callback_query(F.data.startswith("history:repeat:"))
+async def cb_history_repeat(callback: CallbackQuery, state: FSMContext):
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
+        await callback.answer("Личная история доступна только в личном чате.", show_alert=True)
+        return
+    raw = (callback.data or "").split(":")[-1]
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 10 or int(raw) > 2147483647:
+        await callback.answer("Запись недоступна.", show_alert=True)
+        return
+    try:
+        entry = await get_owned_search_entry(callback.from_user.id, int(raw))
+    except Exception:
+        logger.warning("Could not load owned search entry; details suppressed")
+        await callback.answer("Не удалось открыть запись. Попробуйте позже.", show_alert=True)
+        return
+    if entry is None or not _is_one_way_route(entry):
+        await callback.answer("Запись недоступна.", show_alert=True)
+        return
+    from bot.handlers.search import open_route_calendar
+    await state.clear()
+    await callback.answer()
+    await open_route_calendar(callback.message, state, entry.origin, entry.destination)
+
+
 def _history_card(entries, page: int, has_next: bool):
     lines = ["<b>📜 История поиска</b>", f"Страница {page + 1}", ""]
     rows = []
@@ -55,13 +87,19 @@ def _history_card(entries, page: int, has_next: bool):
             route = f"{origin_name} → {city_resolver.get_city_name(entry.destination)}"
         else:
             route = f"Дешёвые из {origin_name}"
-        date_short = entry.depart_date.strftime("%d.%m") if entry.depart_date else None
+        date_short = entry.depart_date.strftime("%d.%m.%Y") if entry.depart_date else None
         date_str = f" · {format_date_short(str(entry.depart_date))}" if entry.depart_date else ""
+        if getattr(entry, "return_date", None):
+            date_str += f" — {format_date_short(str(entry.return_date))}"
+            date_short += f"-{entry.return_date:%d.%m.%Y}" if date_short else ""
         created = entry.created_at.strftime("%d.%m %H:%M") if entry.created_at else ""
         lines.append(f"<b>{index}. {html.escape(route)}</b>{html.escape(date_str)}")
         lines.append(f"{entry.results_count} рез. · {created}")
         buttons = history_entry_keyboard(entry.origin, entry.destination, date_short).inline_keyboard
-        repeat = buttons[0][0].model_copy(update={"text": f"{index}. Повторить поиск"})
+        if _is_one_way_route(entry):
+            repeat = InlineKeyboardButton(text=f"{index}. Повторить поиск", callback_data=f"history:repeat:{entry.id}")
+        else:
+            repeat = buttons[0][0].model_copy(update={"text": f"{index}. Повторить поиск"})
         row = [repeat]
         if len(buttons) > 1:
             row.extend(button.model_copy(update={"text": f"{index}. " + ("⭐" if i == 0 else "🔔")}) for i, button in enumerate(buttons[1]))

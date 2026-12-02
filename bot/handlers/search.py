@@ -101,21 +101,26 @@ async def cb_recent_route(callback: CallbackQuery, state: FSMContext):
         await callback.message.edit_text(_origin_prompt(), reply_markup=None)
         return
     routes = data.get("recent_routes") or []
-    if not parts[2].isdigit() or len(parts[2]) > 2 or int(parts[2]) >= len(routes):
+    if not parts[2].isascii() or not parts[2].isdigit() or len(parts[2]) > 2 or int(parts[2]) >= len(routes):
         await callback.answer("Маршрут недоступен. Начните новый поиск.", show_alert=True)
         return
     origin, destination = routes[int(parts[2])]
     if not _IATA.fullmatch(origin) or not _IATA.fullmatch(destination) or origin == destination:
         await callback.answer("Маршрут недоступен. Начните новый поиск.", show_alert=True)
         return
+    await callback.answer()
+    await open_route_calendar(callback.message, state, origin, destination)
+
+
+async def open_route_calendar(message: Message, state: FSMContext, origin: str, destination: str):
+    """Start a new dated search for a known directed route, editing the existing card."""
     origin_name = city_resolver.get_city_name(origin)
     dest_name = city_resolver.get_city_name(destination)
     await state.update_data(origin=origin, origin_name=origin_name, destination=destination,
                             dest_name=dest_name, recent_picker=None, recent_routes=[], recent_owner=None,
-                            from_recent_route=True)
+                            from_recent_route=True, search_calendar_id=getattr(message, "message_id", None))
     await state.set_state(SearchStates.choosing_date)
-    await callback.answer()
-    await callback.message.edit_text(
+    await message.edit_text(
         f"Маршрут: <b>{html.escape(origin_name)} ({origin}) → {html.escape(dest_name)} ({destination})</b>\n\n"
         "Выберите дату вылета в календаре или введите её вручную:",
         reply_markup=calendar_keyboard("search", include_no_date=True),
@@ -161,11 +166,12 @@ async def process_destination(message: Message, state: FSMContext):
     await state.set_state(SearchStates.choosing_date)
 
     data = await state.get_data()
-    await message.answer(
-        f"Маршрут: <b>{data['origin_name']} -> {dest_name}</b>\n\n"
+    calendar_message = await message.answer(
+        f"Маршрут: <b>{html.escape(data['origin_name'])} → {html.escape(dest_name)}</b>\n\n"
         "Выберите дату вылета в календаре. При желании дату можно ввести вручную:",
         reply_markup=calendar_keyboard("search", include_no_date=True),
     )
+    await state.update_data(search_calendar_id=getattr(calendar_message, "message_id", None))
 
 
 @router.callback_query(F.data.startswith("caldate:search:"))
@@ -174,6 +180,10 @@ async def cb_search_calendar_date(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     origin = data.get("origin")
     destination = data.get("destination")
+    if (data.get("search_calendar_id") is not None and
+            data["search_calendar_id"] != getattr(callback.message, "message_id", None)):
+        await callback.answer("Этот календарь устарел. Используйте последний шаг поиска.", show_alert=True)
+        return
     if not origin or not destination:
         await callback.answer("Поиск устарел. Начните заново.", show_alert=True)
         return
@@ -188,6 +198,10 @@ async def cb_search_calendar_date(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data == "search:nodate")
 async def cb_search_nodate(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
+    if (data.get("search_calendar_id") is not None and
+            data["search_calendar_id"] != getattr(callback.message, "message_id", None)):
+        await callback.answer("Этот календарь устарел. Используйте последний шаг поиска.", show_alert=True)
+        return
     if not data.get("origin") or not data.get("destination"):
         await callback.answer("Поиск устарел. Начните заново.", show_alert=True)
         return

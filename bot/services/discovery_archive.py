@@ -263,26 +263,17 @@ class DiscoveryArchive:
         """Recover exact private routes from previously archived searches."""
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT payload FROM search_archive WHERE "
-                "json_extract(payload, '$.meta.owner_id') = ? AND "
+                "SELECT origin, destination FROM ("
+                "SELECT rowid AS seq, json_extract(payload, '$.meta.origin') AS origin, "
+                "json_extract(payload, '$.meta.destination') AS destination FROM search_archive "
+                "WHERE json_extract(payload, '$.meta.owner_id') = ? AND "
                 "json_extract(payload, '$.meta.chat_id') = ? AND "
-                "json_extract(payload, '$.meta.kind') IN ('fare','tutu') "
-                "ORDER BY rowid DESC LIMIT 100", (owner_id, owner_id)
+                "json_extract(payload, '$.meta.kind') IN ('fare','tutu')) "
+                "WHERE origin GLOB '[A-Z][A-Z][A-Z]' AND destination GLOB '[A-Z][A-Z][A-Z]' "
+                "AND origin != destination GROUP BY origin, destination ORDER BY max(seq) DESC LIMIT ?",
+                (owner_id, owner_id, max(1, min(limit, 30)))
             ).fetchall()
-        found = []
-        for (encoded,) in rows:
-            payload = json.loads(encoded)
-            meta = payload.get("meta") or {}
-            origin, destination = meta.get("origin"), meta.get("destination")
-            if not all(isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code)
-                       for code in (origin, destination)) or origin == destination:
-                continue
-            route = (origin, destination)
-            if route not in found:
-                found.append(route)
-            if len(found) >= limit:
-                break
-        return found
+        return [(origin, destination) for origin, destination in rows]
 
     def get(self, key: str) -> dict | None:
         if not _KEY.fullmatch(key):

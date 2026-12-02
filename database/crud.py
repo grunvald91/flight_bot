@@ -365,6 +365,12 @@ async def get_search_history(telegram_id: int, limit: int = 10, *, offset: int =
         return list(result.scalars().all())
 
 
+async def get_owned_search_entry(telegram_id: int, entry_id: int) -> SearchHistory | None:
+    async with async_session_maker() as session:
+        return await session.scalar(select(SearchHistory).join(User, SearchHistory.user_id == User.id)
+                                    .where(User.telegram_id == telegram_id, SearchHistory.id == entry_id))
+
+
 async def _get_user(session: AsyncSession, telegram_id: int) -> User | None:
     result = await session.execute(
         select(User).where(User.telegram_id == telegram_id)
