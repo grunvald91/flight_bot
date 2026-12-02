@@ -36,19 +36,23 @@ async def _recent_routes(owner_id: int) -> list[tuple[str, str]]:
         routes.extend(await get_recent_air_routes(owner_id, limit=RECENT_ROUTE_LIMIT * 3))
     except Exception:
         logger.warning("Could not read recent routes; details suppressed")
-    if len(routes) < RECENT_ROUTE_LIMIT:
+    def distinct(items):
+        unique = []
+        for origin, destination in items:
+            if not all(isinstance(code, str) and _IATA.fullmatch(code) for code in (origin, destination)) or origin == destination:
+                continue
+            if (origin, destination) not in unique:
+                unique.append((origin, destination))
+            if len(unique) >= RECENT_ROUTE_LIMIT:
+                break
+        return unique
+    unique = distinct(routes)
+    if len(unique) < RECENT_ROUTE_LIMIT:
         try:
-            routes.extend(await asyncio.to_thread(discovery_archive.recent_air_routes, owner_id, RECENT_ROUTE_LIMIT))
+            archived = await asyncio.to_thread(discovery_archive.recent_air_routes, owner_id, RECENT_ROUTE_LIMIT)
+            unique = distinct(unique + archived)
         except Exception:
             logger.warning("Could not read archived routes; details suppressed")
-    unique = []
-    for origin, destination in routes:
-        if not all(isinstance(code, str) and _IATA.fullmatch(code) for code in (origin, destination)) or origin == destination:
-            continue
-        if (origin, destination) not in unique:
-            unique.append((origin, destination))
-        if len(unique) >= RECENT_ROUTE_LIMIT:
-            break
     return unique
 
 
