@@ -19,7 +19,7 @@ def test_list_pages_reach_every_ticket():
         assert len(text)<4096
         for row in kb.inline_keyboard:
             for b in row:
-                if b.callback_data and ":d:" in b.callback_data:
+                if b.callback_data and b.callback_data.startswith("fare:") and b.callback_data.split(":")[2] == "d":
                     indices.append(int(b.callback_data.split(":")[3]))
                 assert not b.callback_data or len(b.callback_data.encode())<=64
                 assert not b.switch_inline_query_current_chat
@@ -61,7 +61,7 @@ async def test_ten_flights_edit_one_message(monkeypatch,tmp_path):
     status.edit_text.assert_awaited_once()
     assert "10 вар." in status.edit_text.call_args.args[0]
     markup=status.edit_text.call_args.kwargs["reply_markup"]
-    cb_data=next(b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data and ":d:" in b.callback_data)
+    cb_data=next(b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data and b.callback_data.startswith("fare:") and b.callback_data.split(":")[2] == "d")
     callback=SimpleNamespace(data=cb_data,from_user=SimpleNamespace(id=99),message=SimpleNamespace(chat=SimpleNamespace(id=42),edit_text=AsyncMock()),answer=AsyncMock())
     await search.fare_card_action(callback)
     callback.message.edit_text.assert_not_awaited()
