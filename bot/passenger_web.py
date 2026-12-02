@@ -1055,11 +1055,19 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         raise HTTPException(409, "Подтверждение устарело или данные изменились. Перечитайте сведения заново.")
     phase = "provider_call"
     try:
+        passengers=snapshot["passengers"] if "passengers" in snapshot else [snapshot["passenger"]]
         result = await tutu_mcp.register_checkout_passengers(
-            passengers=snapshot["passengers"] if "passengers" in snapshot else [snapshot["passenger"]],
+            passengers=passengers,
             customer=snapshot["customer"],
             **{snapshot.get("product","avia")+"_offer":snapshot["offer"]},
         )
+        phase = "provider_validation"
+        # Older provider versions may omit these fields; an explicit mismatch
+        # must never be treated as a successful cart or retried automatically.
+        if result.get("validated") is False:
+            raise ValueError("Provider validation failed")
+        if "passengers_registered" in result and (type(result["passengers_registered"]) is not int or result["passengers_registered"]!=len(passengers)):
+            raise ValueError("Provider passenger count mismatch")
         phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))
         safe_result = {
