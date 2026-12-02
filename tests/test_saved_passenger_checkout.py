@@ -332,7 +332,7 @@ def test_primary_dated_search_uses_bookable_results(monkeypatch):
     monkeypatch.setattr(search.aviasales_api, "search_direct_on_date", fallback)
     message = SimpleNamespace(chat=SimpleNamespace(type="private",id=42),
                               from_user=SimpleNamespace(id=42),answer=AsyncMock())
-    asyncio.run(search._do_search(message,"MOW","LED","2090-10-01",owner_id=42))
+    asyncio.run(search._do_search(message,"MOW","LED","2090-10-01",owner_id=42,prefer_tutu=True))
     provider.assert_awaited_once()
     assert provider.call_args.kwargs["owner_id"] == 42
     fallback.assert_not_awaited()
