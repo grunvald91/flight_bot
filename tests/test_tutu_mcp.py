@@ -159,3 +159,10 @@ def test_checkout_decode_error_categories_do_not_expose_provider_text():
         with pytest.raises(TutuResponseError) as error:
             _decode_tool_result(result)
         assert str(error.value) == category
+
+
+def test_public_search_preserves_disambiguation_error():
+    import pytest
+    result = SimpleNamespace(isError=True,content=[SimpleNamespace(text="could not resolve synthetic place")])
+    with pytest.raises(RuntimeError, match="could not resolve synthetic place"):
+        _decode_tool_result(result, sensitive=False)

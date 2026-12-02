@@ -333,6 +333,7 @@ def _mask_profile(profile: dict) -> dict:
         "birth_year": flat["birthday"][:4],
         "document": f"••••••{number[-4:]}",
         "document_type": flat["document_type"],
+        "avia_ready": flat["document_type"] != "RUSSIAN_PASSPORT" or bool(flat["avia_first_name"] and flat["avia_last_name"]),
         "expires_at": flat["expires_at"],
         "email": re.sub(r"(^.).*(@.*$)", r"\1•••\2", flat["email"]),
         "phone": f"••••{flat['phone'][-4:]}",
@@ -599,12 +600,19 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     )
     if not prepared:
         raise HTTPException(409, "Состояние оформления изменилось. Откройте форму заново.")
+    review = _flatten_profile(profile)
+    # Even an older Mini App reads first_name/last_name/middle_name.
+    # Those fields MUST reflect the actual confirmed provider payload.
+    for key in ("first_name", "last_name", "middle_name"):
+        review[f"document_{key}"] = review[key]
+        review[key] = snapshot["passenger"].get(key) or ""
+        review[f"customer_{key}"] = snapshot["customer"].get(key) or ""
     return {
         "booking_state": "READY",
         "profile_masked": _mask_profile(profile),
         "offer_summary": session["payload"].get("offer_summary"),
         "confirmation_token": confirmation_token,
-        "review": _flatten_profile(profile),
+        "review": review,
     }
 
 
@@ -625,6 +633,9 @@ async def api_save_profile(data: ProfileWrite, request: Request):
     key = data.profile_id
     if key is not None and key not in profiles:
         raise HTTPException(404, "Пассажир не найден")
+    if key is not None and profiles[key].get("avia_names") and data.document_type == "RUSSIAN_PASSPORT":
+        if not {"avia_first_name", "avia_last_name", "avia_middle_name"}.issubset(data.model_fields_set):
+            raise HTTPException(409, "Форма устарела. Закройте её и откройте заново, чтобы сохранить написание для авиабилетов.")
     if key is None:
         if len(profiles) >= MAX_PROFILES:
             raise HTTPException(422, "Можно сохранить до 9 пассажиров")

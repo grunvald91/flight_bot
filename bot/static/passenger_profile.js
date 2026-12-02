@@ -89,7 +89,7 @@
       for (const profile of profiles) {
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+(profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ':'Загранпаспорт')+' · '+profile.document;
+        option.textContent=profile.name+' · '+(profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ':'Загранпаспорт')+' · '+profile.document+(id==='bookingProfile' && profile.avia_ready===false?' · нужна латиница':'');
         select.appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
@@ -151,12 +151,13 @@
   function renderFullReview(profile) {
     const box=$('passengerSummary'); box.textContent='';
     const russian=profile.document_type==='RUSSIAN_PASSPORT';
-    const documentName=[profile.last_name,profile.first_name,profile.middle_name].filter(Boolean).join(' ');
-    const ticketName=russian?[profile.avia_last_name,profile.avia_first_name,profile.avia_middle_name].filter(Boolean).join(' '):documentName;
+    const ticketName=[profile.last_name,profile.first_name,profile.middle_name].filter(Boolean).join(' ');
+    const documentName=[profile.document_last_name,profile.document_first_name,profile.document_middle_name].filter(Boolean).join(' ') || ticketName;
+    const customerName=[profile.customer_last_name,profile.customer_first_name,profile.customer_middle_name].filter(Boolean).join(' ') || ticketName;
     addLine(box,'ФИО в документе',documentName);
     if (russian) {
       addLine(box,'ФИО для авиабилета (передаётся в Туту)',ticketName);
-      if (!profile.avia_middle_name) addLine(box,'Отчество в авиабилете','Не передаётся');
+      if (!profile.middle_name) addLine(box,'Отчество в авиабилете','Не передаётся');
     }
     addLine(box,'Дата рождения',profile.birthday);
     addLine(box,'Пол',profile.sex==='MALE'?'Мужской':'Женский');
@@ -164,7 +165,7 @@
     addLine(box,'Документ',profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ':'Загранпаспорт');
     addLine(box,'Номер документа',profile.document_number);
     if (profile.expires_at) addLine(box,'Действует до',profile.expires_at);
-    addLine(box,'Получатель билета',ticketName);
+    addLine(box,'Получатель билета',customerName);
     addLine(box,'Email',profile.email);
     addLine(box,'Телефон',profile.phone);
   }
@@ -246,6 +247,8 @@
     if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state) || document.visibilityState==='hidden') return;
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
+    const selected=(context.profiles || []).find(p=>p.id===id);
+    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
       const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
@@ -274,7 +277,13 @@
     if (editorOpen) {
       $('profileSelect').value=$('bookingProfile').value;
       renderMasked((context.profiles || []).find(p=>p.id===$('profileSelect').value));
-      $('existingCard').scrollIntoView({block:'start'});
+      const selected=(context.profiles || []).find(p=>p.id===$('profileSelect').value);
+      if (selected?.avia_ready===false) {
+        $('editProfile').click();
+        $('profileCard').scrollIntoView({block:'start'});
+      } else {
+        $('existingCard').scrollIntoView({block:'start'});
+      }
     }
     else prepareReview();
   });
@@ -316,6 +325,9 @@
       for (const [key,value] of Object.entries(result.profile)) if (form.elements[key]) form.elements[key].value=value ?? '';
       syncExpiry();
       $('profileHeading').textContent='Изменить пассажира';
+      if (form.elements.document_type.value==='RUSSIAN_PASSPORT' && !form.elements.avia_first_name.value && editorOpen) {
+        form.elements.avia_first_name.focus();
+      }
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
     finally { profileBusy=false; }
   });

@@ -60,7 +60,13 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch, document_ty
             response = await client.post("/api/booking/prepare", json={"profile_id":"secondary","review_full":True,"expected_version":1})
             assert response.status_code == 200, response.text
             assert response.json()["review"]["document_number"] == second["passenger"]["document"]["number"]
-            assert response.json()["review"]["first_name"] == second["passenger"]["first_name"]
+            review = response.json()["review"]
+            assert review["document_first_name"] == second["passenger"]["first_name"]
+            assert review["first_name"] == ("VTOROI" if document_type == "RUSSIAN_PASSPORT" else "SECOND")
+            assert review["customer_first_name"] == review["first_name"]
+            if document_type == "RUSSIAN_PASSPORT":
+                assert review["middle_name"] == "TESTOVICH"
+                assert review["document_middle_name"] == "ТЕСТОВИЧ"
             token = response.json()["confirmation_token"]
             provider.assert_not_awaited()
             payload = {"confirmed":True,"reviewed_full":True,"profile_id":"secondary","confirmation_token":token}
@@ -476,3 +482,49 @@ def test_russian_avia_spelling_is_optional_in_storage_but_required_before_bookin
 def test_russian_avia_names_reject_missing_and_mixed_alphabet(names):
     with pytest.raises(HTTPException):
         saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0"*10, expires_at=None, **names)
+
+
+def test_old_profile_editor_cannot_drop_saved_avia_names(monkeypatch):
+    profile = saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0"*10,
+                            expires_at=None, avia_first_name="TEST", avia_last_name="PASSAZHIR")
+    monkeypatch.setattr(web, "_session", AsyncMock(return_value={"purpose":"profile","telegram_id":123,"launch_id":456}))
+    monkeypatch.setattr(web, "_load_profile", AsyncMock(return_value=(profile, 1)))
+    writer = AsyncMock(return_value=2)
+    monkeypatch.setattr(web, "_write_collection", writer)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                     base_url=web.EXPECTED_ORIGIN,
+                                     headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            payload = {**web._flatten_profile(profile),"storage_consent":True,"profile_id":"primary","expected_version":1}
+            old_payload = {key:value for key,value in payload.items() if not key.startswith("avia_")}
+            response = await client.post("/api/profile", json=old_payload)
+            assert response.status_code == 409
+            writer.assert_not_awaited()
+            response = await client.post("/api/profile", json=payload)
+            assert response.status_code == 200
+            assert writer.await_args.args[1]["primary"]["avia_names"] == profile["avia_names"]
+    asyncio.run(run())
+
+
+def test_missing_latin_names_block_before_preparing_or_invoking_provider(monkeypatch):
+    profile = saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0"*10, expires_at=None)
+    ref = {"offer_hash":"synthetic","departure_geo_city_id":1,"arrival_geo_city_id":2,"departure_at":"2090-10-01"}
+    payload = {"checkout_ref":ref,"offer_summary":{"from":"A","to":"B","price_amount":100,"departure_at":ref["departure_at"],"segments":[{"from":"A","to":"B","flight":"TEST1","departure_at":ref["departure_at"]}]}}
+    monkeypatch.setattr(web, "_session", AsyncMock(return_value={"purpose":"booking","checkout_state":"READY","telegram_id":123,"launch_id":456,"payload":payload}))
+    monkeypatch.setattr(web, "_load_profile", AsyncMock(return_value=(profile, 1)))
+    monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+    for name in ("prepare_booking","begin_booking_invocation"):
+        monkeypatch.setattr(web,name,AsyncMock())
+    provider = AsyncMock()
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            context=(await client.get("/api/context")).json()
+            assert context["profiles"][0]["avia_ready"] is False
+            assert "avia_first_name" not in context["profiles"][0]
+            assert (await client.post("/api/booking/prepare",json={"profile_id":"primary","review_full":True,"expected_version":1})).status_code == 422
+            assert (await client.post("/api/booking/confirm",json={"profile_id":"primary","confirmed":True,"reviewed_full":True,"confirmation_token":"x"*43})).status_code == 422
+            web.prepare_booking.assert_not_awaited()
+            web.begin_booking_invocation.assert_not_awaited()
+            provider.assert_not_awaited()
+    asyncio.run(run())

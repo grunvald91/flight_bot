@@ -22,8 +22,12 @@ class TutuResponseError(RuntimeError):
     """Fixed diagnostic category, never provider text or passenger data."""
 
 
-def _decode_tool_result(result: Any) -> dict:
+def _decode_tool_result(result: Any, *, sensitive: bool = True) -> dict:
     if getattr(result, "isError", False):
+        if not sensitive:
+            # Search errors may contain useful public disambiguation details.
+            text = " ".join(str(getattr(item, "text", "")) for item in getattr(result, "content", [])).strip()
+            raise RuntimeError(text or "Tutu MCP returned an error")
         raise TutuResponseError("tool_error")
 
     structured = getattr(result, "structuredContent", None)
@@ -42,6 +46,8 @@ def _decode_tool_result(result: Any) -> dict:
         except (ValueError, TypeError):
             raise TutuResponseError("invalid_json") from None
     if isinstance(payload, dict) and "error" in payload:
+        if not sensitive:
+            raise RuntimeError(str(payload["error"]))
         raise TutuResponseError("payload_error")
     if isinstance(payload, dict) and "result" in payload:
         nested = payload["result"]
@@ -50,6 +56,8 @@ def _decode_tool_result(result: Any) -> dict:
         except (ValueError, TypeError):
             raise TutuResponseError("invalid_nested_json") from None
         if isinstance(payload, dict) and "error" in payload:
+            if not sensitive:
+                raise RuntimeError(str(payload["error"]))
             raise TutuResponseError("nested_error")
     if not isinstance(payload, dict):
         raise TutuResponseError("unexpected_type")
@@ -80,7 +88,7 @@ class TutuMCPClient:
                         phase = "invoke"
                         result = await session.call_tool(tool_name, arguments)
                         phase = "decode"
-                        decoded = _decode_tool_result(result)
+                        decoded = _decode_tool_result(result, sensitive=sensitive)
             return decoded
         except Exception as exc:
             if sensitive:
