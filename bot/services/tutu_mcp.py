@@ -18,13 +18,17 @@ class CheckoutNotSent(RuntimeError):
     """The provider registration tool was definitely not invoked."""
 
 
-def _decode_tool_result(result: Any) -> dict:
+class TutuResponseError(RuntimeError):
+    """Fixed diagnostic category, never provider text or passenger data."""
+
+
+def _decode_tool_result(result: Any, *, sensitive: bool = True) -> dict:
     if getattr(result, "isError", False):
-        text = " ".join(
-            str(getattr(item, "text", ""))
-            for item in getattr(result, "content", [])
-        ).strip()
-        raise RuntimeError(text or "Tutu MCP returned an error")
+        if not sensitive:
+            # Search errors may contain useful public disambiguation details.
+            text = " ".join(str(getattr(item, "text", "")) for item in getattr(result, "content", [])).strip()
+            raise RuntimeError(text or "Tutu MCP returned an error")
+        raise TutuResponseError("tool_error")
 
     structured = getattr(result, "structuredContent", None)
     if isinstance(structured, dict) and structured:
@@ -36,17 +40,27 @@ def _decode_tool_result(result: Any) -> dict:
             "",
         )
         if not text:
-            raise RuntimeError("Tutu MCP returned an empty response")
-        payload = json.loads(text)
+            raise TutuResponseError("empty_response")
+        try:
+            payload = json.loads(text)
+        except (ValueError, TypeError):
+            raise TutuResponseError("invalid_json") from None
     if isinstance(payload, dict) and "error" in payload:
-        raise RuntimeError(str(payload["error"]))
+        if not sensitive:
+            raise RuntimeError(str(payload["error"]))
+        raise TutuResponseError("payload_error")
     if isinstance(payload, dict) and "result" in payload:
         nested = payload["result"]
-        payload = json.loads(nested) if isinstance(nested, str) else nested
+        try:
+            payload = json.loads(nested) if isinstance(nested, str) else nested
+        except (ValueError, TypeError):
+            raise TutuResponseError("invalid_nested_json") from None
         if isinstance(payload, dict) and "error" in payload:
-            raise RuntimeError("Tutu MCP returned a nested error")
+            if not sensitive:
+                raise RuntimeError(str(payload["error"]))
+            raise TutuResponseError("nested_error")
     if not isinstance(payload, dict):
-        raise RuntimeError("Unexpected Tutu MCP response format")
+        raise TutuResponseError("unexpected_type")
     return payload
 
 
@@ -74,11 +88,12 @@ class TutuMCPClient:
                         phase = "invoke"
                         result = await session.call_tool(tool_name, arguments)
                         phase = "decode"
-                        decoded = _decode_tool_result(result)
+                        decoded = _decode_tool_result(result, sensitive=sensitive)
             return decoded
-        except Exception:
+        except Exception as exc:
             if sensitive:
-                logger.error("Sensitive Tutu MCP call failed; phase=%s", phase)
+                reason = str(exc) if isinstance(exc, TutuResponseError) else "unclassified"
+                logger.error("Sensitive Tutu MCP call failed; phase=%s reason=%s", phase, reason)
                 if phase in {"connect", "initialize", "schema_check"}:
                     raise CheckoutNotSent("registration_not_invoked") from None
                 # Never propagate provider text, which may contain passenger data.

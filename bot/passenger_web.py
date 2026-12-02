@@ -69,6 +69,9 @@ class ProfileInput(BaseModel):
     first_name: str
     last_name: str
     middle_name: str | None = None
+    avia_first_name: str | None = None
+    avia_last_name: str | None = None
+    avia_middle_name: str | None = None
     birthday: str
     sex: str
     document_type: str
@@ -232,6 +235,17 @@ def _validated_profile(data: ProfileInput) -> dict:
         raise HTTPException(422, f"Отчество должно быть {alphabet} или оставлено пустым")
     first_name, last_name = first_name.upper(), last_name.upper()
     middle_name = middle_name.upper() if middle_name else None
+    avia_names = {}
+    if russian:
+        raw = {key: _clean_text(getattr(data, f"avia_{key}"), max_len=60)
+               for key in ("first_name", "last_name", "middle_name")}
+        if any(raw.values()):
+            latin = re.compile(r"[A-Za-z]+(?:[ '\-][A-Za-z]+)*")
+            if (not all(len(raw[key]) >= 2 and latin.fullmatch(raw[key])
+                        for key in ("first_name", "last_name"))
+                    or (raw["middle_name"] and not latin.fullmatch(raw["middle_name"]))):
+                raise HTTPException(422, "Для авиабилетов укажите имя и фамилию латиницей; отчество — если требуется перевозчиком")
+            avia_names = {key: value.upper() or None for key, value in raw.items()}
     if data.sex not in {"MALE", "FEMALE"}:
         raise HTTPException(422, "Выберите пол пассажира")
     try:
@@ -258,6 +272,7 @@ def _validated_profile(data: ProfileInput) -> dict:
         raise HTTPException(422, "Телефон должен содержать от 10 до 15 цифр")
     return {
         "version": 1,
+        **({"avia_names": avia_names} if avia_names else {}),
         "passenger": {
             "first_name": first_name,
             "last_name": last_name,
@@ -291,6 +306,8 @@ def _flatten_profile(profile: dict) -> dict:
         "first_name": passenger.get("first_name", ""),
         "last_name": passenger.get("last_name", ""),
         "middle_name": passenger.get("middle_name") or "",
+        **{f"avia_{key}": (profile.get("avia_names") or {}).get(key) or ""
+           for key in ("first_name", "last_name", "middle_name")},
         "birthday": passenger.get("birthday", ""),
         "sex": passenger.get("sex", ""),
         "document_type": document.get("document_type", "FOREIGN_PASSPORT"),
@@ -316,6 +333,7 @@ def _mask_profile(profile: dict) -> dict:
         "birth_year": flat["birthday"][:4],
         "document": f"••••••{number[-4:]}",
         "document_type": flat["document_type"],
+        "avia_ready": flat["document_type"] != "RUSSIAN_PASSPORT" or bool(flat["avia_first_name"] and flat["avia_last_name"]),
         "expires_at": flat["expires_at"],
         "email": re.sub(r"(^.).*(@.*$)", r"\1•••\2", flat["email"]),
         "phone": f"••••{flat['phone'][-4:]}",
@@ -416,7 +434,17 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
     offer = _safe_avia_offer(payload.get("checkout_ref") or {})
     if summary.get("departure_at") != offer["departure_at"]:
         raise HTTPException(409, "Время выбранного предложения изменилось. Повторите поиск.")
-    return {"passenger": profile["passenger"], "customer": profile["customer"], "offer": offer, "summary": summary}
+    passenger = dict(profile["passenger"])
+    customer = dict(profile["customer"])
+    if (passenger.get("document") or {}).get("document_type") == "RUSSIAN_PASSPORT":
+        names = profile.get("avia_names") or {}
+        if not names.get("first_name") or not names.get("last_name"):
+            raise HTTPException(422, "Туту требует латиницу для авиабилетов. Откройте «Изменить или добавить пассажира», выберите паспорт РФ и сохраните написание для авиабилетов либо оформите на сайте.")
+        # Never transliterate; send only the spelling the passenger supplied and reviews.
+        names = {key: names.get(key) for key in ("first_name", "last_name", "middle_name")}
+        passenger.update(names)
+        customer.update(names)
+    return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary}
 
 
 def _validate_payment_url(value: str) -> str:
@@ -572,12 +600,19 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     )
     if not prepared:
         raise HTTPException(409, "Состояние оформления изменилось. Откройте форму заново.")
+    review = _flatten_profile(profile)
+    # Even an older Mini App reads first_name/last_name/middle_name.
+    # Those fields MUST reflect the actual confirmed provider payload.
+    for key in ("first_name", "last_name", "middle_name"):
+        review[f"document_{key}"] = review[key]
+        review[key] = snapshot["passenger"].get(key) or ""
+        review[f"customer_{key}"] = snapshot["customer"].get(key) or ""
     return {
         "booking_state": "READY",
         "profile_masked": _mask_profile(profile),
         "offer_summary": session["payload"].get("offer_summary"),
         "confirmation_token": confirmation_token,
-        "review": _flatten_profile(profile),
+        "review": review,
     }
 
 
@@ -598,6 +633,9 @@ async def api_save_profile(data: ProfileWrite, request: Request):
     key = data.profile_id
     if key is not None and key not in profiles:
         raise HTTPException(404, "Пассажир не найден")
+    if key is not None and profiles[key].get("avia_names") and data.document_type == "RUSSIAN_PASSPORT":
+        if not {"avia_first_name", "avia_last_name", "avia_middle_name"}.issubset(data.model_fields_set):
+            raise HTTPException(409, "Форма устарела. Закройте её и откройте заново, чтобы сохранить написание для авиабилетов.")
     if key is None:
         if len(profiles) >= MAX_PROFILES:
             raise HTTPException(422, "Можно сохранить до 9 пассажиров")
@@ -682,8 +720,8 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     phase = "provider_call"
     try:
         result = await tutu_mcp.register_checkout_passengers(
-            passengers=[profile["passenger"]],
-            customer=profile["customer"],
+            passengers=[snapshot["passenger"]],
+            customer=snapshot["customer"],
             avia_offer=snapshot["offer"],
         )
         phase = "payment_url"

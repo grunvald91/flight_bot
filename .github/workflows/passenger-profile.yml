@@ -101,8 +101,10 @@ jobs:
                           result = await session.list_tools()
                           tool = next(t for t in result.tools if t.name == "register_checkout_passengers")
                           validator = Draft202012Validator(tool.inputSchema)
+                          description = " ".join((tool.description or "").split()).lower()
+                          assert "flights and foreign passports need the latin spelling" in description, "Review current provider spelling instructions before deployment"
                           for document, first, last in [
-                              ({"document_type": "RUSSIAN_PASSPORT", "number": "0000000000"}, "ТЕСТ", "ПАССАЖИР"),
+                              ({"document_type": "RUSSIAN_PASSPORT", "number": "0000000000"}, "TEST", "PASSAZHIR"),
                               ({"document_type": "FOREIGN_PASSPORT", "number": "TEST1234", "expires_at": "2099-01-01"}, "TEST", "PASSENGER"),
                           ]:
                               args = {"passengers": [{"first_name": first, "last_name": last, "middle_name": None, "birthday": "1990-01-01", "sex": "MALE", "voyager_type": "ADULT", "document": document}], "customer": {"first_name": first, "last_name": last, "middle_name": None, "email": "synthetic@example.invalid", "phone": "+79990001122", "time_zone": "Europe/Moscow"}, "avia_offer": {"offer_hash": "synthetic", "departure_geo_city_id": 1, "arrival_geo_city_id": 2, "departure_at": "2090-10-01", "service_class": "Y"}}
