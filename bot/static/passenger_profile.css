@@ -30,3 +30,8 @@
     .spinner { width:24px; height:24px; margin:40px auto; border:3px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .8s linear infinite; }
     @keyframes spin { to { transform:rotate(360deg); } }
     @media (max-width:560px) { .grid { grid-template-columns:1fr; } .full { grid-column:auto; } }
+.booking-details { display:grid; gap:9px; margin-top:16px; }
+.booking-details h2 { margin:0; }
+.booking-details .secondary { margin-top:0; }
+#existingCard .summary { margin-top:12px; }
+#ordinaryCheckout { font-weight:600; }
