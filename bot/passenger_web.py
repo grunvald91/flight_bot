@@ -94,6 +94,7 @@ class ProfileRemoval(ProfileSelection):
 
 class BookingPrepare(ProfileSelection):
     review_full: bool = False
+    expected_version: int
 
 
 class BookingConfirmation(ProfileSelection):
@@ -359,7 +360,10 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int) -
 
 def _validate_air_passenger(profile: dict, payload: dict) -> None:
     _validate_saved_profile(profile)
-    departure = date.fromisoformat(payload["checkout_ref"]["departure_at"][:10])
+    try:
+        departure = date.fromisoformat(payload["checkout_ref"]["departure_at"][:10])
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(409, "Не удалось определить дату вылета. Повторите поиск.") from None
     birthday = date.fromisoformat(profile["passenger"]["birthday"])
     age = departure.year - birthday.year - ((departure.month, departure.day) < (birthday.month, birthday.day))
     if age < 12:
@@ -521,6 +525,8 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль")
     collection, profile_version = loaded
+    if data.expected_version != profile_version:
+        raise HTTPException(409, "Список изменился. Откройте форму заново.")
     profile = _selected_profile(collection, data.profile_id)
     _validate_air_passenger(profile, session["payload"])
     snapshot = _booking_snapshot(profile, session["payload"])
