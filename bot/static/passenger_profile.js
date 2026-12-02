@@ -6,6 +6,8 @@
   let paymentUrl = '';
   let bookingInFlight = false;
   let profileBusy = false;
+  let editingId = null;
+  let confirmedProfileId = null;
   const tg = window.Telegram && window.Telegram.WebApp;
   const $ = id => document.getElementById(id);
   const setStatus = (id, text, kind='') => { const el=$(id); el.textContent=text; el.className='status '+kind; };
@@ -34,7 +36,41 @@
     addLine(box,'Телефон',profile.phone);
     $('existingCard').classList.remove('hidden');
     $('deleteBtn').classList.remove('hidden');
-    $('profileHeading').textContent='Заменить данные профиля';
+    $('profileHeading').textContent=editingId?'Изменить пассажира':'Добавить пассажира';
+  }
+
+  function syncExpiry() {
+    const field=$('profileForm').elements.expires_at;
+    const foreign=$('profileForm').elements.document_type.value==='FOREIGN_PASSPORT';
+    field.required=foreign; field.disabled=!foreign;
+    $('expiryField').classList.toggle('hidden',!foreign);
+    if (!foreign) field.value='';
+  }
+
+  function resetEditor() {
+    editingId=null; $('profileForm').reset(); syncExpiry();
+    $('profileHeading').textContent='Добавить пассажира';
+  }
+
+  function renderProfiles(preferred) {
+    const profiles=context.profiles || [];
+    for (const id of ['profileSelect','bookingProfile']) {
+      const select=$(id); const old=select.value;
+      select.textContent='';
+      for (const profile of profiles) {
+        const option=document.createElement('option');
+        option.value=profile.id;
+        option.textContent=profile.name+' · '+profile.document;
+        select.appendChild(option);
+      }
+      if (profiles.some(p=>p.id===preferred)) select.value=preferred;
+      else if (profiles.some(p=>p.id===old)) select.value=old;
+    }
+    const selected=profiles.find(p=>p.id===$('profileSelect').value);
+    renderMasked(selected);
+    $('removeProfile').disabled=profiles.length<2;
+    $('reviewProfile').disabled=!profiles.length;
+    $('deleteBtn').classList.toggle('hidden',!profiles.length);
   }
 
   function formData() {
@@ -69,8 +105,22 @@
     if (!profile) { addLine(box,'Профиль','Не заполнен — сохраните данные выше'); return; }
     addLine(box,'Пассажир',profile.name);
     addLine(box,'Год рождения',profile.birth_year);
-    addLine(box,'Документ','Загранпаспорт '+profile.document);
+    addLine(box,'Документ',(profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ ':'Загранпаспорт ')+profile.document);
     addLine(box,'Действует до',profile.expires_at);
+    addLine(box,'Email',profile.email);
+    addLine(box,'Телефон',profile.phone);
+  }
+
+  function renderFullReview(profile) {
+    const box=$('passengerSummary'); box.textContent='';
+    addLine(box,'ФИО',[profile.last_name,profile.first_name,profile.middle_name].filter(Boolean).join(' '));
+    addLine(box,'Дата рождения',profile.birthday);
+    addLine(box,'Пол',profile.sex==='MALE'?'Мужской':'Женский');
+    addLine(box,'Тип пассажира','Взрослый');
+    addLine(box,'Документ',profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ':'Загранпаспорт');
+    addLine(box,'Номер документа',profile.document_number);
+    if (profile.expires_at) addLine(box,'Действует до',profile.expires_at);
+    addLine(box,'Получатель билета',[profile.last_name,profile.first_name,profile.middle_name].filter(Boolean).join(' '));
     addLine(box,'Email',profile.email);
     addLine(box,'Телефон',profile.phone);
   }
@@ -83,21 +133,25 @@
   }
 
   function invalidateConfirmation() {
-    confirmationToken='';
+    confirmationToken=''; confirmedProfileId=null;
+    $('passengerSummary').textContent='';
     $('bookingConsent').checked=false;
     $('bookingConsent').disabled=true;
     $('bookingBtn').disabled=true;
   }
 
-  async function loadContext() {
+  async function loadContext(preferred) {
     invalidateConfirmation();
     csrf=(await api('api/session/csrf',{method:'POST',body:'{}'})).csrf;
     context=await api('api/context',{method:'GET'});
-    renderMasked(context.profile_masked);
+    renderProfiles(preferred);
     $('loading').classList.add('hidden');
     $('profileCard').classList.remove('hidden');
     if (context.purpose !== 'booking') return;
-    if (context.booking_state === 'SUCCEEDED' || context.booking_state === 'UNKNOWN') $('profileCard').classList.add('hidden');
+    if (context.booking_state === 'SUCCEEDED' || context.booking_state === 'UNKNOWN') {
+      $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
+      $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
+    }
     $('bookingCard').classList.remove('hidden');
     renderTrip(context.offer_summary || {});
     if (context.booking_state === 'SUCCEEDED') { showPayment(context.booking_result); return; }
@@ -112,13 +166,63 @@
       setStatus('bookingStatus','Сначала сохраните профиль пассажира выше.');
       return;
     }
-    context=Object.assign(context,await api('api/booking/prepare',{method:'POST',body:'{}'}));
-    confirmationToken=context.confirmation_token || '';
-    renderPassenger(context.profile_masked);
-    $('bookingConsent').disabled=false;
-    $('bookingBtn').disabled=true;
-    setStatus('bookingStatus','Сохранённые данные готовы к использованию. Повторный ввод не нужен.');
+    renderPassenger((context.profiles || []).find(p=>p.id===$('bookingProfile').value));
+    setStatus('bookingStatus','Выберите пассажира и нажмите «Сверить полные данные».');
   }
+
+  $('reviewProfile').addEventListener('click', async () => {
+    if (bookingInFlight || profileBusy) return;
+    profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true;
+    const id=$('bookingProfile').value;
+    try {
+      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true})});
+      if ($('bookingProfile').value!==id) return;
+      confirmationToken=review.confirmation_token; confirmedProfileId=id;
+      renderFullReview(review.review);
+      $('bookingConsent').disabled=false;
+      setStatus('bookingStatus','Сверьте полные данные и подтвердите оформление.');
+    } catch(err) { setStatus('bookingStatus',err.message,'error'); }
+    finally { profileBusy=false; $('reviewProfile').disabled=false; }
+  });
+  $('bookingProfile').addEventListener('change', () => {
+    invalidateConfirmation();
+    renderPassenger((context.profiles || []).find(p=>p.id===$('bookingProfile').value));
+  });
+  $('profileSelect').addEventListener('change', () => {
+    renderMasked((context.profiles || []).find(p=>p.id===$('profileSelect').value));
+    resetEditor();
+  });
+  $('addProfile').addEventListener('click', () => {
+    if (!profileBusy && !bookingInFlight) resetEditor();
+  });
+  $('editProfile').addEventListener('click', async () => {
+    if (bookingInFlight || profileBusy) return;
+    profileBusy=true; invalidateConfirmation();
+    const id=$('profileSelect').value;
+    try {
+      const result=await api('api/profile/read',{method:'POST',body:JSON.stringify({profile_id:id})});
+      if (id!==$('profileSelect').value) return;
+      if (result.profile_version!==context.profile_version) throw new Error('Список изменился. Откройте форму заново.');
+      resetEditor(); editingId=id;
+      const form=$('profileForm');
+      for (const [key,value] of Object.entries(result.profile)) if (form.elements[key]) form.elements[key].value=value ?? '';
+      syncExpiry();
+      $('profileHeading').textContent='Изменить пассажира';
+    } catch(err) { setStatus('profileStatus',err.message,'error'); }
+    finally { profileBusy=false; }
+  });
+  $('removeProfile').addEventListener('click', async () => {
+    if (bookingInFlight || profileBusy || !confirm('Удалить выбранного пассажира?')) return;
+    profileBusy=true; invalidateConfirmation();
+    try {
+      await api('api/profile/remove',{method:'POST',body:JSON.stringify({profile_id:$('profileSelect').value,expected_version:context.profile_version})});
+      resetEditor(); await loadContext();
+      setStatus('profileStatus','Пассажир удалён. Ранее созданные резервные копии могут сохраняться до истечения срока хранения.','ok');
+    } catch(err) { setStatus('profileStatus',err.message,'error'); }
+    finally { profileBusy=false; }
+  });
+  $('profileForm').elements.document_type.addEventListener('change',syncExpiry);
+  syncExpiry();
 
   async function start() {
     try {
@@ -140,24 +244,26 @@
 
   $('profileForm').addEventListener('submit', async e => {
     e.preventDefault();
-    if (bookingInFlight || profileBusy) return;
+    if (bookingInFlight || profileBusy || !context) return;
     profileBusy=true; invalidateConfirmation(); $('saveBtn').disabled=true; setStatus('profileStatus','Шифрую и сохраняю…');
     try {
-      await api('api/profile',{method:'POST',body:JSON.stringify(formData())});
-      e.target.reset();
+      const saved=await api('api/profile',{method:'POST',body:JSON.stringify({...formData(),profile_id:editingId,expected_version:context.profile_version})});
+      resetEditor();
       setStatus('profileStatus','Профиль сохранён и зашифрован.','ok');
-      await loadContext();
+      await loadContext(saved.id);
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
     finally { profileBusy=false; $('saveBtn').disabled=false; }
   });
 
   $('deleteBtn').addEventListener('click', async () => {
     if (bookingInFlight || profileBusy) return;
-    if (!confirm('Удалить профиль из рабочей базы? Восстановить его из интерфейса будет невозможно.')) return;
+    if (!confirm('Удалить ВСЕ сохранённые профили из рабочей базы? Восстановить их из интерфейса будет невозможно.')) return;
     profileBusy=true; invalidateConfirmation();
     try {
       const result=await api('api/profile',{method:'DELETE',body:'{}'});
-      $('profileForm').reset(); $('existingCard').classList.add('hidden'); $('deleteBtn').classList.add('hidden');
+      resetEditor(); $('existingCard').classList.add('hidden'); $('deleteBtn').classList.add('hidden');
+      $('saveBtn').disabled=true; $('profileSelect').textContent=''; $('bookingProfile').textContent='';
+      context=null;
       $('bookingCard').classList.add('hidden');
       setStatus('profileStatus','Профиль удалён. '+result.backup_notice,'ok');
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
@@ -169,16 +275,19 @@
     if (bookingInFlight || profileBusy || !$('bookingConsent').checked || !confirmationToken) return;
     bookingInFlight=true;
     const token=confirmationToken;
+    const id=confirmedProfileId;
+    if (!id || id!==$('bookingProfile').value) { invalidateConfirmation(); bookingInFlight=false; return; }
     invalidateConfirmation();
     $('saveBtn').disabled=true;
     $('deleteBtn').disabled=true;
     setStatus('bookingStatus','Использую сохранённый профиль и создаю одну неоплаченную бронь на Туту…');
     try {
       const result=await api('api/booking/confirm',{method:'POST',body:JSON.stringify({
-        confirmed:true,confirmation_token:token
+        confirmed:true,reviewed_full:true,profile_id:id,confirmation_token:token
       })});
       $('profileForm').reset();
-      $('profileCard').classList.add('hidden');
+      $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
+      $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
       showPayment(result);
     } catch(err) { setStatus('bookingStatus',err.message+' Откройте оформление заново, чтобы проверить состояние брони.','error'); }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
