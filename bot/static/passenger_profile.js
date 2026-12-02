@@ -8,6 +8,8 @@
   let profileBusy = false;
   let editingId = null;
   let confirmedProfileId = null;
+  let editorRequest = 0;
+  let reviewRequest = 0;
   const tg = window.Telegram && window.Telegram.WebApp;
   const $ = id => document.getElementById(id);
   const setStatus = (id, text, kind='') => { const el=$(id); el.textContent=text; el.className='status '+kind; };
@@ -48,7 +50,7 @@
   }
 
   function resetEditor() {
-    editingId=null; $('profileForm').reset(); syncExpiry();
+    editorRequest++; editingId=null; $('profileForm').reset(); syncExpiry();
     $('profileHeading').textContent='Добавить пассажира';
   }
 
@@ -133,12 +135,20 @@
   }
 
   function invalidateConfirmation() {
-    confirmationToken=''; confirmedProfileId=null;
+    reviewRequest++; confirmationToken=''; confirmedProfileId=null;
     $('passengerSummary').textContent='';
     $('bookingConsent').checked=false;
     $('bookingConsent').disabled=true;
     $('bookingBtn').disabled=true;
   }
+
+  // Do not leave an opened passport review on a backgrounded Mini App.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState==='hidden') {
+      invalidateConfirmation();
+      resetEditor();
+    }
+  });
 
   async function loadContext(preferred) {
     invalidateConfirmation();
@@ -172,12 +182,13 @@
   }
 
   $('reviewProfile').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy || !context || !context.has_profile) return;
+    if (bookingInFlight || profileBusy || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state)) return;
     profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true;
     const id=$('bookingProfile').value;
+    const requestId=reviewRequest;
     try {
       const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
-      if ($('bookingProfile').value!==id) return;
+      if (requestId!==reviewRequest || $('bookingProfile').value!==id) return;
       confirmationToken=review.confirmation_token; confirmedProfileId=id;
       renderFullReview(review.review);
       $('bookingConsent').disabled=false;
@@ -200,9 +211,10 @@
     if (bookingInFlight || profileBusy) return;
     profileBusy=true; invalidateConfirmation();
     const id=$('profileSelect').value;
+    const requestId=++editorRequest;
     try {
       const result=await api('api/profile/read',{method:'POST',body:JSON.stringify({profile_id:id})});
-      if (id!==$('profileSelect').value) return;
+      if (requestId!==editorRequest || id!==$('profileSelect').value) return;
       if (result.profile_version!==context.profile_version) throw new Error('Список изменился. Откройте форму заново.');
       resetEditor(); editingId=id;
       const form=$('profileForm');
@@ -257,11 +269,11 @@
   });
 
   $('deleteBtn').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy) return;
+    if (bookingInFlight || profileBusy || !context) return;
     if (!confirm('Удалить ВСЕ сохранённые профили из рабочей базы? Восстановить их из интерфейса будет невозможно.')) return;
     profileBusy=true; invalidateConfirmation();
     try {
-      const result=await api('api/profile',{method:'DELETE',body:'{}'});
+      const result=await api('api/profile',{method:'DELETE',body:JSON.stringify({expected_version:context.profile_version})});
       resetEditor(); $('existingCard').classList.add('hidden'); $('deleteBtn').classList.add('hidden');
       $('saveBtn').disabled=true; $('profileSelect').textContent=''; $('bookingProfile').textContent='';
       context=null;
@@ -290,7 +302,11 @@
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
       showPayment(result);
-    } catch(err) { setStatus('bookingStatus',err.message+' Откройте оформление заново, чтобы проверить состояние брони.','error'); }
+    } catch(err) {
+      $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
+      context.booking_state='UNKNOWN';
+      setStatus('bookingStatus',err.message+' Откройте оформление заново, чтобы проверить состояние брони.','error');
+    }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
   });
 
