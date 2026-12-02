@@ -41,6 +41,20 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: profile_test
+          POSTGRES_PASSWORD: profile_test
+          POSTGRES_DB: profile_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd 'pg_isready -U profile_test'
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -55,6 +69,7 @@ jobs:
           DB_TYPE: sqlite
           DB_NAME: test_flight_bot
           PYTHONPATH: .
+          PROFILE_TEST_DATABASE_URL: postgresql+asyncpg://profile_test:profile_test@127.0.0.1:5432/profile_test
         run: |
           python -m compileall -q bot database tests
           node --check bot/static/passenger_profile.js
