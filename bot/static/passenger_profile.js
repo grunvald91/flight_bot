@@ -104,6 +104,8 @@
     addLine(box,'Вылет',fmtDate(summary.departure_at));
     addLine(box,'Прилёт',fmtDate(summary.arrival_at));
     addLine(box,'Класс',summary.service_class || 'Y');
+    if (summary.fare_family) addLine(box,'Тариф',summary.fare_family);
+    if (summary.baggage) addLine(box,'Багаж',summary.baggage);
     addLine(box,'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
     (summary.segments || []).forEach((s,i) => addLine(box,'Сегмент '+(i+1),`${s.from || '—'} → ${s.to || '—'} · ${s.flight || 'рейс не указан'} · ${fmtDate(s.departure_at)}`));
   }
