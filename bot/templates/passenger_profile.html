@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <title>Профиль пассажира</title>
+  <title>Пассажиры</title>
   <link rel="stylesheet" href="/assets/app.css">
   <script src="/assets/telegram-web-app.js"></script>
   <script src="/assets/app.js" defer></script>
@@ -12,19 +12,23 @@
 <body>
 <main>
   <div class="badge">🔒 HTTPS · AES-256-GCM</div>
-  <h1>Профиль пассажира</h1>
+  <h1>Пассажиры</h1>
   <p class="lead">Паспорт не отправляется сообщением в Telegram. Здесь нет аналитики, рекламных пикселей и сторонних форм. Данные передаются в Туту только при отдельном подтверждении неоплаченной брони; удаление профиля у нас не удаляет уже переданные данные у Туту.</p>
   <div id="loading" class="spinner"></div>
 
   <section id="existingCard" class="card hidden">
-    <h2>Сохранённый профиль</h2>
+    <h2>Сохранённые пассажиры</h2>
+    <label>Выберите профиль<select id="profileSelect"></select></label>
+    <button id="editProfile" type="button">Изменить выбранного</button>
+    <button id="addProfile" type="button">Добавить пассажира</button>
+    <button id="removeProfile" type="button" class="danger">Удалить выбранного</button>
     <div id="maskedSummary" class="summary"></div>
-    <p class="muted">Полный номер документа здесь повторно не показывается. Для изменения заполните форму целиком заново.</p>
+    <p class="muted">Номера документов скрыты. Полные данные доступны только при редактировании или явной сверке перед оформлением.</p>
   </section>
 
   <section id="profileCard" class="card hidden">
-    <h2 id="profileHeading">Данные одного взрослого пассажира</h2>
-    <p class="muted">Поддерживаются загранпаспорт и авиабилеты. Имя вводится латиницей точно как напечатано в документе.</p>
+    <h2 id="profileHeading">Добавить пассажира</h2>
+    <p class="muted">До 9 профилей. Для авиабилетов введите имя латиницей в написании, требуемом перевозчиком; не используйте автоматическую транслитерацию.</p>
     <form id="profileForm" autocomplete="off">
       <div class="grid">
         <label>Имя латиницей<input name="first_name" required maxlength="60" autocomplete="off"></label>
@@ -32,26 +36,28 @@
         <label class="full">Отчество латиницей, если есть<input name="middle_name" maxlength="60" autocomplete="off"></label>
         <label>Дата рождения<input name="birthday" type="date" required autocomplete="off"></label>
         <label>Пол<select name="sex" required><option value="">Выберите</option><option value="MALE">Мужской</option><option value="FEMALE">Женский</option></select></label>
-        <label>Документ<select name="document_type" required><option value="FOREIGN_PASSPORT">Загранпаспорт</option></select></label>
+        <label>Документ<select name="document_type" required><option value="FOREIGN_PASSPORT">Загранпаспорт</option><option value="RUSSIAN_PASSPORT">Паспорт РФ</option></select></label>
         <label>Номер документа<input name="document_number" required maxlength="30" autocomplete="off"></label>
-        <label>Действует до<input name="expires_at" type="date" required autocomplete="off"></label>
+        <label id="expiryField">Действует до<input name="expires_at" type="date" required autocomplete="off"></label>
         <label>Email для билета<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
         <label class="full">Телефон для билета<input name="phone" type="tel" required maxlength="20" placeholder="+79991234567" autocomplete="off"></label>
       </div>
-      <label class="check"><input name="storage_consent" type="checkbox" required><span>Я согласен сохранить эти данные в зашифрованном профиле и передавать их в Туту только после отдельного подтверждения конкретного оформления.</span></label>
+      <label class="check"><input name="storage_consent" type="checkbox" required><span>Я имею право сохранять эти данные (в том числе данные другого пассажира) и согласен на их зашифрованное хранение. Передача в Туту — только после отдельного подтверждения оформления.</span></label>
       <button id="saveBtn" class="primary" type="submit">Сохранить зашифрованный профиль</button>
-      <button id="deleteBtn" class="danger hidden" type="button">Удалить профиль из рабочей базы</button>
+      <button id="deleteBtn" class="danger hidden" type="button">Удалить все сохранённые данные</button>
       <div id="profileStatus" class="status" role="status"></div>
     </form>
   </section>
 
   <section id="bookingCard" class="card hidden">
     <h2>Проверка перед созданием неоплаченной брони</h2>
-    <div class="notice">Здесь сохранённый паспорт показывается только в маске. Повторно вводить данные не нужно. Проверьте маскированные сведения, маршрут и цену. Если данные изменились или вы не уверены в их точности, замените профиль перед подтверждением. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>
+    <div class="notice">Выберите пассажира и откройте полные данные для сверки. Повторно вводить их не нужно. Проверьте документ, контакты, маршрут и цену. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>
     <div id="tripSummary" class="summary"></div>
     <h2>Пассажир и получатель билета</h2>
+    <label>Пассажир<select id="bookingProfile"></select></label>
+    <button id="reviewProfile" type="button">Сверить полные данные</button>
     <div id="passengerSummary" class="summary"></div>
-    <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Подтверждаю использование сохранённых паспортных и контактных данных, проверил маршрут, рейс, класс и цену. Разрешаю передать данные в Туту и создать одну неоплаченную бронь.</span></label>
+    <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Я сверил полные паспортные и контактные данные, маршрут, рейс, класс и цену. Разрешаю передать данные в Туту и создать одну неоплаченную бронь.</span></label>
     <button id="bookingBtn" class="primary" type="button" disabled>Подтвердить и создать бронь</button>
     <div id="bookingStatus" class="status" role="status"></div>
     <div id="paymentBox" class="hidden">
