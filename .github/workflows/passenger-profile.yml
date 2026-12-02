@@ -90,6 +90,7 @@ jobs:
         run: |
           python - <<'PY'
           import asyncio, json
+          from jsonschema import Draft202012Validator
           from mcp import ClientSession
           from mcp.client.streamable_http import streamable_http_client
           async def main():
@@ -99,7 +100,14 @@ jobs:
                           await session.initialize()
                           result = await session.list_tools()
                           tool = next(t for t in result.tools if t.name == "register_checkout_passengers")
-                          print(json.dumps({"inputSchema": tool.inputSchema, "outputSchema": getattr(tool, "outputSchema", None)}, ensure_ascii=False))
+                          validator = Draft202012Validator(tool.inputSchema)
+                          for document, first, last in [
+                              ({"document_type": "RUSSIAN_PASSPORT", "number": "0000000000"}, "ТЕСТ", "ПАССАЖИР"),
+                              ({"document_type": "FOREIGN_PASSPORT", "number": "TEST1234", "expires_at": "2099-01-01"}, "TEST", "PASSENGER"),
+                          ]:
+                              args = {"passengers": [{"first_name": first, "last_name": last, "middle_name": None, "birthday": "1990-01-01", "sex": "MALE", "voyager_type": "ADULT", "document": document}], "customer": {"first_name": first, "last_name": last, "middle_name": None, "email": "synthetic@example.invalid", "phone": "+79990001122", "time_zone": "Europe/Moscow"}, "avia_offer": {"offer_hash": "synthetic", "departure_geo_city_id": 1, "arrival_geo_city_id": 2, "departure_at": "2090-10-01", "service_class": "Y"}}
+                              assert validator.is_valid(args), "Synthetic booking arguments do not match live input schema"
+                          print("Both synthetic document types match the live input schema; no booking called.")
           asyncio.run(main())
           PY
 

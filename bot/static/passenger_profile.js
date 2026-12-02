@@ -191,6 +191,8 @@
     $('existingCard').classList.toggle('hidden',!context.has_profile || !editorOpen);
     $('editBookingProfile').classList.toggle('hidden',!context.has_profile);
     $('ordinaryCheckout').disabled=false;
+    $('ordinaryCheckout').classList.remove('hidden');
+    $('reviewProfile').disabled=false;
     $('bookingProfile').disabled=false;
     if (['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state)) {
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
@@ -400,9 +402,23 @@
       context.booking_state='SUCCEEDED'; $('bookingDetails').classList.add('hidden'); showPayment(result);
     } catch(err) {
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
-      const notSent=err.code==='BOOKING_NOT_SENT';
-      context.booking_state=notSent?'FAILED_DEFINITE':'UNKNOWN'; $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
-      setStatus('bookingStatus',err.message+(notSent?'':' Откройте оформление заново, чтобы проверить состояние брони.'),'error');
+      // Read the authoritative state; a lost HTTP response may conceal a successful booking.
+      // No automatic repeat of the registration call.
+      context.booking_state=err.code==='BOOKING_NOT_SENT'?'FAILED_DEFINITE':'UNKNOWN';
+      $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
+      try {
+        bookingInFlight=false;
+        await loadContext(id);
+        if (['DRAFT','NEEDS_PROFILE'].includes(context.booking_state)) {
+          setStatus('bookingStatus',err.message+' Проверьте данные перед новым подтверждением.','error');
+        }
+      } catch (_) {
+        context.booking_state='UNKNOWN';
+        $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
+        $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
+        invalidateConfirmation();
+        setStatus('bookingStatus',err.message+' Не удалось проверить состояние брони. Не повторяйте покупку до проверки email.','error');
+      }
     }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
   });

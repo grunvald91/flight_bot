@@ -81,8 +81,9 @@ class TutuMCPClient:
                 logger.error("Sensitive Tutu MCP call failed; phase=%s", phase)
                 if phase in {"connect", "initialize", "schema_check"}:
                     raise CheckoutNotSent("registration_not_invoked") from None
-            else:
-                logger.exception("Tutu MCP call failed: %s", tool_name)
+                # Never propagate provider text, which may contain passenger data.
+                raise RuntimeError(f"Tutu registration outcome uncertain: {phase}") from None
+            logger.exception("Tutu MCP call failed: %s", tool_name)
             raise
 
     async def search_avia(

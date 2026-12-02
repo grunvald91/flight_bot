@@ -383,3 +383,56 @@ def test_legacy_latin_russian_passport_requires_manual_correction():
     with pytest.raises(HTTPException) as error:
         web._validate_saved_profile(profile)
     assert "русскими буквами" in error.value.detail
+
+
+@pytest.mark.parametrize("failure,expected_state,expected_status", [
+    ("not_sent", "FAILED_DEFINITE", 503),
+    ("uncertain", "UNKNOWN", 502),
+    ("bad_url", "UNKNOWN", 502),
+])
+def test_booking_failure_state_and_reopen(monkeypatch, failure, expected_state, expected_status):
+    from bot.services.tutu_mcp import CheckoutNotSent
+    ref = {"offer_hash":"synthetic", "departure_geo_city_id":1, "arrival_geo_city_id":2,
+           "departure_at":"2090-10-01"}
+    summary = {"from":"A","to":"B","price_amount":100,"departure_at":ref["departure_at"],
+               "segments":[{"from":"A","to":"B","flight":"TEST1","departure_at":ref["departure_at"]}]}
+    session = {"purpose":"booking","checkout_state":"READY","telegram_id":123,
+               "launch_id":456,"payload":{"checkout_ref":ref,"offer_summary":summary}}
+    monkeypatch.setattr(web, "_session", AsyncMock(return_value=session))
+    monkeypatch.setattr(web, "_load_profile", AsyncMock(return_value=(saved_profile(), 1)))
+    monkeypatch.setattr(web, "crypto", ProfileCrypto(b"t"*32))
+    monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+    begin = AsyncMock(return_value=True)
+    monkeypatch.setattr(web, "begin_booking_invocation", begin)
+    async def finish(launch_id, state, result=None):
+        assert launch_id == 456
+        session["checkout_state"] = state
+    finish_mock = AsyncMock(side_effect=finish)
+    monkeypatch.setattr(web, "finish_booking", finish_mock)
+    provider = AsyncMock()
+    if failure == "not_sent":
+        provider.side_effect = CheckoutNotSent("synthetic")
+    elif failure == "uncertain":
+        provider.side_effect = RuntimeError("synthetic")
+    else:
+        provider.return_value = {"pay_url":"https://example.invalid/synthetic"}
+    monkeypatch.setattr(web.tutu_mcp, "register_checkout_passengers", provider)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                     base_url=web.EXPECTED_ORIGIN,
+                                     headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            payload = {"confirmed":True,"reviewed_full":True,"profile_id":"primary","confirmation_token":"x"*43}
+            response = await client.post("/api/booking/confirm", json=payload)
+            assert response.status_code == expected_status, response.text
+            if failure == "not_sent":
+                assert response.json()["detail"]["code"] == "BOOKING_NOT_SENT"
+            finish_mock.assert_awaited_once_with(456, expected_state)
+            context = (await client.get("/api/context")).json()
+            assert context["booking_state"] == expected_state
+            assert context["offer_summary"] == summary
+            assert (await client.post("/api/booking/confirm", json=payload)).status_code == 409
+            assert (await client.post("/api/booking/prepare", json={"profile_id":"primary","review_full":True,"expected_version":1})).status_code == 409
+            provider.assert_awaited_once()
+            begin.assert_awaited_once()
+    asyncio.run(run())

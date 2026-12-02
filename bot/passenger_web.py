@@ -513,7 +513,8 @@ async def api_context(request: Request):
         result = _profile_crypto().decrypt(
             session["result_encrypted"], owner_id=session["telegram_id"], purpose="checkout-result"
         )
-        return {**base, "booking_state": state, "booking_result": result}
+        return {**base, "booking_state": state, "booking_result": result,
+                "offer_summary": session["payload"].get("offer_summary")}
     if state in {"INVOKING", "UNKNOWN", "SUCCEEDED", "FAILED_DEFINITE"}:
         return {**base, "booking_state": "FAILED_DEFINITE" if state == "FAILED_DEFINITE" else "UNKNOWN",
                 "offer_summary": session["payload"].get("offer_summary")}
@@ -550,7 +551,7 @@ async def api_booking_site_link(request: Request):
 @app.post("/api/booking/prepare")
 async def api_prepare_booking(data: BookingPrepare, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
-    if session["purpose"] != "booking" or session.get("checkout_state") in {"INVOKING", "UNKNOWN", "SUCCEEDED"}:
+    if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"}:
         raise HTTPException(409, "Создание или повторное подтверждение брони недоступно")
     if not data.review_full:
         raise HTTPException(422, "Откройте полные данные для сверки перед подтверждением")
@@ -656,8 +657,10 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         return _profile_crypto().decrypt(
             session["result_encrypted"], owner_id=session["telegram_id"], purpose="checkout-result"
         )
-    if session.get("checkout_state") in {"INVOKING", "UNKNOWN"}:
-        raise HTTPException(409, "Исход предыдущего запроса не определён. Автоматический повтор заблокирован; проверьте email и обратитесь в поддержку.")
+    if session.get("checkout_state") == "FAILED_DEFINITE":
+        raise HTTPException(409, {"code": "BOOKING_NOT_SENT", "message": "Предыдущий запрос не отправлен. Вернитесь к поиску и откройте новое оформление."})
+    if session.get("checkout_state") not in {"DRAFT", "READY"}:
+        raise HTTPException(409, "Повтор предыдущего запроса заблокирован; проверьте email и обратитесь в поддержку.")
     loaded = await _load_profile(session["telegram_id"])
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
