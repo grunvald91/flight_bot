@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from bot.keyboards.common_kb import watch_price_button
 
 from bot.services.discovery_archive import discovery_archive
 from bot.services.city_resolver import city_resolver
@@ -293,5 +294,6 @@ async def send_month_link(bot, chat_id: int, key: str, index: int):
         "🔎 Проверьте актуальную цену и наличие на Aviasales. Указанная ранее стоимость была ориентировочной.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="✈️ Проверить билеты на эту дату", url=url)],
+            [watch_price_button(origin, destination, when.isoformat())],
         ]),
     )

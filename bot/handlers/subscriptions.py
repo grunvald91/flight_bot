@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from datetime import date, datetime
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -1060,6 +1061,41 @@ async def alert_destination(message: Message, state: FSMContext):
     await message.answer("Выберите дату вылета или ближайшие 30 дней.", reply_markup=markup)
 
 
+@router.callback_query(F.data.startswith("watch:"))
+async def alert_from_ticket(callback: CallbackQuery, state: FSMContext):
+    if not callback.message or callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом для оповещений", show_alert=True)
+        return
+    try:
+        _, origin, destination, raw_departure, raw_return = (callback.data or "").split(":")
+        if not re.fullmatch(r"[A-Z]{3}", origin) or not re.fullmatch(r"[A-Z]{3}", destination) or origin == destination:
+            raise ValueError
+        departure = date.fromisoformat(raw_departure) if raw_departure else None
+        return_day = date.fromisoformat(raw_return) if raw_return else None
+        if (departure and departure < _alert_today()) or (return_day and (not departure or return_day < departure)):
+            raise ValueError
+    except ValueError:
+        await callback.answer("Маршрут или дата недоступны. Выполните новый поиск.", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await state.update_data(alert_origin=origin, alert_destination=destination,
+                            alert_departure=raw_departure or None, alert_return=raw_return or None)
+    # Only update static cards. Paginated result messages can change while the
+    # alert wizard is open, so do not restore an outdated result keyboard.
+    markup = getattr(callback.message, "reply_markup", None)
+    if markup and any((b.callback_data or "").startswith("fav:") for row in markup.inline_keyboard for b in row):
+        await state.update_data(alert_source={"chat_id": callback.message.chat.id,
+            "message_id": callback.message.message_id, "callback": callback.data,
+            "markup": markup.model_dump(mode="json", exclude_none=True)})
+    route = f"{html.escape(city_resolver.get_city_name(origin))} → {html.escape(city_resolver.get_city_name(destination))}"
+    period = departure.strftime("%d.%m.%Y") if departure else "ближайшие 30 дней"
+    if return_day:
+        period += f" — {return_day:%d.%m.%Y}"
+    await callback.message.answer(f"🔔 <b>Следить за ценой</b>\n{route} · {period}\nПроверяем цены этого маршрута в Aviasales.")
+    await _ask_target(callback.message, state)
+
+
 async def _ask_target(message: Message, state: FSMContext):
     await state.set_state(NewAlertStates.target)
     await message.answer("🎯 Целевая цена за билет (₽). Выберите сумму, введите свою или пропустите.",
@@ -1134,7 +1170,23 @@ async def _save_new_alert(message: Message, state: FSMContext, user, target):
     text = "✅ Оповещение создано. Проверка каждый час." if added else "Такое оповещение уже есть. Измените условия в карточке."
     if not _notifications_enabled(settings):
         text += "\nОбщие оповещения выключены. Включите их в настройках."
-    await message.answer(text)
+    if added and _notifications_enabled(settings):
+        source = data.get("alert_source")
+        if source:
+            try:
+                markup = InlineKeyboardMarkup.model_validate(source["markup"])
+                for row in markup.inline_keyboard:
+                    for button in row:
+                        if button.callback_data == source["callback"]:
+                            button.text = "✅ Слежение включено"
+                            button.callback_data = "sublist:open"
+                await message.bot.edit_message_reply_markup(chat_id=source["chat_id"],
+                    message_id=source["message_id"], reply_markup=markup)
+            except Exception:
+                logger.info("Could not update old ticket button", exc_info=True)
+        await message.answer(text, reply_markup=_alert_buttons(("✅ Слежение включено · настройки", "sublist:open")))
+    else:
+        await message.answer(text)
     await _show_subscriptions_list(message, user.id, edit=False)
 
 

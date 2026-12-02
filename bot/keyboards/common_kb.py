@@ -18,23 +18,15 @@ def ticket_keyboard(
     query = search_query or f"{origin}-{destination}"
     dd = depart_date or ""
     rd = return_date or ""
-    sub_cb = f"sub:{origin}:{destination}:{dd}:{rd}"
+    watch = watch_price_button(origin, destination, dd, rd)
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(text="Купить на Aviasales", url=search_link),
             ],
-            [
-                InlineKeyboardButton(
-                    text="В избранное",
-                    callback_data=f"fav:{origin}:{destination}",
-                ),
-                InlineKeyboardButton(
-                    text="Следить за ценой",
-                    callback_data=sub_cb,
-                ),
-            ],
+            [watch],
+            [InlineKeyboardButton(text="⭐ В избранное", callback_data=f"fav:{origin}:{destination}")],
             [
                 InlineKeyboardButton(
                     text="Повторить поиск",
@@ -199,29 +191,59 @@ def history_entry_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
+def _reply_menu(rows: list[list[str]]) -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=label) for label in row] for row in rows],
+        resize_keyboard=True,
+        is_persistent=True,
+        input_field_placeholder="Выберите действие",
+    )
+
+
 def main_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
-    """Full persistent reply keyboard; inline buttons are for contextual actions."""
+    return _reply_menu([
+        ["🔍 Найти билеты", "🚦 Сравнить транспорт"],
+        ["🔥 Дешёвые билеты", "🧭 Поездка целиком"],
+        ["⭐ Избранное", "☰ Ещё"],
+    ])
+
+
+def cheap_menu_keyboard() -> ReplyKeyboardMarkup:
+    return _reply_menu([
+        ["⚡ За границу", "📅 На месяц"],
+        ["🌍 Подробный поиск", "⬅️ Назад"],
+    ])
+
+
+def trip_menu_keyboard() -> ReplyKeyboardMarkup:
+    return _reply_menu([
+        ["🏨 Найти отель", "🧳 Рассчитать поездку"],
+        ["⬅️ Назад"],
+    ])
+
+
+def more_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
     rows = [
-        [KeyboardButton(text="🔍 Найти билеты"), KeyboardButton(text="🟣 Билеты через Туту")],
-        [KeyboardButton(text="🚦 Сравнить транспорт"), KeyboardButton(text="🧭 Поездка целиком")],
-        [KeyboardButton(text="⚡ Дешёвые за границу"), KeyboardButton(text="🌍 Подробный поиск")],
-        [KeyboardButton(text="📅 Дешёвые на месяц"), KeyboardButton(text="🔔 Оповещения")],
-        [KeyboardButton(text="👤 Данные пассажира"), KeyboardButton(text="⭐ Избранные маршруты")],
-        [KeyboardButton(text="📜 История"), KeyboardButton(text="⚙️ Настройки")],
-        [KeyboardButton(text="📖 Инструкция"), KeyboardButton(text="🏠 Меню")],
+        ["🟣 Поиск через Туту", "🔔 Мои оповещения"],
+        ["👤 Пассажир", "📜 История"],
+        ["⚙️ Настройки", "📖 Инструкция"],
+        ["⬅️ Назад"],
     ]
     if user_id is not None:
         from bot.handlers.admin import ADMIN_IDS
         if user_id in ADMIN_IDS:
-            rows.append([KeyboardButton(text="🛠 Админка")])
-    return ReplyKeyboardMarkup(
-        keyboard=rows,
-        resize_keyboard=True,
-        is_persistent=True,
-        input_field_placeholder="Выберите функцию",
-    )
+            rows[-1].insert(0, "🛠 Админка")
+    return _reply_menu(rows)
+
+
+def search_input_keyboard() -> ReplyKeyboardMarkup:
+    return _reply_menu([["⬅️ Назад", "🏠 Меню"]])
 
 
 def persistent_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
-    """Compatibility entry point; all main-menu paths use the same keyboard."""
     return main_menu_keyboard(user_id=user_id)
+
+
+def watch_price_button(origin: str, destination: str, depart_date: str | None = None,
+                       return_date: str | None = None, label: str = "🔔 Следить за ценой") -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=label, callback_data=f"watch:{origin}:{destination}:{depart_date or ''}:{return_date or ''}")

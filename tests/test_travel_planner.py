@@ -177,14 +177,13 @@ def test_compare_summary_includes_all_four_transport_modes():
 def test_user_guide_matches_in_bot_guide_and_is_accessible():
     from pathlib import Path
     from bot.handlers.common import GUIDE_SECTIONS
-    from bot.keyboards.common_kb import main_menu_keyboard, persistent_menu_keyboard
+    from bot.keyboards.common_kb import more_menu_keyboard
 
     expected = "# Инструкция A_TicketBot\n\n" + "\n".join(
         f"## {heading}\n\n{body}\n" for heading, body in GUIDE_SECTIONS
     )
     assert (Path(__file__).resolve().parents[1] / "USER_GUIDE.md").read_text(encoding="utf-8") == expected
-    assert any(button.text == "📖 Инструкция" for row in main_menu_keyboard().keyboard for button in row)
-    assert any(button.text == "📖 Инструкция" for row in persistent_menu_keyboard().keyboard for button in row)
+    assert any(button.text == "📖 Инструкция" for row in more_menu_keyboard().keyboard for button in row)
     assert all(len(heading) + len(body) < 4000 for heading, body in GUIDE_SECTIONS)
 
 
@@ -201,7 +200,8 @@ async def test_home_opens_full_menu():
     from aiogram.types import ReplyKeyboardMarkup
     assert isinstance(markup, ReplyKeyboardMarkup)
     labels = {button.text for row in markup.keyboard for button in row}
-    assert {"🚦 Сравнить транспорт", "👤 Данные пассажира", "⭐ Избранные маршруты", "📖 Инструкция", "⚙️ Настройки", "🔍 Найти билеты"} <= labels
+    assert labels == {"🔍 Найти билеты", "🚦 Сравнить транспорт", "🔥 Дешёвые билеты", "🧭 Поездка целиком", "⭐ Избранное", "☰ Ещё"}
+    assert len(markup.keyboard) == 3
 
 
 @pytest.mark.asyncio
@@ -247,7 +247,7 @@ async def test_back_to_menu_restores_reply_keyboard():
 def test_menu_uses_only_reply_buttons_and_keeps_admin_private(monkeypatch):
     from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
     from bot.handlers import admin
-    from bot.keyboards.common_kb import main_menu_keyboard, persistent_menu_keyboard
+    from bot.keyboards.common_kb import main_menu_keyboard, persistent_menu_keyboard, more_menu_keyboard
     monkeypatch.setattr(admin, "ADMIN_IDS", {42})
     for factory in (main_menu_keyboard, persistent_menu_keyboard):
         normal = factory(user_id=1)
@@ -255,4 +255,28 @@ def test_menu_uses_only_reply_buttons_and_keeps_admin_private(monkeypatch):
         assert normal.is_persistent
         assert all(isinstance(button, KeyboardButton) for row in normal.keyboard for button in row)
         assert "🛠 Админка" not in {button.text for row in normal.keyboard for button in row}
-        assert "🛠 Админка" in {button.text for row in factory(user_id=42).keyboard for button in row}
+        assert "🛠 Админка" not in {button.text for row in factory(user_id=42).keyboard for button in row}
+    assert "🛠 Админка" in {button.text for row in more_menu_keyboard(42).keyboard for button in row}
+    assert "🛠 Админка" not in {button.text for row in more_menu_keyboard(1).keyboard for button in row}
+
+
+@pytest.mark.asyncio
+async def test_back_keeps_entered_data():
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    from bot.handlers.common import persistent_back
+    from bot.states.search import SearchStates
+    state = SimpleNamespace(get_state=AsyncMock(return_value=SearchStates.choosing_date.state),
+        set_state=AsyncMock(), clear=AsyncMock())
+    message = SimpleNamespace(answer=AsyncMock())
+    await persistent_back(message, state)
+    state.set_state.assert_awaited_once_with(SearchStates.choosing_destination)
+    state.clear.assert_not_awaited()
+
+
+def test_section_keyboards_are_compact():
+    from bot.keyboards.common_kb import cheap_menu_keyboard, trip_menu_keyboard, more_menu_keyboard, search_input_keyboard
+    assert len(cheap_menu_keyboard().keyboard) == 2
+    assert len(trip_menu_keyboard().keyboard) == 2
+    assert len(more_menu_keyboard().keyboard) == 4
+    assert len(search_input_keyboard().keyboard) == 1

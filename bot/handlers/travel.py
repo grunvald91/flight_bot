@@ -10,6 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.keyboards.calendar_kb import calendar_keyboard
+from bot.keyboards.common_kb import trip_menu_keyboard, search_input_keyboard
 from bot.services.tutu_mcp import tutu_mcp, tutu_search_cache
 from bot.states.search import HotelSearchStates, MultiTransportStates, TripPlannerStates
 from bot.utils.parsers import _parse_date
@@ -26,13 +27,8 @@ TRANSPORT_LABELS = {
 }
 
 
-def travel_menu_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🚦 Сравнить транспорт", callback_data="travel:compare")],
-        [InlineKeyboardButton(text="🏨 Найти отель", callback_data="travel:hotels")],
-        [InlineKeyboardButton(text="🧳 Поездка целиком", callback_data="travel:trip")],
-        [InlineKeyboardButton(text="🏠 Главное меню", callback_data="menu:back")],
-    ])
+def travel_menu_keyboard():
+    return trip_menu_keyboard()
 
 
 @router.message(Command("travel"))
@@ -40,9 +36,9 @@ async def cmd_travel(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "<b>🧭 Планировщик поездки</b>\n\n"
-        "🚦 <b>Сравнить транспорт</b> — самолёт, поезд, автобус и электричка в одном поиске.\n"
+
         "🏨 <b>Найти отель</b> — варианты на нужные даты.\n"
-        "🧳 <b>Поездка целиком</b> — транспорт туда + обратно + отель и общий бюджет.\n\n"
+        "🧳 <b>Рассчитать поездку</b> — транспорт туда + обратно + отель и общий бюджет.\n\n"
         "Первая версия считает для <b>1 взрослого</b>.",
         reply_markup=travel_menu_keyboard(),
     )
@@ -66,7 +62,8 @@ async def start_compare(message: Message, state: FSMContext):
     await message.answer(
         "<b>🚦 Сравнение транспорта</b>\n\n"
         "Самолёт, поезд, автобус и электричка.\n"
-        "Введите город отправления, например: <code>Москва</code>."
+        "Введите город отправления, например: <code>Москва</code>.",
+        reply_markup=search_input_keyboard(),
     )
 
 
@@ -123,10 +120,15 @@ async def compare_text_date(message: Message, state: FSMContext):
 @router.callback_query(F.data == "travel:hotels")
 async def cb_hotels_start(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
+    await start_hotels(callback.message, state)
+
+
+async def start_hotels(message: Message, state: FSMContext):
     await state.clear()
     await state.set_state(HotelSearchStates.choosing_city)
-    await callback.message.answer(
-        "<b>🏨 Поиск отелей</b>\n\nВведите город проживания, например: <code>Казань</code>."
+    await message.answer(
+        "<b>🏨 Поиск отелей</b>\n\nВведите город проживания, например: <code>Казань</code>.",
+        reply_markup=search_input_keyboard(),
     )
 
 
@@ -200,10 +202,15 @@ async def hotel_checkout_text(message: Message, state: FSMContext):
 @router.callback_query(F.data == "travel:trip")
 async def cb_trip_start(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
+    await start_trip(callback.message, state)
+
+
+async def start_trip(message: Message, state: FSMContext):
     await state.clear()
     await state.set_state(TripPlannerStates.choosing_origin)
-    await callback.message.answer(
-        "<b>🧳 Поездка целиком</b>\n\nВведите город отправления:"
+    await message.answer(
+        "<b>🧳 Поездка целиком</b>\n\nВведите город отправления:",
+        reply_markup=search_input_keyboard(),
     )
 
 

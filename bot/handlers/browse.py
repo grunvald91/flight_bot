@@ -13,7 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.handlers.tutu import _run_tutu_search
 from bot.keyboards.calendar_kb import calendar_keyboard
-from bot.keyboards.common_kb import persistent_menu_keyboard
+from bot.keyboards.common_kb import search_input_keyboard, watch_price_button
 from bot.services.aviasales_api import aviasales_api
 from bot.services.city_resolver import city_resolver
 from bot.services.countries import country_label, resolve_country
@@ -70,7 +70,7 @@ async def _start_browse(message: Message, state: FSMContext):
         "После выбора направления можно открыть билет или посмотреть, нужна ли виза и какие документы нужны.\n\n"
         "Укажите город вылета, например: <code>Сочи</code> или <code>Москва</code>. "
         "Дальше можно выбрать страну прилёта.",
-        reply_markup=persistent_menu_keyboard(),
+        reply_markup=search_input_keyboard(),
     )
 
 
@@ -415,7 +415,7 @@ def _selected_keyboard(
         [InlineKeyboardButton(text="🟣 Туту", callback_data=f"brtutu:{key}:{index}"),
          InlineKeyboardButton(text="✈️ Aviasales ↗", url=url)],
     ]
-    rows.append([InlineKeyboardButton(text="🔔 Следить за ценой", callback_data=f"sub:{option['origin']}:{option['destination']}:{departure_date[:10]}:")])
+    rows.append([watch_price_button(option["origin"], option["destination"], departure_date[:10])])
     country_code = str(option.get("country_code") or "").upper()
     if len(country_code) == 2:
         rows.append([

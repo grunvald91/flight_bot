@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.handlers.tutu import _booking_summary, _format_offer, _send_checkout_link
 from bot.keyboards.calendar_kb import calendar_keyboard
+from bot.keyboards.common_kb import search_input_keyboard
 from bot.services.city_resolver import city_resolver
 from bot.services.discovery_archive import can_open_result, discovery_archive
 from bot.widgets.offers import send_offers_widget
@@ -38,7 +39,8 @@ async def _start_discovery(message: Message, state: FSMContext):
     await message.answer(
         "<b>🌍 Куда дешевле за границу</b>\n\n"
         "Укажите город вылета. Пункт назначения выбирать не нужно.\n"
-        "Например: <code>Москва</code>, <code>Сочи</code> или <code>MOW</code>."
+        "Например: <code>Москва</code>, <code>Сочи</code> или <code>MOW</code>.",
+        reply_markup=search_input_keyboard(),
     )
 
 

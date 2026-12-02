@@ -11,7 +11,8 @@ def _parse(path: str) -> ast.Module:
 
 def test_main_menu_contains_settings_button():
     text = (ROOT / "bot/keyboards/common_kb.py").read_text(encoding="utf-8")
-    assert 'KeyboardButton(text="⚙️ Настройки")' in text
+    from bot.keyboards.common_kb import more_menu_keyboard
+    assert any(button.text == "⚙️ Настройки" for row in more_menu_keyboard().keyboard for button in row)
 
 
 def test_settings_has_notifications_toggle():

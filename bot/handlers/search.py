@@ -16,7 +16,7 @@ from bot.utils.formatters import (
     format_date_short,
     format_date_full,
 )
-from bot.keyboards.common_kb import ticket_keyboard
+from bot.keyboards.common_kb import ticket_keyboard, search_input_keyboard
 from bot.keyboards.calendar_kb import calendar_keyboard
 
 logger = logging.getLogger(__name__)
@@ -31,7 +31,8 @@ async def cmd_search(message: Message, state: FSMContext):
     await message.answer(
         "<b>Поиск авиабилетов</b>\n\n"
         "Введите город вылета (название или IATA код):\n"
-        "Например: <code>Москва</code> или <code>MOW</code>"
+        "Например: <code>Москва</code> или <code>MOW</code>",
+        reply_markup=search_input_keyboard(),
     )
 
 
@@ -248,7 +249,8 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
             await message.answer(
                 text,
                 disable_web_page_preview=True,
-                reply_markup=ticket_keyboard(ticket_link, origin, destination, f"{origin}-{destination}"),
+                reply_markup=ticket_keyboard(ticket_link, origin, destination, f"{origin}-{destination}",
+                    depart_date=(ticket.get("departure_at") or "")[:10] or None),
             )
 
         if len(tickets) > 5:

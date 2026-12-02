@@ -17,7 +17,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from bot.keyboards.common_kb import persistent_menu_keyboard
+from bot.keyboards.common_kb import search_input_keyboard, watch_price_button
 from bot.services.aviasales_api import aviasales_api
 from bot.services.city_resolver import city_resolver
 from bot.services.countries import country_label, resolve_country
@@ -64,7 +64,7 @@ async def _start(message: Message, state: FSMContext):
         "Покажу все билеты по выбранному направлению на ближайший месяц, "
         "начиная с самых дешёвых. Направление можно задать городом или целой страной.\n\n"
         "Введите город вылета (название или IATA-код), например: <code>Сочи</code>",
-        reply_markup=persistent_menu_keyboard(),
+        reply_markup=search_input_keyboard(),
     )
 
 
@@ -285,7 +285,7 @@ def _keyboard(origin: str, destination: str, direct_only: bool, page: int, pages
         rows.append(nav)
 
     if not _is_country(destination):
-        rows.append([InlineKeyboardButton(text="🔔 Следить за ценой · 30 дней", callback_data=f"sub:{origin}:{destination}::")])
+        rows.append([watch_price_button(origin, destination, label="🔔 Следить за ценой · 30 дней")])
     rows.append([InlineKeyboardButton(text="🔎 Другое направление", callback_data="menu:month")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
