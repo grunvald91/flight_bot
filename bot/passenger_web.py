@@ -514,8 +514,9 @@ async def api_context(request: Request):
             session["result_encrypted"], owner_id=session["telegram_id"], purpose="checkout-result"
         )
         return {**base, "booking_state": state, "booking_result": result}
-    if state in {"INVOKING", "UNKNOWN", "SUCCEEDED"}:
-        return {**base, "booking_state": "UNKNOWN"}
+    if state in {"INVOKING", "UNKNOWN", "SUCCEEDED", "FAILED_DEFINITE"}:
+        return {**base, "booking_state": "FAILED_DEFINITE" if state == "FAILED_DEFINITE" else "UNKNOWN",
+                "offer_summary": session["payload"].get("offer_summary")}
     if not loaded:
         return {**base, "booking_state": "NEEDS_PROFILE", "offer_summary": session["payload"].get("offer_summary")}
     return {**base, "booking_state": "DRAFT", "offer_summary": session["payload"].get("offer_summary")}
