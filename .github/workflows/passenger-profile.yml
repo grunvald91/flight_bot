@@ -109,7 +109,11 @@ jobs:
                           ]:
                               args = {"passengers": [{"first_name": first, "last_name": last, "middle_name": None, "birthday": "1990-01-01", "sex": "MALE", "voyager_type": "ADULT", "document": document}], "customer": {"first_name": first, "last_name": last, "middle_name": None, "email": "synthetic@example.invalid", "phone": "+79990001122", "time_zone": "Europe/Moscow"}, "avia_offer": {"offer_hash": "synthetic", "departure_geo_city_id": 1, "arrival_geo_city_id": 2, "departure_at": "2090-10-01", "service_class": "Y"}}
                               assert validator.is_valid(args), "Synthetic booking arguments do not match live input schema"
-                          print("Both synthetic document types match the live input schema; no booking called.")
+                          assert "birth_certificate" in description, "Review current provider document kinds"
+                          child = {"first_name":"ТЕСТ","last_name":"РЕБЁНОК","birthday":"2085-01-01","sex":"MALE","voyager_type":"CHILD","document":{"document_type":"BIRTH_CERTIFICATE","number":"II-МЮ-123456"}}
+                          bus = {"passengers":[child],"customer":args["customer"],"bus_offer":{"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":"2090-10-01","passengers":1,"passengers_adult":0,"passengers_child":1}}
+                          assert validator.is_valid(bus), "Synthetic child document arguments do not match live input schema"
+                          print("Synthetic document payloads match the live input schema; no booking called.")
           asyncio.run(main())
           PY
 

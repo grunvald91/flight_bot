@@ -157,7 +157,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         # Never offer checkout for a mismatching party returned by the provider.
         def matches(offer):
             ref=offer.get("checkout_ref") or {}
-            return (ref.get("passengers_full"),ref.get("passengers_child",0),ref.get("passengers_infant",0)) == (party["adults"],party["children"],party["infants"])
+            return isinstance(ref,dict) and (ref.get("passengers_full"),ref.get("passengers_child",0),ref.get("passengers_infant",0)) == (party["adults"],party["children"],party["infants"])
         offers=[offer for offer in offers if matches(offer)]
     meta = payload.get("meta") or {}
     if not offers:

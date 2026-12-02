@@ -89,7 +89,7 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch, document_ty
             assert response.status_code == 200, response.text
             assert response.json()["ok"] is True
             assert "TEST1234" not in response.text
-            expected_passenger = dict(second["passenger"])
+            expected_passenger = {**second["passenger"], "voyager_type": "ADULT"}
             expected_customer = dict(second["customer"])
             if document_type == "RUSSIAN_PASSPORT":
                 assert response.json()["ok"]
@@ -167,6 +167,9 @@ def test_profile_collection_crud_and_version_check(monkeypatch):
             assert response.json()["profiles"][0]["id"] == "primary"
             payload = {**web._flatten_profile(primary), "first_name":"SECOND",
                        "storage_consent":True, "expected_version":1}
+            duplicate = await client.post("/api/profile", json=payload)
+            assert duplicate.status_code == 409
+            payload["document_number"] = "TEST5678"
             added = await client.post("/api/profile", json=payload)
             assert added.status_code == 200
             key = added.json()["id"]
@@ -599,4 +602,78 @@ def test_previous_attempt_blocks_all_checkout_writes_until_explicit_recovery(mon
             assert (await client.post("/api/booking/recover",json={"previous_id":1234,"provider_confirmed_no_order":True})).status_code==200
             recover.assert_awaited_once_with(123,456,1234)
             register.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_child_birth_certificate_profile_roundtrip_and_single_checkout_guard():
+    from datetime import date
+    today = date.today()
+    child = saved_profile(first_name="Анна", last_name="Петрова", middle_name="Ивановна",
+                          birthday=today.isoformat(), sex="FEMALE", document_type="BIRTH_CERTIFICATE",
+                          document_number="ii – мю – 123456", expires_at=None)
+    assert child["passenger"]["document"] == {"document_type":"BIRTH_CERTIFICATE","number":"II-МЮ-123456"}
+    assert child["passenger"]["first_name"] == "АННА"
+    assert web._mask_profile(child)["age_years"] == 0
+    assert "voyager_type" not in child["passenger"]
+    assert web._mask_profile(child)["single_booking_supported"] is False
+    web._validate_saved_profile(child)
+    with pytest.raises(web.HTTPException, match=""):
+        web._validate_air_passenger(child, {})
+    for invalid in ("II-MY-123456", "II-МЮ-12345", "II-МЮ-1234567", "1234567890"):
+        with pytest.raises(web.HTTPException):
+            saved_profile(first_name="Анна",last_name="Петрова",middle_name="Ивановна",
+                          birthday=today.isoformat(),document_type="BIRTH_CERTIFICATE",document_number=invalid,expires_at=None)
+
+
+def test_linked_document_groups_do_not_guess_legacy_identity():
+    first = saved_profile()
+    other = saved_profile()
+    profiles={"primary":first,"other":other}
+    assert web._same_person_documents(profiles,"primary")==[("primary",first)]
+    linked={**first,"person_id":"person"}
+    linked_other={**other,"person_id":"person"}
+    assert len(web._same_person_documents({"primary":linked,"other":linked_other},"other"))==2
+    assert web._same_identity(first,other)
+    assert not web._same_identity(first,saved_profile(birthday="1991-01-01"))
+
+
+def test_add_birth_certificate_and_link_passport_api(monkeypatch):
+    from datetime import date, timedelta
+    birthday=(date.today()-timedelta(days=365*5)).isoformat()
+    child=saved_profile(first_name="Анна",last_name="Петрова",middle_name="Ивановна",
+                        birthday=birthday,sex="FEMALE",document_type="BIRTH_CERTIFICATE",document_number="II-МЮ-123456",expires_at=None)
+    current={"collection":child,"version":1}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value={"telegram_id":101,"purpose":"profile","launch_id":55}))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(side_effect=lambda owner:(current["collection"],current["version"])))
+    async def write(owner, profiles, expected, launch_id):
+        current["collection"]=web._pack_profiles(profiles)
+        current["version"]+=1
+        return current["version"]
+    monkeypatch.setattr(web,"_write_collection",write)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            passport={**web._flatten_profile(child),"first_name":"ANNA","last_name":"PETROVA","middle_name":"IVANOVNA",
+                      "document_type":"FOREIGN_PASSPORT","document_number":"TEST1234","expires_at":"2099-01-01",
+                      "document_for":"primary","storage_consent":True,"expected_version":1}
+            wrong=await client.post("/api/profile",json={**passport,"birthday":"1990-01-01"})
+            assert wrong.status_code==422
+            added=await client.post("/api/profile",json=passport)
+            assert added.status_code==200, added.text
+            key=added.json()["id"]
+            profiles=web._profiles(current["collection"])
+            assert profiles["primary"]["person_id"]==profiles[key]["person_id"]
+            assert profiles["primary"]["passenger"]["document"]["document_type"]=="BIRTH_CERTIFICATE"
+            ctx=(await client.get("/api/context")).json()
+            assert len({p["person_id"] for p in ctx["profiles"]})==1
+            assert "123456" not in str(ctx)
+            duplicate=await client.post("/api/profile",json={**passport,"expected_version":2})
+            assert duplicate.status_code==409
+            duplicate_person=await client.post("/api/profile",json={**passport,"document_for":None,"expected_version":2})
+            assert duplicate_person.status_code==409
+            update=await client.post("/api/profile",json={**passport,"document_for":None,"profile_id":key,"expected_version":2})
+            assert update.status_code==200
+            assert web._profiles(current["collection"])[key]["person_id"]==profiles[key]["person_id"]
+            removed=await client.post("/api/profile/remove",json={"profile_id":"primary","expected_version":3})
+            assert removed.status_code==200
+            assert web._profiles(current["collection"])["primary"]["person_id"]==profiles[key]["person_id"]
     asyncio.run(run())

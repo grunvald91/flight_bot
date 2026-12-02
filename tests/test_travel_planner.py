@@ -212,7 +212,7 @@ async def test_find_tickets_starts_chat_search_not_inline():
     from bot.states.search import SearchStates
 
     for via_callback in (False, True):
-        message = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=42), chat=SimpleNamespace(type="group", id=-100))
+        message = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=42), chat=SimpleNamespace(type="private", id=42))
         state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
         if via_callback:
             callback = SimpleNamespace(message=message, from_user=SimpleNamespace(id=42), answer=AsyncMock())
@@ -433,3 +433,44 @@ async def test_tutu_group_search_preserves_airport_names(monkeypatch):
     callback=SimpleNamespace(message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock(),data=f"party:{data['party_nonce']}:go")
     await travel.change_party(callback,state)
     run.assert_awaited_once_with(message,"Шереметьево","Стамбул",day,owner_id=42,progress_message=message,party={"adults":1,"children":0,"infants":0})
+
+
+@pytest.mark.asyncio
+async def test_old_calendar_cannot_cancel_or_navigate_current_route():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from bot.handlers.calendar import StaleCalendarFilter,calendar_cancel,calendar_navigate
+    from bot.states.search import GroundSearchStates
+    state=SimpleNamespace(get_state=AsyncMock(return_value=GroundSearchStates.choosing_date.state),
+                          get_data=AsyncMock(return_value={"ground_calendar_id":123}),clear=AsyncMock())
+    message=SimpleNamespace(message_id=99,edit_text=AsyncMock(),edit_reply_markup=AsyncMock())
+    callback=SimpleNamespace(data="caldate:ground:2099-12-10",message=message,answer=AsyncMock())
+    assert await StaleCalendarFilter()(callback,state)
+    callback.data="calcancel:ground"
+    await calendar_cancel(callback,state)
+    state.clear.assert_not_awaited()
+    callback.data="calnav:ground:2099-12"
+    await calendar_navigate(callback,state)
+    message.edit_reply_markup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ground_page_invalidates_old_result_buttons(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    day=(date.today()+timedelta(days=1)).isoformat()
+    key=travel.tutu_search_cache.put({"offers":[],"meta":{"mode":"bus","owner_id":42,"chat_id":42,"message_id":123,
+        "origin":"Москва","destination":"Казань","departure_date":day,"page":1,"sort":"price_asc","has_next":True}})
+    callback=SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=99),
+        from_user=SimpleNamespace(id=42),answer=AsyncMock(),data=f"groundpage:{key}:next")
+    run=AsyncMock()
+    monkeypatch.setattr(travel,"run_ground",run)
+    await travel.ground_page(callback)
+    run.assert_not_awaited()
+    callback.message.message_id=123
+    await travel.ground_page(callback)
+    run.assert_awaited_once()
+    assert travel.tutu_search_cache.get(key) is None
+    await travel.ground_page(callback)
+    assert run.await_count==1

@@ -7,6 +7,7 @@
   let bookingInFlight = false;
   let profileBusy = false;
   let editingId = null;
+  let documentFor = null;
   let confirmedProfileId = null;
   let editorRequest = 0;
   let reviewRequest = 0;
@@ -34,12 +35,14 @@
   const fmtDate = value => value ? new Date(value.length===10 ? value+'T00:00:00' : value).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:value.length===10?undefined:'short'}) : '—';
   const addLine = (box, label, value) => { const div=document.createElement('div'); const b=document.createElement('b'); b.textContent=label+': '; div.appendChild(b); div.appendChild(document.createTextNode(value ?? '—')); box.appendChild(div); };
 
+  const documentLabel = type => ({RUSSIAN_PASSPORT:'Паспорт РФ',FOREIGN_PASSPORT:'Загранпаспорт',BIRTH_CERTIFICATE:'Свидетельство о рождении РФ'}[type] || 'Документ');
   function renderMasked(profile) {
     const box=$('maskedSummary'); box.textContent='';
     if (!profile) { $('existingCard').classList.add('hidden'); return; }
     addLine(box,'Пассажир',profile.name);
     addLine(box,'Год рождения',profile.birth_year);
-    addLine(box,'Документ',profile.document);
+    addLine(box,'Документ',documentLabel(profile.document_type)+' '+profile.document);
+    if (Number.isInteger(profile.age_years)) addLine(box,'Возраст сейчас',String(profile.age_years)+' лет');
     addLine(box,'Действует до',profile.expires_at);
     addLine(box,'Email',profile.email);
     addLine(box,'Телефон',profile.phone);
@@ -52,6 +55,7 @@
     const field=$('profileForm').elements.expires_at;
     const foreign=$('profileForm').elements.document_type.value==='FOREIGN_PASSPORT';
     const form=$('profileForm');
+    const birth=form.elements.document_type.value==='BIRTH_CERTIFICATE';
     const alphabet=foreign?'латиницей':'на русском';
     $('firstNameLabel').textContent='Имя '+alphabet;
     $('lastNameLabel').textContent='Фамилия '+alphabet;
@@ -60,7 +64,7 @@
     for (const key of ['first_name','last_name','middle_name']) {
       const input=form.elements[key];
       input.pattern="["+letters+"]+(?:[ '\\-]["+letters+"]+)*";
-      input.title='Укажите '+alphabet+' точно как в выбранном паспорте';
+      input.title='Укажите '+alphabet+' точно как в выбранном документе';
     }
     $('aviaNameFields').classList.toggle('hidden',foreign);
     for (const key of ['avia_first_name','avia_last_name','avia_middle_name']) {
@@ -69,15 +73,17 @@
       input.pattern="[A-Za-z]+(?:[ '\\-][A-Za-z]+)*";
     }
     field.required=foreign; field.disabled=!foreign;
-    $('documentLabel').textContent=foreign?'Номер загранпаспорта':'Серия и номер паспорта РФ (10 цифр)';
+    $('documentLabel').textContent=birth?'Серия и номер свидетельства о рождении РФ':foreign?'Номер загранпаспорта':'Серия и номер паспорта РФ (10 цифр)';
     const number=$('profileForm').elements.document_number;
-    number.inputMode=foreign?'text':'numeric';
+    number.inputMode=foreign||birth?'text':'numeric';
+    number.placeholder=birth?'II-МЮ-123456':foreign?'':'10 цифр';
+    $('birthCertificateHint').classList.toggle('hidden',!birth);
     $('expiryField').classList.toggle('hidden',!foreign);
     if (!foreign) field.value='';
   }
 
   function resetEditor() {
-    editorRequest++; editingId=null; $('profileForm').reset(); syncExpiry();
+    editorRequest++; editingId=null; documentFor=null; $('profileForm').reset(); syncExpiry();
     $('profileHeading').textContent='Добавить пассажира';
   }
 
@@ -86,17 +92,27 @@
     for (const id of ['profileSelect','bookingProfile']) {
       const select=$(id); const old=select.value;
       select.textContent='';
+      const groups=new Map();
       for (const profile of profiles) {
+        const person=profile.person_id || profile.id;
+        if (!groups.has(person)) {
+          const group=document.createElement('optgroup');
+          group.label=profile.name+' · '+profile.birth_year;
+          groups.set(person,group); select.appendChild(group);
+        }
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+(profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ':'Загранпаспорт')+' · '+profile.document+(id==='bookingProfile' && profile.avia_ready===false?' · нужна латиница':'');
-        select.appendChild(option);
+        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false?' · пока только сайт':id==='bookingProfile' && profile.avia_ready===false?' · нужна латиница':'');
+        groups.get(person).appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
       else if (profiles.some(p=>p.id===old)) select.value=old;
     }
     const selected=profiles.find(p=>p.id===$('profileSelect').value);
     renderMasked(selected);
+    const count=new Set(profiles.map(p=>p.person_id||p.id)).size;
+    $('peopleCount').textContent=String(count)+' / 9 пассажиров';
+    $('addProfile').disabled=count>=9;
     $('removeProfile').disabled=profiles.length<2;
     $('reviewProfile').disabled=!profiles.length;
     $('bookingProfileField').classList.toggle('hidden',profiles.length<=1);
@@ -142,7 +158,7 @@
     if (!profile) { addLine(box,'Профиль','Не заполнен — сохраните данные в форме'); return; }
     addLine(box,'Пассажир',profile.name);
     addLine(box,'Год рождения',profile.birth_year);
-    addLine(box,'Документ',(profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ ':'Загранпаспорт ')+profile.document);
+    addLine(box,'Документ',documentLabel(profile.document_type)+' '+profile.document);
     addLine(box,'Действует до',profile.expires_at);
     addLine(box,'Email',profile.email);
     addLine(box,'Телефон',profile.phone);
@@ -162,7 +178,7 @@
     addLine(box,'Дата рождения',profile.birthday);
     addLine(box,'Пол',profile.sex==='MALE'?'Мужской':'Женский');
     addLine(box,'Тип пассажира','Взрослый');
-    addLine(box,'Документ',profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ':'Загранпаспорт');
+    addLine(box,'Документ',documentLabel(profile.document_type));
     addLine(box,'Номер документа',profile.document_number);
     if (profile.expires_at) addLine(box,'Действует до',profile.expires_at);
     addLine(box,'Получатель билета',customerName);
@@ -262,7 +278,7 @@
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const selected=(context.profiles || []).find(p=>p.id===id);
-    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
+    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
       const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
@@ -302,7 +318,7 @@
       $('profileSelect').value=$('bookingProfile').value;
       renderMasked((context.profiles || []).find(p=>p.id===$('profileSelect').value));
       const selected=(context.profiles || []).find(p=>p.id===$('profileSelect').value);
-      if (selected?.avia_ready===false) {
+      if (selected?.single_booking_supported!==false && selected?.avia_ready===false) {
         $('editProfile').click();
         $('profileCard').scrollIntoView({block:'start'});
       } else {
@@ -369,21 +385,26 @@
       for (const [key,value] of Object.entries(result.profile)) {
         if (form.elements[key] && !['document_type','document_number','expires_at','first_name','last_name','middle_name','avia_first_name','avia_last_name','avia_middle_name'].includes(key)) form.elements[key].value=value ?? '';
       }
-      form.elements.document_type.value=result.profile.document_type==='FOREIGN_PASSPORT'?'RUSSIAN_PASSPORT':'FOREIGN_PASSPORT';
+      documentFor=id;
+      const selected=(context.profiles || []).find(p=>p.id===id);
+      const used=new Set((context.profiles || []).filter(p=>(p.person_id||p.id)===(selected.person_id||selected.id)).map(p=>p.document_type));
+      const next=['FOREIGN_PASSPORT','RUSSIAN_PASSPORT','BIRTH_CERTIFICATE'].find(type=>!used.has(type));
+      if (!next) { resetEditor(); throw new Error('Все поддерживаемые документы уже добавлены. Измените существующий документ.'); }
+      form.elements.document_type.value=next;
       syncExpiry();
-      $('profileHeading').textContent='Добавить другой паспорт';
-      setStatus('profileStatus','Введите ФИО точно как в новом паспорте и его номер. Остальные данные уже заполнены.');
+      $('profileHeading').textContent='Добавить документ пассажира';
+      setStatus('profileStatus','Введите ФИО точно как в новом документе и его номер. Дата рождения, пол и контакты уже заполнены.');
       form.elements.first_name.focus();
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
     finally { profileBusy=false; }
   });
   $('removeProfile').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy || !confirm('Удалить выбранного пассажира?')) return;
+    if (bookingInFlight || profileBusy || !confirm('Удалить выбранный документ пассажира?')) return;
     profileBusy=true; invalidateConfirmation();
     try {
       await api('api/profile/remove',{method:'POST',body:JSON.stringify({profile_id:$('profileSelect').value,expected_version:context.profile_version})});
       resetEditor(); await loadContext();
-      setStatus('profileStatus','Пассажир удалён. Ранее созданные резервные копии могут сохраняться до истечения срока хранения.','ok');
+      setStatus('profileStatus','Документ удалён. Ранее созданные резервные копии могут сохраняться до истечения срока хранения.','ok');
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
     finally { profileBusy=false; }
   });
@@ -413,7 +434,7 @@
     if (bookingInFlight || profileBusy || !context) return;
     profileBusy=true; invalidateConfirmation(); $('saveBtn').disabled=true; setStatus('profileStatus','Шифрую и сохраняю…');
     try {
-      const saved=await api('api/profile',{method:'POST',body:JSON.stringify({...formData(),profile_id:editingId,expected_version:context.profile_version})});
+      const saved=await api('api/profile',{method:'POST',body:JSON.stringify({...formData(),profile_id:editingId,document_for:documentFor,expected_version:context.profile_version})});
       resetEditor(); editorOpen=false;
       $('editBookingProfile').textContent='Изменить или добавить пассажира';
       setStatus('profileStatus','Профиль сохранён и зашифрован.','ok');

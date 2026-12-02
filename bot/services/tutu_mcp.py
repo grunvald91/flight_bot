@@ -371,6 +371,9 @@ class SearchResultCache:
             return None
         return payload
 
+    def discard(self, key: str) -> None:
+        self._items.pop(key, None)
+
     def cleanup(self) -> None:
         now = time.monotonic()
         expired = [key for key, (expires_at, _) in self._items.items() if expires_at <= now]

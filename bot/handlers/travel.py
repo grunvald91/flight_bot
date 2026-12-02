@@ -842,6 +842,9 @@ def transport_picker_keyboard(history=False):
 
 async def start_transport_picker(message: Message, state: FSMContext):
     await state.clear()
+    if getattr(getattr(message,"chat",None),"type",None)!="private":
+        await message.answer("Для выбора транспорта и личной истории откройте личный чат с ботом. В группе доступен обычный inline-поиск.")
+        return
     await message.answer("<b>🔍 Найти билеты</b>\n\nВыберите вид транспорта:", reply_markup=transport_picker_keyboard())
 
 
@@ -1061,8 +1064,12 @@ def _ground_card(key,payload):
         price=_price(item)
         number=first.get("voyage_no") or first.get("train_number") or item.get("number")
         carrier=_ground_label(first.get("carrier") or item.get("carrier"))
-        time=f"{html.escape(_fmt_time(dep))} → {html.escape(_fmt_time(arr))}"
-        lines.extend([f"<b>{i+1}. {time} · {_money(price)}</b>",f"{_ground_label(first.get('from'))} → {_ground_label(last.get('to'))}",f"{_ground_label(number)} · {carrier}",""])
+        time=f"{html.escape(_fmt_time(dep)[:50])} → {html.escape(_fmt_time(arr)[:50])}"
+        leg_from=next((leg.get("from") for leg in item.get("legs") or [] if isinstance(leg,dict)),None)
+        leg_to=next((leg.get("to") for leg in reversed(item.get("legs") or []) if isinstance(leg,dict)),None)
+        price_text = ("цена не указана" if price is None else
+                      f"{price:,.2f} ₽".replace(",", " ") if price % 1 else _money(price))
+        lines.extend([f"<b>{i+1}. {time} · {price_text}</b>",f"{_ground_label(first.get('from') or leg_from)} → {_ground_label(last.get('to') or leg_to)}",f"{_ground_label(number)} · {carrier}",""])
         url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
         if item.get("checkout_ref") or url:
             label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
@@ -1107,7 +1114,7 @@ async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page
         has_next=len(items)>=GROUND_PAGE_SIZE
         if isinstance(meta.get("has_more"),bool): has_next=meta["has_more"]
         elif isinstance(meta.get("has_next"),bool): has_next=meta["has_next"]
-        data={"offers":offers,"meta":{"kind":"multitransport","owner_id":owner,"chat_id":getattr(message.chat,"id",None),"mode":mode,"origin":origin,"destination":destination,"departure_date":day,"page":page,"sort":sort,"has_next":has_next,"party":party,"watch_modes":[mode] if sum(party.values())==1 else []}}
+        data={"offers":offers,"meta":{"kind":"multitransport","owner_id":owner,"chat_id":getattr(message.chat,"id",None),"mode":mode,"origin":origin,"destination":destination,"departure_date":day,"page":page,"sort":sort,"has_next":has_next,"party":party,"message_id":getattr(status,"message_id",None),"watch_modes":[mode] if sum(party.values())==1 else []}}
         key=tutu_search_cache.put(data)
         text,markup=_ground_card(key,data)
         await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
@@ -1122,7 +1129,10 @@ def _owned_ground(callback,key):
     if not _private_callback(callback): return None
     data=tutu_search_cache.get(key)
     meta=(data or {}).get("meta") or {}
-    return data if meta.get("owner_id")==callback.from_user.id and meta.get("chat_id")==callback.message.chat.id and meta.get("mode") in GROUND_MODES else None
+    message_id=meta.get("message_id")
+    return data if (meta.get("owner_id")==callback.from_user.id and meta.get("chat_id")==callback.message.chat.id
+                    and meta.get("mode") in GROUND_MODES and
+                    (message_id is None or message_id==getattr(callback.message,"message_id",None))) else None
 
 
 @router.callback_query(F.data.startswith("groundpage:"))
@@ -1138,7 +1148,11 @@ async def ground_page(callback: CallbackQuery):
         return
     page=meta["page"]+(1 if action=="next" else -1) if action in {"prev","next"} else 1
     sort={"price":"price_asc","duration":"duration_asc"}.get(action,meta["sort"])
+    if not _ground_day(meta["departure_date"]):
+        await callback.answer("Дата поездки прошла. Начните новый поиск.",show_alert=True)
+        return
     await callback.answer()
+    tutu_search_cache.discard(parts[1])
     await run_ground(callback.message,meta["mode"],meta["origin"],meta["destination"],meta["departure_date"],callback.from_user.id,edit=True,page=page,sort=sort,save=False,party=meta.get("party"))
 
 
@@ -1148,6 +1162,9 @@ async def ground_buy(callback: CallbackQuery):
     data=_owned_ground(callback,parts[1]) if len(parts)==3 else None
     if not data or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["offers"]):
         await callback.answer("Предложение устарело. Повторите поиск.",show_alert=True)
+        return
+    if not _ground_day(data["meta"]["departure_date"]):
+        await callback.answer("Дата поездки прошла. Начните новый поиск.",show_alert=True)
         return
     item=data["offers"][int(parts[2])]
     await callback.answer()
@@ -1275,12 +1292,15 @@ async def party_back(message,state,*,edit=False):
         await state.update_data(tutu_calendar_id=getattr(card,"message_id",None))
     elif mode=="avia":
         from bot.handlers.search import SearchStates, open_route_calendar
+        from bot.services.city_resolver import city_resolver
         if edit:
             await open_route_calendar(message,state,data["party_origin"],data["party_destination"])
         else:
+            origin, destination = data["party_origin"], data["party_destination"]
             await state.set_state(SearchStates.choosing_date)
             card=await message.answer("Выберите дату вылета:",reply_markup=calendar_keyboard("search",include_no_date=True))
-            await state.update_data(origin=data["party_origin"],destination=data["party_destination"],search_calendar_id=getattr(card,"message_id",None))
+            await state.update_data(origin=origin,destination=destination,origin_name=city_resolver.get_city_name(origin),
+                                    dest_name=city_resolver.get_city_name(destination),search_calendar_id=getattr(card,"message_id",None))
     elif mode in GROUND_MODES:
         await state.update_data(ground_origin=data["party_origin"],ground_destination=data["party_destination"],ground_mode=mode,ground_owner=data["party_owner"])
         await ground_calendar(message,state,edit=edit)
