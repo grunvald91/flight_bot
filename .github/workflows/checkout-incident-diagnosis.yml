@@ -1,0 +1,48 @@
+name: Read-only checkout incident diagnosis
+on:
+  push:
+    branches: [diagnostics/checkout-20261202]
+    paths: ['.github/workflows/checkout-incident-diagnosis.yml']
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read sanitized checkout phase markers from production
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          script: |
+            set -eu
+            units=""
+            for unit in $(systemctl list-units --type=service --state=running --no-legend --plain | awk '{print $1}'); do
+              if systemctl show "$unit" -p ExecStart --value | grep -q 'bot\.passenger_web'; then units="$units $unit"; fi
+            done
+            set -- $units
+            [ "$#" -eq 1 ]
+            echo "Profile unit identified"
+            journalctl -u "$1" --since "2026-12-02 12:45:00 UTC" --no-pager -o cat | python3 -c '
+            import sys,re,collections
+            patterns={
+                "provider_phase": r"Sensitive Tutu MCP call failed; phase=(connect|initialize|schema_check|invoke|decode)",
+                "checkout_phase": r"Sensitive booking result is unknown; launch_id=\d+ phase=(provider_call|payment_url|persist_result)",
+                "not_sent": r"Booking not sent; launch_id=\d+",
+                "old_unknown": r"Sensitive booking result is unknown for launch_id=\d+",
+                "old_provider": r"Sensitive Tutu MCP call failed; details suppressed",
+            }
+            counts=collections.Counter()
+            for line in sys.stdin:
+                for key,pattern in patterns.items():
+                    m=re.search(pattern,line)
+                    if m: counts[(key,m.group(1) if m.groups() else "yes")]+=1
+            for (key,value),count in sorted(counts.items()): print(key,value,count)
+            print("Sanitized marker scan completed")
+            '
+            cd /opt/flight_bot
+            if grep -Fq 'Sensitive booking result is unknown; launch_id=%s phase=%s' bot/passenger_web.py; then echo "Production checkout phase instrumentation present"; fi
+            if grep -Fq 'structuredContent' bot/services/tutu_mcp.py; then echo "Production structured MCP decoding present"; fi
+            # No registration requests, no database writes, no raw logs.
