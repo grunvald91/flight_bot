@@ -71,6 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Identify running profile service and back up application files
+        id: backup
         uses: appleboy/ssh-action@v1
         with:
           host: 188.120.254.223
@@ -105,6 +106,7 @@ jobs:
             curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8790/health >/dev/null
             echo "Profile unit identified and baseline health verified"
       - name: Upload profile files
+        id: upload
         uses: appleboy/scp-action@v1
         with:
           host: 188.120.254.223
@@ -114,7 +116,7 @@ jobs:
           target: /opt/flight_bot
           overwrite: true
       - name: Restart profile and bot, verify served files, roll back on failure
-        if: always() && !cancelled()
+        if: always() && !cancelled() && steps.backup.outcome == 'success'
         uses: appleboy/ssh-action@v1
         with:
           host: 188.120.254.223
@@ -135,14 +137,15 @@ jobs:
               systemctl restart flight-bot || true
               exit 1
             }
-            if [ "${{ job.status }}" != "success" ]; then rollback; fi
+            if [ "${{ steps.upload.outcome }}" != "success" ]; then rollback; fi
             venv/bin/python -m compileall -q bot database || rollback
             venv/bin/python -c 'import bot.passenger_web; import bot.main' || rollback
             systemctl restart "$unit" || rollback
+            started_at=$(date +%s)
             systemctl restart flight-bot || rollback
             ready=0
             for i in $(seq 1 30); do
-              if curl --fail --silent --max-time 3 http://127.0.0.1:8790/health >/dev/null && systemctl is-active --quiet "$unit" && systemctl is-active --quiet flight-bot; then ready=1; break; fi
+              if curl --fail --silent --max-time 3 http://127.0.0.1:8790/health >/dev/null && systemctl is-active --quiet "$unit" && systemctl is-active --quiet flight-bot && journalctl -u flight-bot --since "@$started_at" --no-pager | grep -q "Bot started"; then ready=1; break; fi
               sleep 2
             done
             [ "$ready" = 1 ] || rollback
