@@ -336,12 +336,15 @@ async def _run_compare(
             "destination": destination,
             "departure_date": departure_date,
             "kind": "multitransport",
+            "watch_modes": [mode for mode in ("railway", "bus", "etrain") if
+                any(("railway" if v.get("transport") == "rail" else v.get("transport")) == mode for v in variants)
+                or ((meta.get("modes_summary") or {}).get(mode) or {}).get("count")],
         },
     })
     await status.edit_text(
         _format_compare(origin, destination, departure_date, variants, meta),
         disable_web_page_preview=True,
-        reply_markup=_transport_keyboard(key, variants[:6]),
+        reply_markup=_transport_keyboard(key, variants[:6], meta.get("modes_summary") or {}),
     )
 
 
@@ -429,7 +432,8 @@ async def _run_trip(
     components = [best_out, best_back, best_hotel]
     key = tutu_search_cache.put({
         "trip_components": components,
-        "meta": {"owner_id": owner_id, "kind": "trip"},
+        "meta": {"owner_id": owner_id, "kind": "trip", "origin": origin,
+                 "destination": destination, "departure_date": departure, "return_date": return_date},
     })
     await status.edit_text(
         _format_trip(origin, destination, departure, return_date, best_out, best_back, best_hotel),
@@ -639,7 +643,7 @@ def _format_trip(
     return "\n".join(lines)
 
 
-def _transport_keyboard(key: str, variants: list[dict]) -> InlineKeyboardMarkup:
+def _transport_keyboard(key: str, variants: list[dict], summary: dict | None = None) -> InlineKeyboardMarkup:
     rows = []
     for i, item in enumerate(variants):
         label = f"{i + 1}. {_transport_name(item)} · {_money(_price(item))}"
@@ -648,6 +652,11 @@ def _transport_keyboard(key: str, variants: list[dict]) -> InlineKeyboardMarkup:
             rows.append([InlineKeyboardButton(text=label, url=url)])
         elif item.get("checkout_ref"):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{i}")])
+    modes = {("railway" if item.get("transport") == "rail" else item.get("transport")) for item in variants}
+    modes.update(mode for mode, info in (summary or {}).items() if isinstance(info, dict) and info.get("count"))
+    for mode in ("railway", "bus", "etrain"):
+        if mode in modes:
+            rows.append([InlineKeyboardButton(text=f"🔔 Следить: {TRANSPORT_LABELS[mode]}", callback_data=f"groundwatch:{key}:{mode}")])
     rows.append([InlineKeyboardButton(text="🧭 Новый поиск", callback_data="travel:start")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -677,6 +686,10 @@ def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel:
             rows.append([InlineKeyboardButton(text=label, url=url)])
         elif item.get("checkout_ref"):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{index}")])
+    for index, item in enumerate((outbound, inbound)):
+        if item and item.get("transport") in {"railway", "rail", "bus", "etrain"}:
+            direction = "туда" if index == 0 else "обратно"
+            rows.append([InlineKeyboardButton(text=f"🔔 Следить {direction}: {_transport_name(item)}", callback_data=f"groundwatch:{key}:leg{index}")])
     rows.append([InlineKeyboardButton(text="🧭 Новый расчёт", callback_data="travel:start")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 

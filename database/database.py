@@ -105,6 +105,15 @@ async def _ensure_price_subscriptions_columns(conn):
     dialect = conn.dialect.name
 
     if dialect == "postgresql":
+        await conn.execute(text("ALTER TABLE price_subscriptions ADD COLUMN IF NOT EXISTS transport VARCHAR(12) NOT NULL DEFAULT 'avia'"))
+        # Widen only old installations; IATA-only subscriptions remain unchanged.
+        for column in ("origin", "destination"):
+            length = await conn.scalar(text(
+                "SELECT character_maximum_length FROM information_schema.columns "
+                "WHERE table_schema = current_schema() AND table_name = 'price_subscriptions' AND column_name = :column"
+            ), {"column": column})
+            if length is not None and length < 120:
+                await conn.execute(text(f"ALTER TABLE price_subscriptions ALTER COLUMN {column} TYPE VARCHAR(120)"))
         await conn.execute(
             text(
                 "ALTER TABLE price_subscriptions "
@@ -122,6 +131,8 @@ async def _ensure_price_subscriptions_columns(conn):
     if dialect == "sqlite":
         result = await conn.execute(text("PRAGMA table_info(price_subscriptions)"))
         columns = [row[1] for row in result.fetchall()]
+        if "transport" not in columns:
+            await conn.execute(text("ALTER TABLE price_subscriptions ADD COLUMN transport VARCHAR(12) NOT NULL DEFAULT 'avia'"))
         if "is_paused" not in columns:
             await conn.execute(
                 text("ALTER TABLE price_subscriptions ADD COLUMN is_paused BOOLEAN DEFAULT 0")

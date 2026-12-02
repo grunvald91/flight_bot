@@ -161,3 +161,77 @@ async def test_alert_from_ticket_preserves_route_and_dates(monkeypatch):
     add.assert_awaited_once_with(42,"MOW","IST",max_price=15000,depart_date=date(2026,12,10),return_date=date(2026,12,15))
     markup = message.bot.edit_message_reply_markup.call_args.kwargs["reply_markup"]
     assert any(b.text == "✅ Слежение включено" for row in markup.inline_keyboard for b in row)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["railway", "bus", "etrain"])
+async def test_ground_price_checks_do_not_mix_modes_or_dates(monkeypatch, mode):
+    wrong = "bus" if mode != "bus" else "etrain"
+    def variant(kind, day, amount, currency="RUB"):
+        return {"transport": kind, "departure_at": day, "price": {"amount": amount, "currency": currency}}
+    mock = AsyncMock(return_value={"variants": [
+        variant(mode, "2026-12-10T09:00:00", 500.1),
+        variant(wrong, "2026-12-10", 1),
+        variant(mode, "2026-12-11", 2),
+        variant(mode, "2026-12-10", 3, "USD"),
+    ]})
+    monkeypatch.setattr(scheduler.tutu_mcp, "search_multitransport", mock)
+    aviation = AsyncMock()
+    monkeypatch.setattr(scheduler.aviasales_api, "search_prices_for_dates", aviation)
+    rows = await scheduler._subscription_tickets(sub(transport=mode, origin="Москва", destination="Тверь", depart_date=date(2026,12,10)), date(2026,12,2), True)
+    assert [row["price"] for row in rows] == [501]
+    assert mock.call_args.kwargs["modes"] == [mode]
+    aviation.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ground_alert_from_comparison_is_owner_scoped(monkeypatch):
+    from bot.handlers import subscriptions as handler
+    from bot.services.tutu_mcp import tutu_search_cache
+    class State:
+        def __init__(self): self.data = {}; self.current = None
+        async def clear(self): self.data.clear(); self.current = None
+        async def set_state(self, value): self.current = value
+        async def update_data(self, **kwargs): self.data.update(kwargs)
+        async def get_data(self): return self.data.copy()
+    state = State()
+    user = SimpleNamespace(id=42, username="test", first_name="Test")
+    message = SimpleNamespace(chat=SimpleNamespace(type="private", id=42), from_user=user, answer=AsyncMock())
+    key = tutu_search_cache.put({"meta": {"kind":"multitransport","owner_id":42,"origin":"Москва","destination":"Тверь","departure_date":"2026-12-10","watch_modes":["railway"]}})
+    callback = SimpleNamespace(message=message, from_user=SimpleNamespace(id=99), answer=AsyncMock(), data=f"groundwatch:{key}:railway")
+    monkeypatch.setattr(handler, "_alert_today", lambda: date(2026,12,2))
+    await handler.alert_from_ground(callback,state)
+    assert state.current is None
+    callback.from_user = user
+    await handler.alert_from_ground(callback,state)
+    assert state.current == handler.NewAlertStates.target
+    monkeypatch.setattr(handler, "_ensure_user", AsyncMock())
+    monkeypatch.setattr(handler, "get_user_settings", AsyncMock(return_value=None))
+    monkeypatch.setattr(handler, "_show_subscriptions_list", AsyncMock())
+    add = AsyncMock(return_value=True)
+    monkeypatch.setattr(handler, "add_subscription", add)
+    callback.data = "alertnew:target:500"
+    await handler.alert_target_button(callback,state)
+    add.assert_awaited_once_with(42,"Москва","Тверь",max_price=500,depart_date=date(2026,12,10),return_date=None,transport="railway")
+
+
+def test_ground_watch_buttons_and_card():
+    from bot.handlers.travel import _transport_keyboard
+    from bot.keyboards.common_kb import subscription_keyboard
+    variants = [{"transport": "railway", "price": {"amount": 100, "currency": "RUB"}}]
+    keys = [b.callback_data for row in _transport_keyboard("key", variants, {"bus":{"count":2},"etrain":{"count":1}}).inline_keyboard for b in row]
+    assert {"groundwatch:key:railway","groundwatch:key:bus","groundwatch:key:etrain"} <= set(keys)
+    card = subscription_keyboard(7,"Москва","Тверь",transport="railway")
+    assert any(b.callback_data == "subtravel:7" for row in card.inline_keyboard for b in row)
+    assert not any(b.switch_inline_query_current_chat for row in card.inline_keyboard for b in row)
+
+
+@pytest.mark.asyncio
+async def test_ground_notification_uses_tutu_and_route(monkeypatch):
+    from bot.services.notifications import notify_price_drop
+    bot = SimpleNamespace(send_message=AsyncMock())
+    item = sub(id=7,transport="bus",origin="Москва",destination="Тверь",depart_date=date(2026,12,10))
+    assert await notify_price_drop(bot,42,item,500,{"search_results_url":"https://bus.tutu.ru/"})
+    kw = bot.send_message.call_args.kwargs
+    assert "Автобус" in kw["text"] and "Aviasales" not in kw["text"]
+    assert kw["reply_markup"].inline_keyboard[0][0].url == "https://bus.tutu.ru/"

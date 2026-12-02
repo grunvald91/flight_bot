@@ -155,10 +155,14 @@ def _subscriptions_header_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+GROUND_LABELS = {"railway": "🚆 Поезд", "bus": "🚌 Автобус", "etrain": "🚉 Электричка"}
+
+
 def _sub_label(sub) -> str:
-    origin_name = city_resolver.get_city_name(sub.origin)
-    dest_name = city_resolver.get_city_name(sub.destination)
-    label = f"{origin_name} → {dest_name}"
+    mode = getattr(sub, "transport", "avia")
+    origin_name = sub.origin if mode in GROUND_LABELS else city_resolver.get_city_name(sub.origin)
+    dest_name = sub.destination if mode in GROUND_LABELS else city_resolver.get_city_name(sub.destination)
+    label = f"{GROUND_LABELS.get(mode, '✈️ Самолёт')} · {origin_name} → {dest_name}"
     if sub.depart_date:
         label += f" · {sub.depart_date.strftime('%d.%m')}"
     if sub.return_date:
@@ -169,8 +173,11 @@ def _sub_label(sub) -> str:
 
 
 def _format_sub_card(sub, default_min_drop: int, global_enabled: bool = True) -> str:
-    origin_name = html.escape(city_resolver.get_city_name(sub.origin))
-    dest_name = html.escape(city_resolver.get_city_name(sub.destination))
+    mode = getattr(sub, "transport", "avia")
+    ground = mode in GROUND_LABELS
+    origin_name = html.escape(sub.origin if ground else city_resolver.get_city_name(sub.origin))
+    dest_name = html.escape(sub.destination if ground else city_resolver.get_city_name(sub.destination))
+    route = f"{origin_name} → {dest_name}" if ground else f"{origin_name} ({html.escape(sub.origin)}) → {dest_name} ({html.escape(sub.destination)})"
 
     status_lines = []
     if sub.is_paused:
@@ -198,7 +205,7 @@ def _format_sub_card(sub, default_min_drop: int, global_enabled: bool = True) ->
     threshold_note = "" if sub.min_price_drop else " (из общих настроек)"
 
     text = (
-        f"<b>{origin_name} ({sub.origin}) → {dest_name} ({sub.destination})</b>\n\n"
+        f"<b>{GROUND_LABELS.get(mode, '✈️ Самолёт')} · {route}</b>\n\n"
         f"{status_lines[0]}\n"
         f"{date_line}\n"
         f"{price_line}\n"
@@ -207,7 +214,7 @@ def _format_sub_card(sub, default_min_drop: int, global_enabled: bool = True) ->
         text += f"↩️ Обратно: <b>{sub.return_date.strftime('%d.%m.%Y')}</b>\n"
     if sub.last_checked_at:
         text += f"🕒 Последняя найденная цена: {sub.last_checked_at.strftime('%d.%m %H:%M')} UTC\n"
-    text += "Проверка: каждый час. Источник — кэш Aviasales.\n"
+    text += "Проверка: каждый час. Источник — " + ("Туту.\n" if ground else "кэш Aviasales.\n")
     if sub.max_price:
         met = " · достигнута" if sub.last_price and sub.last_price <= sub.max_price else ""
         text += f"🎯 Целевая цена: <b>{format_price(sub.max_price)}</b>{met}\n"
@@ -258,6 +265,7 @@ async def _show_subscription_card(
         sub.destination,
         is_paused=sub.is_paused,
         notify_enabled=getattr(sub, "notify_enabled", True) is not False,
+        transport=getattr(sub, "transport", "avia"),
     )
 
     if edit:
@@ -1096,6 +1104,69 @@ async def alert_from_ticket(callback: CallbackQuery, state: FSMContext):
     await _ask_target(callback.message, state)
 
 
+@router.callback_query(F.data.startswith("groundwatch:"))
+async def alert_from_ground(callback: CallbackQuery, state: FSMContext):
+    from bot.services.tutu_mcp import tutu_search_cache
+    if not callback.message or callback.message.chat.type != "private":
+        await callback.answer("Откройте личный чат с ботом", show_alert=True)
+        return
+    try:
+        _, key, selection = (callback.data or "").split(":")
+        payload = tutu_search_cache.get(key) or {}
+        meta = payload.get("meta") or {}
+        if meta.get("owner_id") != callback.from_user.id:
+            raise ValueError
+        origin, destination = meta["origin"], meta["destination"]
+        raw_date = meta["departure_date"]
+        if meta.get("kind") == "multitransport" and selection in meta.get("watch_modes", []):
+            mode = selection
+        elif meta.get("kind") == "trip" and selection in ("leg0", "leg1"):
+            index = int(selection[-1])
+            mode = (payload["trip_components"][index] or {}).get("transport")
+            if index:
+                origin, destination = destination, origin
+                raw_date = meta["return_date"]
+        else:
+            raise ValueError
+        mode = "railway" if mode == "rail" else mode
+        departure = date.fromisoformat(raw_date)
+        if (mode not in GROUND_LABELS or departure < _alert_today()
+                or not isinstance(origin, str) or not isinstance(destination, str)
+                or not origin.strip() or not destination.strip() or origin == destination
+                or max(len(origin), len(destination)) > 120):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, IndexError):
+        await callback.answer("Результат недоступен. Повторите поиск транспорта.", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await state.update_data(alert_origin=origin, alert_destination=destination,
+        alert_departure=departure.isoformat(), alert_return=None, alert_transport=mode)
+    await callback.message.answer(
+        f"🔔 <b>Следить за ценой: {GROUND_LABELS[mode]}</b>\n"
+        f"{html.escape(origin)} → {html.escape(destination)} · {departure:%d.%m.%Y}\n"
+        "Проверяем минимальную цену этого вида транспорта в Туту, для одного взрослого.")
+    await _ask_target(callback.message, state)
+
+
+@router.callback_query(F.data.startswith("subtravel:"))
+async def search_subscribed_transport(callback: CallbackQuery, state: FSMContext):
+    from bot.handlers.travel import _run_compare
+    try:
+        sub_id = int((callback.data or "").split(":")[1])
+    except (ValueError, IndexError):
+        await callback.answer("Неверное оповещение", show_alert=True)
+        return
+    sub = await get_subscription(sub_id, callback.from_user.id)
+    if (not sub or getattr(sub, "transport", "avia") not in GROUND_LABELS
+            or not sub.depart_date or sub.depart_date < _alert_today()):
+        await callback.answer("Оповещение недоступно или дата прошла", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await _run_compare(callback.message, sub.origin, sub.destination, sub.depart_date.isoformat(), callback.from_user.id)
+
+
 async def _ask_target(message: Message, state: FSMContext):
     await state.set_state(NewAlertStates.target)
     await message.answer("🎯 Целевая цена за билет (₽). Выберите сумму, введите свою или пропустите.",
@@ -1163,8 +1234,10 @@ async def _save_new_alert(message: Message, state: FSMContext, user, target):
         await message.answer("Дата уже прошла.", reply_markup=_subscriptions_header_keyboard())
         return
     await _ensure_user(user)
+    mode = data.get("alert_transport", "avia")
+    extra = {"transport": mode} if mode in GROUND_LABELS else {}
     added = await add_subscription(user.id, origin, destination, max_price=target,
-                                   depart_date=departure, return_date=return_day)
+                                   depart_date=departure, return_date=return_day, **extra)
     await state.clear()
     settings = await get_user_settings(user.id)
     text = "✅ Оповещение создано. Проверка каждый час." if added else "Такое оповещение уже есть. Измените условия в карточке."
@@ -1290,7 +1363,7 @@ async def alert_check_now(callback: CallbackQuery):
         "ok": "✅ Цена проверена.",
         "recent": "Цена уже проверена менее минуты назад.",
         "paused": "Оповещение на паузе. Сначала возобновите слежение.",
-        "no_data": "В кэше Aviasales нет цены по заданным условиям. Прежняя цена сохранена.",
+        "no_data": "Источник не вернул цену по заданным условиям. Прежняя цена сохранена.",
         "busy": "Уже выполняется проверка. Попробуйте чуть позже.",
         "delivery_failed": "Цена получена, но отправить оповещение не удалось. Проверка повторится.",
         "settings_changed": "Настройки изменились во время проверки. Запустите проверку снова.",

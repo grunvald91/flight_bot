@@ -82,6 +82,7 @@ def subscription_keyboard(
     destination: str = "",
     is_paused: bool = False,
     notify_enabled: bool = True,
+    transport: str = "avia",
 ) -> InlineKeyboardMarkup:
     """Карточка подписки: уведомления / пауза / мин.снижение / удаление."""
     notif_text = "🔔 Уведомления: вкл" if notify_enabled else "🔕 Уведомления: выкл"
@@ -89,7 +90,9 @@ def subscription_keyboard(
 
     buttons: list[list[InlineKeyboardButton]] = []
 
-    if origin and destination:
+    if origin and destination and transport in {"railway", "bus", "etrain"}:
+        buttons.append([InlineKeyboardButton(text="🔍 Искать транспорт", callback_data=f"subtravel:{sub_id}")])
+    elif origin and destination:
         buttons.append([
             InlineKeyboardButton(
                 text="🔍 Искать билеты",
