@@ -335,7 +335,13 @@ async def test_history_repeat_opens_fresh_calendar_and_rejects_foreign_entry(mon
     run.assert_not_awaited()
     callback.data=f"caldate:search:{DAY}"
     await search.cb_search_calendar_date(callback,state)
-    run.assert_awaited_once_with(message,"AER","MOW",DAY,owner_id=42,replace=True,prefer_tutu=True)
+    run.assert_not_awaited()
+    from bot.handlers import travel
+    data=await state.get_data()
+    assert await state.get_state()==travel.PartySearchStates.choosing_party.state
+    callback.data=f"party:{data['party_nonce']}:go"
+    await travel.change_party(callback,state)
+    run.assert_awaited_once_with(message,"AER","MOW",DAY,owner_id=42,replace=True,prefer_tutu=True,party={"adults":1,"children":0,"infants":0})
 
 
 @pytest.mark.asyncio
