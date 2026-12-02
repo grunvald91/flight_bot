@@ -119,7 +119,7 @@ async def test_calendar_search_reuses_message(monkeypatch):
     message=SimpleNamespace(edit_text=AsyncMock())
     callback=SimpleNamespace(data=f"caldate:search:{DAY}",message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock())
     await search.cb_search_calendar_date(callback,state)
-    run.assert_awaited_once_with(message,"AER","MOW",DAY,owner_id=42,replace=True)
+    run.assert_awaited_once_with(message,"AER","MOW",DAY,owner_id=42,replace=True,prefer_tutu=True)
     message.edit_text.assert_not_awaited()
 
 
@@ -149,3 +149,45 @@ async def test_stale_button_on_current_message_is_rejected(monkeypatch):
     callback=SimpleNamespace(data="fare:abcdefghij:l:c:p:99",from_user=SimpleNamespace(id=42),message=SimpleNamespace(chat=SimpleNamespace(id=42),message_id=1,reply_markup=markup,edit_text=AsyncMock()),answer=AsyncMock())
     await search.fare_card_action(callback)
     callback.message.edit_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replace", [False, True])
+@pytest.mark.parametrize("outcome", ["found", "empty", "error"])
+async def test_primary_search_keeps_one_card_on_tutu_and_fallback(monkeypatch, tmp_path, replace, outcome):
+    from bot.handlers import tutu
+    status = SimpleNamespace(edit_text=AsyncMock(), message_id=123)
+    message = SimpleNamespace(chat=SimpleNamespace(type="private", id=42),
+                              from_user=SimpleNamespace(id=42),
+                              answer=AsyncMock(return_value=status),
+                              edit_text=AsyncMock(), message_id=123)
+    card = message if replace else status
+
+    async def provider(*args, **kwargs):
+        assert kwargs["progress_message"] is card
+        assert kwargs["owner_id"] == 42
+        assert kwargs["compare_url"] is True
+        if outcome == "error":
+            raise RuntimeError("synthetic upstream failure")
+        if outcome == "found":
+            await card.edit_text("Tutu result")
+            return True
+        return False
+
+    primary = AsyncMock(side_effect=provider)
+    monkeypatch.setattr(tutu, "_run_tutu_search", primary)
+    monkeypatch.setattr(search, "discovery_archive", DiscoveryArchive(tmp_path/"fares.sqlite3"))
+    fallback = AsyncMock(return_value=[])
+    monkeypatch.setattr(search.aviasales_api, "search_direct_on_date", fallback)
+    monkeypatch.setattr(search.aviasales_api, "search_prices_for_dates", AsyncMock(return_value=sample(1)["options"]))
+    monkeypatch.setattr(search.aviasales_api, "get_nearby_cheapest", AsyncMock(return_value=[]))
+    await search._do_search(message, "AER", "MOW", DAY, owner_id=42, replace=replace, prefer_tutu=True)
+    primary.assert_awaited_once()
+    assert message.answer.await_count == (0 if replace else 1)
+    assert card.edit_text.await_count == (2 if replace else 1)
+    if outcome == "found":
+        fallback.assert_not_awaited()
+        assert card.edit_text.call_args.args[0] == "Tutu result"
+    else:
+        fallback.assert_awaited_once()
+        assert "1 вар." in card.edit_text.call_args.args[0]
