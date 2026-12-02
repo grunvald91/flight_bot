@@ -5,12 +5,17 @@ import secrets
 import time
 from typing import Any
 
+from jsonschema import Draft202012Validator
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
 logger = logging.getLogger(__name__)
 
 TUTU_MCP_URL = "https://mcp.tutu.ru/mcp"
+
+
+class CheckoutNotSent(RuntimeError):
+    """The provider registration tool was definitely not invoked."""
 
 
 def _decode_tool_result(result: Any) -> dict:
@@ -21,23 +26,25 @@ def _decode_tool_result(result: Any) -> dict:
         ).strip()
         raise RuntimeError(text or "Tutu MCP returned an error")
 
-    text = next(
-        (
-            getattr(item, "text", "")
-            for item in getattr(result, "content", [])
-            if getattr(item, "text", None)
-        ),
-        "",
-    )
-    if not text:
-        raise RuntimeError("Tutu MCP returned an empty response")
-
-    payload = json.loads(text)
+    structured = getattr(result, "structuredContent", None)
+    if isinstance(structured, dict) and structured:
+        payload = structured
+    else:
+        text = next(
+            (getattr(item, "text", "") for item in getattr(result, "content", [])
+             if getattr(item, "text", None)),
+            "",
+        )
+        if not text:
+            raise RuntimeError("Tutu MCP returned an empty response")
+        payload = json.loads(text)
     if isinstance(payload, dict) and "error" in payload:
         raise RuntimeError(str(payload["error"]))
     if isinstance(payload, dict) and "result" in payload:
         nested = payload["result"]
-        return json.loads(nested) if isinstance(nested, str) else nested
+        payload = json.loads(nested) if isinstance(nested, str) else nested
+        if isinstance(payload, dict) and "error" in payload:
+            raise RuntimeError("Tutu MCP returned a nested error")
     if not isinstance(payload, dict):
         raise RuntimeError("Unexpected Tutu MCP response format")
     return payload
@@ -48,18 +55,35 @@ class TutuMCPClient:
         self.url = url
 
     async def _call(self, tool_name: str, arguments: dict) -> dict:
+        sensitive = tool_name == "register_checkout_passengers"
+        phase = "connect"
         try:
             async with asyncio.timeout(90):
                 async with streamable_http_client(self.url) as (read, write, _):
                     async with ClientSession(read, write) as session:
+                        phase = "initialize"
                         await session.initialize()
+                        if sensitive:
+                            phase = "schema_check"
+                            listed = await session.list_tools()
+                            tool = next((t for t in listed.tools if t.name == tool_name), None)
+                            if tool is None:
+                                raise CheckoutNotSent("tool_unavailable")
+                            if not Draft202012Validator(tool.inputSchema).is_valid(arguments):
+                                raise CheckoutNotSent("schema_mismatch")
+                        phase = "invoke"
                         result = await session.call_tool(tool_name, arguments)
-            return _decode_tool_result(result)
+                        phase = "decode"
+                        decoded = _decode_tool_result(result)
+            return decoded
         except Exception:
-            if tool_name == "register_checkout_passengers":
-                logger.error("Sensitive Tutu MCP call failed; details suppressed")
-            else:
-                logger.exception("Tutu MCP call failed: %s", tool_name)
+            if sensitive:
+                logger.error("Sensitive Tutu MCP call failed; phase=%s", phase)
+                if phase in {"connect", "initialize", "schema_check"}:
+                    raise CheckoutNotSent("registration_not_invoked") from None
+                # Never propagate provider text, which may contain passenger data.
+                raise RuntimeError(f"Tutu registration outcome uncertain: {phase}") from None
+            logger.exception("Tutu MCP call failed: %s", tool_name)
             raise
 
     async def search_avia(

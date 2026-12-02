@@ -30,7 +30,7 @@ from bot.services.passenger_profile_store import (
     save_profile_envelope,
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
-from bot.services.tutu_mcp import tutu_mcp
+from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
 from database.database import init_db
 
 logger = logging.getLogger("passenger_web")
@@ -513,9 +513,11 @@ async def api_context(request: Request):
         result = _profile_crypto().decrypt(
             session["result_encrypted"], owner_id=session["telegram_id"], purpose="checkout-result"
         )
-        return {**base, "booking_state": state, "booking_result": result}
-    if state in {"INVOKING", "UNKNOWN", "SUCCEEDED"}:
-        return {**base, "booking_state": "UNKNOWN"}
+        return {**base, "booking_state": state, "booking_result": result,
+                "offer_summary": session["payload"].get("offer_summary")}
+    if state in {"INVOKING", "UNKNOWN", "SUCCEEDED", "FAILED_DEFINITE"}:
+        return {**base, "booking_state": "FAILED_DEFINITE" if state == "FAILED_DEFINITE" else "UNKNOWN",
+                "offer_summary": session["payload"].get("offer_summary")}
     if not loaded:
         return {**base, "booking_state": "NEEDS_PROFILE", "offer_summary": session["payload"].get("offer_summary")}
     return {**base, "booking_state": "DRAFT", "offer_summary": session["payload"].get("offer_summary")}
@@ -549,7 +551,7 @@ async def api_booking_site_link(request: Request):
 @app.post("/api/booking/prepare")
 async def api_prepare_booking(data: BookingPrepare, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
-    if session["purpose"] != "booking" or session.get("checkout_state") in {"INVOKING", "UNKNOWN", "SUCCEEDED"}:
+    if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"}:
         raise HTTPException(409, "Создание или повторное подтверждение брони недоступно")
     if not data.review_full:
         raise HTTPException(422, "Откройте полные данные для сверки перед подтверждением")
@@ -655,8 +657,10 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         return _profile_crypto().decrypt(
             session["result_encrypted"], owner_id=session["telegram_id"], purpose="checkout-result"
         )
-    if session.get("checkout_state") in {"INVOKING", "UNKNOWN"}:
-        raise HTTPException(409, "Исход предыдущего запроса не определён. Автоматический повтор заблокирован; проверьте email и обратитесь в поддержку.")
+    if session.get("checkout_state") == "FAILED_DEFINITE":
+        raise HTTPException(409, {"code": "BOOKING_NOT_SENT", "message": "Предыдущий запрос не отправлен. Вернитесь к поиску и откройте новое оформление."})
+    if session.get("checkout_state") not in {"DRAFT", "READY"}:
+        raise HTTPException(409, "Повтор предыдущего запроса заблокирован; проверьте email и обратитесь в поддержку.")
     loaded = await _load_profile(session["telegram_id"])
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
@@ -675,12 +679,14 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     )
     if not started:
         raise HTTPException(409, "Подтверждение устарело или данные изменились. Перечитайте сведения заново.")
+    phase = "provider_call"
     try:
         result = await tutu_mcp.register_checkout_passengers(
             passengers=[profile["passenger"]],
             customer=profile["customer"],
             avia_offer=snapshot["offer"],
         )
+        phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))
         safe_result = {
             "ok": True,
@@ -688,14 +694,19 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
             "expires_at": result.get("pay_url_expires_at"),
             "notice": "Ссылка одноразовая. Не пересылайте её и открывайте самостоятельно.",
         }
+        phase = "persist_result"
         encrypted = _profile_crypto().encrypt(
             safe_result, owner_id=session["telegram_id"], purpose="checkout-result"
         )
         await finish_booking(session["launch_id"], "SUCCEEDED", encrypted)
         return safe_result
+    except CheckoutNotSent:
+        await finish_booking(session["launch_id"], "FAILED_DEFINITE")
+        logger.warning("Booking not sent; launch_id=%s", session["launch_id"])
+        raise HTTPException(503, {"code": "BOOKING_NOT_SENT", "message": "Запрос на создание брони не отправлен в Туту. Вернитесь к поиску и попробуйте оформить новый билет или откройте сайт Туту."}) from None
     except Exception:
         await finish_booking(session["launch_id"], "UNKNOWN")
-        logger.error("Sensitive booking result is unknown for launch_id=%s", session["launch_id"])
+        logger.error("Sensitive booking result is unknown; launch_id=%s phase=%s", session["launch_id"], phase)
         raise HTTPException(
             502,
             "Не удалось однозначно определить результат Туту. Повтор заблокирован, чтобы не создать дубль. Проверьте email и обратитесь в поддержку.",

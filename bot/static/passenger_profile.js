@@ -22,7 +22,12 @@
     const response = await fetch(url, options);
     let data = {};
     try { data = await response.json(); } catch (_) {}
-    if (!response.ok) throw new Error(data.detail || 'Ошибка защищённого сервиса');
+    if (!response.ok) {
+      const detail=data.detail;
+      const error=new Error(typeof detail==='string'?detail:detail?.message || 'Ошибка защищённого сервиса');
+      error.code=detail?.code;
+      throw error;
+    }
     return data;
   };
 
@@ -186,16 +191,24 @@
     $('existingCard').classList.toggle('hidden',!context.has_profile || !editorOpen);
     $('editBookingProfile').classList.toggle('hidden',!context.has_profile);
     $('ordinaryCheckout').disabled=false;
+    $('ordinaryCheckout').classList.remove('hidden');
+    $('reviewProfile').disabled=false;
     $('bookingProfile').disabled=false;
-    if (context.booking_state === 'SUCCEEDED' || context.booking_state === 'UNKNOWN') {
+    if (['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state)) {
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
       $('editBookingProfile').classList.add('hidden'); $('ordinaryCheckout').classList.add('hidden');
     }
     $('bookingCard').classList.remove('hidden');
-    $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state));
+    $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state));
     renderTrip(context.offer_summary || {});
     if (context.booking_state === 'SUCCEEDED') { showPayment(context.booking_result); return; }
+    if (context.booking_state === 'FAILED_DEFINITE') {
+      renderPassenger(null);
+      $('bookingConsent').disabled=true;
+      setStatus('bookingStatus','Запрос на создание брони не отправлен в Туту. Вернитесь к поиску и откройте новое оформление.','error');
+      return;
+    }
     if (context.booking_state === 'UNKNOWN') {
       renderPassenger(null);
       $('bookingConsent').disabled=true;
@@ -212,7 +225,7 @@
   }
 
   async function prepareReview() {
-    if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state) || document.visibilityState==='hidden') return;
+    if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state) || document.visibilityState==='hidden') return;
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const requestId=reviewRequest;
@@ -244,7 +257,7 @@
     else prepareReview();
   });
   $('ordinaryCheckout').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy || !context || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state)) return;
+    if (bookingInFlight || profileBusy || !context || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state)) return;
     profileBusy=true; invalidateConfirmation(); $('ordinaryCheckout').disabled=true;
     try {
       const result=await api('api/booking/site-link',{method:'POST',body:'{}'});
@@ -389,8 +402,23 @@
       context.booking_state='SUCCEEDED'; $('bookingDetails').classList.add('hidden'); showPayment(result);
     } catch(err) {
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
-      context.booking_state='UNKNOWN'; $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
-      setStatus('bookingStatus',err.message+' Откройте оформление заново, чтобы проверить состояние брони.','error');
+      // Read the authoritative state; a lost HTTP response may conceal a successful booking.
+      // No automatic repeat of the registration call.
+      context.booking_state=err.code==='BOOKING_NOT_SENT'?'FAILED_DEFINITE':'UNKNOWN';
+      $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
+      try {
+        bookingInFlight=false;
+        await loadContext(id);
+        if (['DRAFT','NEEDS_PROFILE'].includes(context.booking_state)) {
+          setStatus('bookingStatus',err.message+' Проверьте данные перед новым подтверждением.','error');
+        }
+      } catch (_) {
+        context.booking_state='UNKNOWN';
+        $('ordinaryCheckout').classList.add('hidden'); $('bookingDetails').classList.add('hidden');
+        $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
+        invalidateConfirmation();
+        setStatus('bookingStatus',err.message+' Не удалось проверить состояние брони. Не повторяйте покупку до проверки email.','error');
+      }
     }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
   });
