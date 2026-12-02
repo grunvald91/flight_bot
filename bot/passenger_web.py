@@ -73,14 +73,32 @@ class ProfileInput(BaseModel):
     sex: str
     document_type: str
     document_number: str
-    expires_at: str
+    expires_at: str | None = None
     email: str
     phone: str
     storage_consent: bool
 
 
-class BookingConfirmation(BaseModel):
+class ProfileWrite(ProfileInput):
+    profile_id: str | None = None  # None adds a new passenger.
+    expected_version: int
+
+
+class ProfileSelection(BaseModel):
+    profile_id: str = "primary"
+
+
+class ProfileRemoval(ProfileSelection):
+    expected_version: int
+
+
+class BookingPrepare(ProfileSelection):
+    review_full: bool = False
+
+
+class BookingConfirmation(ProfileSelection):
     confirmed: bool
+    reviewed_full: bool = False
     confirmation_token: str
     reviewed_profile: ProfileInput | None = None  # Legacy clients may still submit the full form.
 
@@ -200,25 +218,28 @@ def _validated_profile(data: ProfileInput) -> dict:
     name_re = re.compile(r"^[A-Z][A-Z '\-]{1,59}$")
     for value in (first_name, last_name):
         if not name_re.fullmatch(value):
-            raise HTTPException(422, "Имя и фамилия должны быть латиницей точно как в загранпаспорте")
+            raise HTTPException(422, "Имя и фамилия должны быть латиницей в написании для авиабилета")
     if middle_name and not name_re.fullmatch(middle_name):
-        raise HTTPException(422, "Отчество должно быть латиницей как в документе или оставлено пустым")
+        raise HTTPException(422, "Отчество должно быть латиницей или оставлено пустым")
     if data.sex not in {"MALE", "FEMALE"}:
         raise HTTPException(422, "Выберите пол пассажира")
-    if data.document_type != "FOREIGN_PASSPORT":
-        raise HTTPException(422, "Сейчас поддерживается только загранпаспорт")
+    if data.document_type not in {"FOREIGN_PASSPORT", "RUSSIAN_PASSPORT"}:
+        raise HTTPException(422, "Выберите загранпаспорт или внутренний паспорт РФ")
     try:
         birthday = date.fromisoformat(data.birthday)
-        expires_at = date.fromisoformat(data.expires_at)
+        expires_at = date.fromisoformat(data.expires_at or "") if data.document_type == "FOREIGN_PASSPORT" else None
     except ValueError as exc:
         raise HTTPException(422, "Проверьте даты") from exc
     today = date.today()
     if birthday >= today or birthday.year < today.year - 120:
         raise HTTPException(422, "Проверьте дату рождения")
-    if expires_at <= today:
+    if expires_at is not None and expires_at <= today:
         raise HTTPException(422, "Срок действия загранпаспорта уже истёк")
     document_number = re.sub(r"\s+", "", data.document_number).upper()
-    if not re.fullmatch(r"[A-Z0-9<]{4,30}", document_number):
+    if data.document_type == "RUSSIAN_PASSPORT":
+        if not re.fullmatch(r"[0-9]{10}", document_number):
+            raise HTTPException(422, "Введите 10 цифр серии и номера паспорта РФ")
+    elif not re.fullmatch(r"[A-Z0-9<]{4,30}", document_number):
         raise HTTPException(422, "Проверьте номер загранпаспорта")
     email = _clean_text(data.email, min_len=5, max_len=254).lower()
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email):
@@ -236,9 +257,9 @@ def _validated_profile(data: ProfileInput) -> dict:
             "sex": data.sex,
             "voyager_type": "ADULT",
             "document": {
-                "document_type": "FOREIGN_PASSPORT",
+                "document_type": data.document_type,
                 "number": document_number,
-                "expires_at": expires_at.isoformat(),
+                **({"expires_at": expires_at.isoformat()} if expires_at else {}),
             },
         },
         "customer": {
@@ -285,6 +306,7 @@ def _mask_profile(profile: dict) -> dict:
         "name": f"{flat['last_name']} {flat['first_name'][:1]}." + (f" {flat['middle_name'][:1]}." if flat["middle_name"] else ""),
         "birth_year": flat["birthday"][:4],
         "document": f"••••••{number[-4:]}",
+        "document_type": flat["document_type"],
         "expires_at": flat["expires_at"],
         "email": re.sub(r"(^.).*(@.*$)", r"\1•••\2", flat["email"]),
         "phone": f"••••{flat['phone'][-4:]}",
@@ -300,6 +322,51 @@ async def _load_profile(telegram_id: int) -> tuple[dict, int] | None:
     except Exception as exc:
         logger.error("Could not decrypt passenger profile; details suppressed")
         raise HTTPException(500, "Не удалось открыть профиль. Обратитесь к администратору.") from exc
+
+
+# The legacy primary profile stays readable; additional profiles are encrypted
+# field-by-field in the same owner-bound envelope. No database migration.
+MAX_PROFILES = 9
+
+
+def _profiles(collection: dict | None) -> dict:
+    if collection is None:
+        return {}
+    primary = {key: value for key, value in collection.items() if key != "additional_profiles"}
+    return {"primary": primary, **collection.get("additional_profiles", {})}
+
+
+def _pack_profiles(profiles: dict) -> dict:
+    items = dict(profiles)
+    primary = items.pop("primary")
+    return {**primary, **({"additional_profiles": items} if items else {})}
+
+
+def _selected_profile(collection: dict, profile_id: str) -> dict:
+    profile = _profiles(collection).get(profile_id)
+    if profile is None:
+        raise HTTPException(404, "Пассажир не найден. Обновите список.")
+    return profile
+
+
+async def _write_collection(owner: int, profiles: dict, expected_version: int) -> int:
+    envelope = _profile_crypto().encrypt(_pack_profiles(profiles), owner_id=owner)
+    try:
+        return await save_profile_envelope(owner, envelope, expected_version=expected_version)
+    except ValueError:
+        raise HTTPException(409, "Список изменился. Откройте форму заново.") from None
+
+
+def _validate_air_passenger(profile: dict, payload: dict) -> None:
+    _validate_saved_profile(profile)
+    departure = date.fromisoformat(payload["checkout_ref"]["departure_at"][:10])
+    birthday = date.fromisoformat(profile["passenger"]["birthday"])
+    age = departure.year - birthday.year - ((departure.month, departure.day) < (birthday.month, birthday.day))
+    if age < 12:
+        raise HTTPException(409, "Этот билет рассчитан на взрослого. Детский тариф пока оформляется на Туту.")
+    expires = profile["passenger"]["document"].get("expires_at")
+    if expires and date.fromisoformat(expires) <= departure:
+        raise HTTPException(409, "Документ истекает до вылета. Обновите профиль.")
 
 
 def _safe_avia_offer(checkout_ref: dict) -> dict:
@@ -416,6 +483,8 @@ async def api_context(request: Request):
         "purpose": session["purpose"],
         "has_profile": loaded is not None,
         "profile_masked": _mask_profile(loaded[0]) if loaded else None,
+        "profiles": [{"id": key, **_mask_profile(value)} for key, value in _profiles(loaded[0] if loaded else None).items()],
+        "profile_version": loaded[1] if loaded else 0,
     }
     if session["purpose"] != "booking":
         return base
@@ -442,17 +511,20 @@ async def api_session_csrf(request: Request):
 
 
 @app.post("/api/booking/prepare")
-async def api_prepare_booking(request: Request):
+async def api_prepare_booking(data: BookingPrepare, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
     if session["purpose"] != "booking" or session.get("checkout_state") in {"INVOKING", "UNKNOWN", "SUCCEEDED"}:
         raise HTTPException(409, "Создание или повторное подтверждение брони недоступно")
+    if not data.review_full:
+        raise HTTPException(422, "Откройте полные данные для сверки перед подтверждением")
     loaded = await _load_profile(session["telegram_id"])
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль")
-    profile, profile_version = loaded
-    _validate_saved_profile(profile)
+    collection, profile_version = loaded
+    profile = _selected_profile(collection, data.profile_id)
+    _validate_air_passenger(profile, session["payload"])
     snapshot = _booking_snapshot(profile, session["payload"])
-    snapshot_hash = _profile_crypto().fingerprint(snapshot, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
     confirmation_token = secrets.token_urlsafe(32)
     prepared = await prepare_booking(
         session["launch_id"], session["telegram_id"], snapshot_hash, profile_version,
@@ -465,6 +537,7 @@ async def api_prepare_booking(request: Request):
         "profile_masked": _mask_profile(profile),
         "offer_summary": session["payload"].get("offer_summary"),
         "confirmation_token": confirmation_token,
+        "review": _flatten_profile(profile),
     }
 
 
@@ -474,12 +547,52 @@ def hashlib_sha256(value: str) -> str:
 
 
 @app.post("/api/profile")
-async def api_save_profile(data: ProfileInput, request: Request):
+async def api_save_profile(data: ProfileWrite, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
+    owner = session["telegram_id"]
+    loaded = await _load_profile(owner)
+    profiles = _profiles(loaded[0] if loaded else None)
+    if data.expected_version != (loaded[1] if loaded else 0):
+        raise HTTPException(409, "Список изменился. Откройте форму заново.")
     profile = _validated_profile(data)
-    envelope = _profile_crypto().encrypt(profile, owner_id=session["telegram_id"])
-    await save_profile_envelope(session["telegram_id"], envelope)
-    return {"ok": True, "profile_masked": _mask_profile(profile)}
+    key = data.profile_id
+    if key is not None and key not in profiles:
+        raise HTTPException(404, "Пассажир не найден")
+    if key is None:
+        if len(profiles) >= MAX_PROFILES:
+            raise HTTPException(422, "Можно сохранить до 9 пассажиров")
+        key = "primary" if not profiles else secrets.token_hex(16)
+    profiles[key] = profile
+    version = await _write_collection(owner, profiles, data.expected_version)
+    return {"ok": True, "id": key, "profile_version": version, "profile_masked": _mask_profile(profile)}
+
+
+@app.post("/api/profile/read")
+async def api_read_profile(data: ProfileSelection, request: Request):
+    session = await _session(request, csrf=True, rate_limit=True)
+    loaded = await _load_profile(session["telegram_id"])
+    if not loaded:
+        raise HTTPException(404, "Пассажир не найден")
+    return {"profile": _flatten_profile(_selected_profile(loaded[0], data.profile_id)), "profile_version": loaded[1]}
+
+
+@app.post("/api/profile/remove")
+async def api_remove_profile(data: ProfileRemoval, request: Request):
+    session = await _session(request, csrf=True, rate_limit=True)
+    owner = session["telegram_id"]
+    loaded = await _load_profile(owner)
+    if not loaded or loaded[1] != data.expected_version:
+        raise HTTPException(409, "Список изменился. Откройте форму заново.")
+    profiles = _profiles(loaded[0])
+    if data.profile_id not in profiles:
+        raise HTTPException(404, "Пассажир не найден")
+    if len(profiles) == 1:
+        raise HTTPException(409, "Для удаления последнего пассажира используйте удаление всех данных")
+    del profiles[data.profile_id]
+    if "primary" not in profiles:
+        profiles["primary"] = profiles.pop(next(iter(profiles)))
+    version = await _write_collection(owner, profiles, data.expected_version)
+    return {"ok": True, "profile_version": version}
 
 
 @app.delete("/api/profile")
@@ -495,7 +608,7 @@ async def api_delete_profile(request: Request, response: Response):
 async def api_confirm_booking(data: BookingConfirmation, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
     _rate_limit(f"confirm-user:{session['telegram_id']}", 4)
-    if session["purpose"] != "booking" or not data.confirmed:
+    if session["purpose"] != "booking" or not data.confirmed or not data.reviewed_full:
         raise HTTPException(422, "Нужно явно подтвердить пассажира, контакты, рейс и цену")
     if session.get("checkout_state") == "SUCCEEDED" and session.get("result_encrypted"):
         return _profile_crypto().decrypt(
@@ -506,14 +619,15 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     loaded = await _load_profile(session["telegram_id"])
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
-    profile, profile_version = loaded
-    _validate_saved_profile(profile)
+    collection, profile_version = loaded
+    profile = _selected_profile(collection, data.profile_id)
+    _validate_air_passenger(profile, session["payload"])
     if data.reviewed_profile is not None:
         reviewed = _validated_profile(data.reviewed_profile)
         if _flatten_profile(reviewed) != _flatten_profile(profile):
             raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
     snapshot = _booking_snapshot(profile, session["payload"])
-    snapshot_hash = _profile_crypto().fingerprint(snapshot, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
