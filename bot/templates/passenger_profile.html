@@ -13,9 +13,28 @@
 <main>
   <div class="badge">🔒 HTTPS · AES-256-GCM</div>
   <h1>Пассажиры</h1>
-  <p class="lead">Паспорт не отправляется сообщением в Telegram. Здесь нет аналитики, рекламных пикселей и сторонних форм. Данные передаются в Туту только при отдельном подтверждении неоплаченной брони; удаление профиля у нас не удаляет уже переданные данные у Туту.</p>
+  <p id="pageLead" class="lead">Паспорт не отправляется сообщением в Telegram. Здесь нет аналитики, рекламных пикселей и сторонних форм. Данные передаются в Туту только при отдельном подтверждении неоплаченной брони; удаление профиля у нас не удаляет уже переданные данные у Туту.</p>
   <div id="loading" class="spinner"></div>
 
+  <section id="bookingCard" class="card hidden">
+    <h2>Проверка перед созданием неоплаченной брони</h2>
+    <div class="notice">Данные выбранного пассажира подставляются автоматически. Проверьте документ, контакты, маршрут и цену. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>
+    <div id="tripSummary" class="summary"></div>
+    <h2>Пассажир и получатель билета</h2>
+    <label id="bookingProfileField">Пассажир<select id="bookingProfile"></select></label>
+    <button id="reviewProfile" type="button">Показать данные для сверки</button>
+    <button id="editBookingProfile" type="button">Изменить или добавить пассажира</button>
+    <div id="passengerSummary" class="summary"></div>
+    <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Я сверил полные паспортные и контактные данные, маршрут, рейс, класс и цену. Разрешаю передать данные в Туту и создать одну неоплаченную бронь.</span></label>
+    <button id="bookingBtn" class="primary" type="button" disabled>Подтвердить и создать бронь</button>
+    <div id="bookingStatus" class="status" role="status"></div>
+    <button id="ordinaryCheckout" type="button">Оформить на сайте без подстановки</button>
+    <a id="ordinaryLink" class="pay hidden" rel="noreferrer noopener">Открыть оформление на Туту</a>
+    <div id="paymentBox" class="hidden">
+      <div class="notice">Ссылка одноразовая и обычно действует около часа. Не пересылайте её и открывайте только самостоятельно. Если ссылка истекла, не создавайте новую бронь без проверки статуса предыдущей.</div>
+      <a id="payLink" class="pay" rel="noreferrer noopener">Перейти к оплате на Туту</a>
+    </div>
+  </section>
   <section id="existingCard" class="card hidden">
     <h2>Сохранённые пассажиры</h2>
     <label>Выберите профиль<select id="profileSelect"></select></label>
@@ -28,7 +47,7 @@
 
   <section id="profileCard" class="card hidden">
     <h2 id="profileHeading">Добавить пассажира</h2>
-    <p class="muted">До 9 профилей. Для авиабилетов введите имя латиницей в написании, требуемом перевозчиком; не используйте автоматическую транслитерацию.</p>
+    <p class="muted">До 9 профилей. Для одного человека можно сохранить внутренний паспорт РФ и загранпаспорт отдельными записями. Выбирайте документ, подходящий для маршрута. Имя для авиабилета — латиницей в написании, требуемом перевозчиком.</p>
     <form id="profileForm" autocomplete="off">
       <div class="grid">
         <label>Имя латиницей<input name="first_name" required maxlength="60" autocomplete="off"></label>
@@ -37,7 +56,7 @@
         <label>Дата рождения<input name="birthday" type="date" required autocomplete="off"></label>
         <label>Пол<select name="sex" required><option value="">Выберите</option><option value="MALE">Мужской</option><option value="FEMALE">Женский</option></select></label>
         <label>Документ<select name="document_type" required><option value="FOREIGN_PASSPORT">Загранпаспорт</option><option value="RUSSIAN_PASSPORT">Паспорт РФ</option></select></label>
-        <label>Номер документа<input name="document_number" required maxlength="30" autocomplete="off"></label>
+        <label><span id="documentLabel">Номер документа</span><input name="document_number" required maxlength="30" autocomplete="off"></label>
         <label id="expiryField">Действует до<input name="expires_at" type="date" required autocomplete="off"></label>
         <label>Email для билета<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
         <label class="full">Телефон для билета<input name="phone" type="tel" required maxlength="20" placeholder="+79991234567" autocomplete="off"></label>
@@ -49,22 +68,7 @@
     </form>
   </section>
 
-  <section id="bookingCard" class="card hidden">
-    <h2>Проверка перед созданием неоплаченной брони</h2>
-    <div class="notice">Выберите пассажира и откройте полные данные для сверки. Повторно вводить их не нужно. Проверьте документ, контакты, маршрут и цену. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>
-    <div id="tripSummary" class="summary"></div>
-    <h2>Пассажир и получатель билета</h2>
-    <label>Пассажир<select id="bookingProfile"></select></label>
-    <button id="reviewProfile" type="button">Сверить полные данные</button>
-    <div id="passengerSummary" class="summary"></div>
-    <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Я сверил полные паспортные и контактные данные, маршрут, рейс, класс и цену. Разрешаю передать данные в Туту и создать одну неоплаченную бронь.</span></label>
-    <button id="bookingBtn" class="primary" type="button" disabled>Подтвердить и создать бронь</button>
-    <div id="bookingStatus" class="status" role="status"></div>
-    <div id="paymentBox" class="hidden">
-      <div class="notice">Ссылка одноразовая и обычно действует около часа. Не пересылайте её и открывайте только самостоятельно. Если ссылка истекла, не создавайте новую бронь без проверки статуса предыдущей.</div>
-      <a id="payLink" class="pay" rel="noreferrer noopener">Перейти к оплате на Туту</a>
-    </div>
-  </section>
+
 </main>
 </body>
 </html>
