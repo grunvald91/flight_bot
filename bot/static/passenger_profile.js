@@ -110,6 +110,9 @@
     }
     const selected=profiles.find(p=>p.id===$('profileSelect').value);
     renderMasked(selected);
+    const count=new Set(profiles.map(p=>p.person_id||p.id)).size;
+    $('peopleCount').textContent=String(count)+' / 9 пассажиров';
+    $('addProfile').disabled=count>=9;
     $('removeProfile').disabled=profiles.length<2;
     $('reviewProfile').disabled=!profiles.length;
     $('bookingProfileField').classList.toggle('hidden',profiles.length<=1);
@@ -275,7 +278,7 @@
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const selected=(context.profiles || []).find(p=>p.id===id);
-    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
+    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
       const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
@@ -315,7 +318,7 @@
       $('profileSelect').value=$('bookingProfile').value;
       renderMasked((context.profiles || []).find(p=>p.id===$('profileSelect').value));
       const selected=(context.profiles || []).find(p=>p.id===$('profileSelect').value);
-      if (selected?.avia_ready===false) {
+      if (selected?.single_booking_supported!==false && selected?.avia_ready===false) {
         $('editProfile').click();
         $('profileCard').scrollIntoView({block:'start'});
       } else {

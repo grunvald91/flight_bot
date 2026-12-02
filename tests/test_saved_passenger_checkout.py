@@ -89,7 +89,7 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch, document_ty
             assert response.status_code == 200, response.text
             assert response.json()["ok"] is True
             assert "TEST1234" not in response.text
-            expected_passenger = dict(second["passenger"])
+            expected_passenger = {**second["passenger"], "voyager_type": "ADULT"}
             expected_customer = dict(second["customer"])
             if document_type == "RUSSIAN_PASSPORT":
                 assert response.json()["ok"]
@@ -611,6 +611,7 @@ def test_child_birth_certificate_profile_roundtrip_and_single_checkout_guard():
     assert child["passenger"]["document"] == {"document_type":"BIRTH_CERTIFICATE","number":"II-МЮ-123456"}
     assert child["passenger"]["first_name"] == "АННА"
     assert web._mask_profile(child)["age_years"] == 0
+    assert "voyager_type" not in child["passenger"]
     assert web._mask_profile(child)["single_booking_supported"] is False
     web._validate_saved_profile(child)
     with pytest.raises(web.HTTPException, match=""):

@@ -295,7 +295,7 @@ def _validated_profile(data: ProfileInput) -> dict:
             "middle_name": middle_name,
             "birthday": birthday.isoformat(),
             "sex": data.sex,
-            "voyager_type": "ADULT",
+            # Fare category is trip-specific and must not be persisted as ADULT.
             "document": {
                 "document_type": data.document_type,
                 "number": document_number,
@@ -354,7 +354,7 @@ def _mask_profile(profile: dict) -> dict:
         "document": f"••••••{number[-4:]}",
         "document_type": flat["document_type"],
         "avia_ready": flat["document_type"] == "FOREIGN_PASSPORT" or bool(flat["avia_first_name"] and flat["avia_last_name"]),
-        "single_booking_supported": flat["document_type"] != "BIRTH_CERTIFICATE",
+        "single_booking_supported": flat["document_type"] != "BIRTH_CERTIFICATE" and _age_on(date.fromisoformat(flat["birthday"]), date.today()) >= 18,
         "age_years": _age_on(date.fromisoformat(flat["birthday"]), date.today()),
         "expires_at": flat["expires_at"],
         "email": re.sub(r"(^.).*(@.*$)", r"\1•••\2", flat["email"]),
@@ -444,9 +444,9 @@ def _validate_air_passenger(profile: dict, payload: dict) -> None:
     except (ValueError, KeyError, TypeError):
         raise HTTPException(409, "Не удалось определить даты поездки. Повторите поиск.") from None
     birthday = date.fromisoformat(profile["passenger"]["birthday"])
-    age = departure.year - birthday.year - ((departure.month, departure.day) < (birthday.month, birthday.day))
-    if age < 12:
-        raise HTTPException(409, "Этот билет рассчитан на взрослого. Детский тариф пока оформляется на Туту.")
+    age = _age_on(birthday, departure)
+    if age < 18:
+        raise HTTPException(409, "Для несовершеннолетнего используйте оформление на сайте Туту. Групповое оформление с отдельным взрослым получателем пока не подключено.")
     expires = profile["passenger"]["document"].get("expires_at")
     if expires and date.fromisoformat(expires) <= max(travel_dates):
         raise HTTPException(409, "Документ истекает до завершения поездки. Обновите профиль.")
@@ -479,7 +479,7 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
     offer = _safe_avia_offer(payload.get("checkout_ref") or {})
     if summary.get("departure_at") != offer["departure_at"]:
         raise HTTPException(409, "Время выбранного предложения изменилось. Повторите поиск.")
-    passenger = dict(profile["passenger"])
+    passenger = {**profile["passenger"], "voyager_type": "ADULT"}
     customer = dict(profile["customer"])
     if (passenger.get("document") or {}).get("document_type") == "RUSSIAN_PASSPORT":
         names = profile.get("avia_names") or {}
