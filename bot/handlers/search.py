@@ -89,7 +89,7 @@ async def cb_search_calendar_date(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.edit_text(f"Выбрана дата: <b>{format_date_full(date_str)}</b>")
     await callback.answer()
-    await _do_search(callback.message, origin, destination, date_str)
+    await _do_search(callback.message, origin, destination, date_str, owner_id=callback.from_user.id)
 
 
 @router.callback_query(F.data == "search:nodate")
@@ -121,10 +121,21 @@ async def process_date(message: Message, state: FSMContext):
     await _do_search(message, data["origin"], data["destination"], date_str)
 
 
-async def _do_search(message: Message, origin: str, destination: str, depart_date: str | None):
+async def _do_search(message: Message, origin: str, destination: str, depart_date: str | None, *, owner_id: int | None = None):
     """Выполняет поиск и отправляет результаты."""
     origin_name = city_resolver.get_city_name(origin)
     dest_name = city_resolver.get_city_name(destination)
+
+    if depart_date and message.chat.type == "private":
+        from bot.handlers.tutu import _run_tutu_search
+        found = await _run_tutu_search(
+            message, origin, destination, depart_date,
+            owner_id=owner_id if owner_id is not None else message.from_user.id,
+            compare_url=aviasales_api.build_search_link(origin, destination, depart_date),
+        )
+        if found:
+            return
+        await message.answer("Проверю альтернативные варианты на Aviasales. Для них оформление с профилем недоступно.")
 
     if depart_date:
         # --- Поиск с датой: прямые → с пересадками → ±1 день ---
