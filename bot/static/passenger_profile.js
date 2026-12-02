@@ -10,6 +10,8 @@
   let confirmedProfileId = null;
   let editorRequest = 0;
   let reviewRequest = 0;
+  let ordinaryUrl = '';
+  let editorOpen = false;
   const tg = window.Telegram && window.Telegram.WebApp;
   const $ = id => document.getElementById(id);
   const setStatus = (id, text, kind='') => { const el=$(id); el.textContent=text; el.className='status '+kind; };
@@ -45,6 +47,9 @@
     const field=$('profileForm').elements.expires_at;
     const foreign=$('profileForm').elements.document_type.value==='FOREIGN_PASSPORT';
     field.required=foreign; field.disabled=!foreign;
+    $('documentLabel').textContent=foreign?'Номер загранпаспорта':'Серия и номер паспорта РФ (10 цифр)';
+    const number=$('profileForm').elements.document_number;
+    number.inputMode=foreign?'text':'numeric';
     $('expiryField').classList.toggle('hidden',!foreign);
     if (!foreign) field.value='';
   }
@@ -62,7 +67,7 @@
       for (const profile of profiles) {
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+profile.document;
+        option.textContent=profile.name+' · '+(profile.document_type==='RUSSIAN_PASSPORT'?'Паспорт РФ':'Загранпаспорт')+' · '+profile.document;
         select.appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
@@ -72,6 +77,7 @@
     renderMasked(selected);
     $('removeProfile').disabled=profiles.length<2;
     $('reviewProfile').disabled=!profiles.length;
+    $('bookingProfileField').classList.toggle('hidden',profiles.length<=1);
     $('deleteBtn').classList.toggle('hidden',!profiles.length);
   }
 
@@ -140,6 +146,7 @@
     $('bookingConsent').checked=false;
     $('bookingConsent').disabled=true;
     $('bookingBtn').disabled=true;
+    $('reviewProfile').classList.remove('hidden');
   }
 
   // Do not leave an opened passport review on a backgrounded Mini App.
@@ -147,6 +154,7 @@
     if (document.visibilityState==='hidden') {
       invalidateConfirmation();
       resetEditor();
+      ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
     }
   });
 
@@ -158,10 +166,16 @@
     $('loading').classList.add('hidden');
     $('profileCard').classList.remove('hidden');
     if (context.purpose !== 'booking') return;
+    $('pageLead').textContent='Проверьте выбранный билет. Данные передаются в Туту только после вашего подтверждения.';
+    $('profileCard').classList.toggle('hidden',context.has_profile && !editorOpen);
+    $('existingCard').classList.toggle('hidden',!context.has_profile || !editorOpen);
+    $('editBookingProfile').classList.toggle('hidden',!context.has_profile);
+    $('ordinaryCheckout').disabled=false;
     $('bookingProfile').disabled=false;
     if (context.booking_state === 'SUCCEEDED' || context.booking_state === 'UNKNOWN') {
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
+      $('editBookingProfile').classList.add('hidden'); $('ordinaryCheckout').classList.add('hidden');
     }
     $('bookingCard').classList.remove('hidden');
     renderTrip(context.offer_summary || {});
@@ -178,12 +192,12 @@
       return;
     }
     renderPassenger((context.profiles || []).find(p=>p.id===$('bookingProfile').value));
-    setStatus('bookingStatus','Выберите пассажира и нажмите «Сверить полные данные».');
+    if (document.visibilityState==='visible') await prepareReview();
   }
 
-  $('reviewProfile').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state)) return;
-    profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true;
+  async function prepareReview() {
+    if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state) || document.visibilityState==='hidden') return;
+    const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true;
     const id=$('bookingProfile').value;
     const requestId=reviewRequest;
     try {
@@ -192,13 +206,43 @@
       confirmationToken=review.confirmation_token; confirmedProfileId=id;
       renderFullReview(review.review);
       $('bookingConsent').disabled=false;
+      $('reviewProfile').classList.add('hidden');
       setStatus('bookingStatus','Сверьте полные данные и подтвердите оформление.');
     } catch(err) { setStatus('bookingStatus',err.message,'error'); }
-    finally { profileBusy=false; $('reviewProfile').disabled=false; }
-  });
+    finally { profileBusy=wasBusy; $('reviewProfile').disabled=false; }
+  }
+  $('reviewProfile').addEventListener('click', () => { if (!profileBusy) prepareReview(); });
   $('bookingProfile').addEventListener('change', () => {
     invalidateConfirmation();
     renderPassenger((context.profiles || []).find(p=>p.id===$('bookingProfile').value));
+    if (!profileBusy) prepareReview();
+  });
+  $('editBookingProfile').addEventListener('click', () => {
+    if (bookingInFlight || profileBusy || !context) return;
+    editorOpen=!editorOpen;
+    $('profileCard').classList.toggle('hidden',!editorOpen);
+    $('existingCard').classList.toggle('hidden',!editorOpen || !context.has_profile);
+    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':'Изменить или добавить пассажира';
+    invalidateConfirmation(); resetEditor();
+    if (editorOpen) $('existingCard').scrollIntoView({block:'start'});
+    else prepareReview();
+  });
+  $('ordinaryCheckout').addEventListener('click', async () => {
+    if (bookingInFlight || profileBusy || !context || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state)) return;
+    profileBusy=true; invalidateConfirmation(); $('ordinaryCheckout').disabled=true;
+    try {
+      const result=await api('api/booking/site-link',{method:'POST',body:'{}'});
+      ordinaryUrl=result.url;
+      $('ordinaryLink').href=ordinaryUrl;
+      $('ordinaryLink').textContent=result.search_redirect?'Открыть результаты на Туту':'Открыть оформление на Туту';
+      $('ordinaryLink').classList.remove('hidden');
+      setStatus('bookingStatus','Продолжите на сайте. Сохранённые данные не отправлялись.');
+    } catch(err) { setStatus('bookingStatus',err.message,'error'); }
+    finally { profileBusy=false; $('ordinaryCheckout').disabled=false; }
+  });
+  $('ordinaryLink').addEventListener('click', e => {
+    if (!ordinaryUrl || bookingInFlight || profileBusy) { e.preventDefault(); return; }
+    if (tg && tg.openLink) { e.preventDefault(); tg.openLink(ordinaryUrl); }
   });
   $('profileSelect').addEventListener('change', () => {
     renderMasked((context.profiles || []).find(p=>p.id===$('profileSelect').value));
@@ -261,7 +305,8 @@
     profileBusy=true; invalidateConfirmation(); $('saveBtn').disabled=true; setStatus('profileStatus','Шифрую и сохраняю…');
     try {
       const saved=await api('api/profile',{method:'POST',body:JSON.stringify({...formData(),profile_id:editingId,expected_version:context.profile_version})});
-      resetEditor();
+      resetEditor(); editorOpen=false;
+      $('editBookingProfile').textContent='Изменить или добавить пассажира';
       setStatus('profileStatus','Профиль сохранён и зашифрован.','ok');
       await loadContext(saved.id);
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
@@ -289,6 +334,7 @@
     bookingInFlight=true;
     const token=confirmationToken;
     const id=confirmedProfileId;
+    ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
     if (!id || id!==$('bookingProfile').value) { invalidateConfirmation(); bookingInFlight=false; return; }
     invalidateConfirmation();
     $('saveBtn').disabled=true;
@@ -301,10 +347,11 @@
       $('profileForm').reset();
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
+      $('editBookingProfile').classList.add('hidden'); $('ordinaryCheckout').classList.add('hidden');
       showPayment(result);
     } catch(err) {
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
-      context.booking_state='UNKNOWN';
+      context.booking_state='UNKNOWN'; $('ordinaryCheckout').classList.add('hidden');
       setStatus('bookingStatus',err.message+' Откройте оформление заново, чтобы проверить состояние брони.','error');
     }
     finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
