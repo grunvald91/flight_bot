@@ -192,15 +192,21 @@
     $('editBookingProfile').classList.toggle('hidden',!context.has_profile);
     $('ordinaryCheckout').disabled=false;
     $('bookingProfile').disabled=false;
-    if (context.booking_state === 'SUCCEEDED' || context.booking_state === 'UNKNOWN') {
+    if (['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state)) {
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
       $('editBookingProfile').classList.add('hidden'); $('ordinaryCheckout').classList.add('hidden');
     }
     $('bookingCard').classList.remove('hidden');
-    $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state));
+    $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state));
     renderTrip(context.offer_summary || {});
     if (context.booking_state === 'SUCCEEDED') { showPayment(context.booking_result); return; }
+    if (context.booking_state === 'FAILED_DEFINITE') {
+      renderPassenger(null);
+      $('bookingConsent').disabled=true;
+      setStatus('bookingStatus','Запрос на создание брони не отправлен в Туту. Вернитесь к поиску и откройте новое оформление.','error');
+      return;
+    }
     if (context.booking_state === 'UNKNOWN') {
       renderPassenger(null);
       $('bookingConsent').disabled=true;
@@ -217,7 +223,7 @@
   }
 
   async function prepareReview() {
-    if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state) || document.visibilityState==='hidden') return;
+    if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state) || document.visibilityState==='hidden') return;
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const requestId=reviewRequest;
@@ -249,7 +255,7 @@
     else prepareReview();
   });
   $('ordinaryCheckout').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy || !context || ['SUCCEEDED','UNKNOWN'].includes(context.booking_state)) return;
+    if (bookingInFlight || profileBusy || !context || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state)) return;
     profileBusy=true; invalidateConfirmation(); $('ordinaryCheckout').disabled=true;
     try {
       const result=await api('api/booking/site-link',{method:'POST',body:'{}'});
