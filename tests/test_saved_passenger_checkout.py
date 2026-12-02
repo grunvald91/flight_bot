@@ -23,6 +23,8 @@ def saved_profile(**overrides):
 
 def test_saved_profile_checkout_without_reentering_data(monkeypatch):
     profile = saved_profile()
+    second = saved_profile(first_name="SECOND")
+    collection = web._pack_profiles({"primary": profile, "secondary": second})
     ref = dict(offer_hash="synthetic", departure_geo_city_id=1, arrival_geo_city_id=2,
                departure_at="2090-10-01T10:00:00+03:00")
     summary = dict(from_="A", to="B", price_amount=100, departure_at=ref["departure_at"])
@@ -31,7 +33,7 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch):
     session = {"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,
                "launch_id":456,"payload":{"checkout_ref":ref,"offer_summary":summary}}
     monkeypatch.setattr(web, "_session", AsyncMock(return_value=session))
-    monkeypatch.setattr(web, "_load_profile", AsyncMock(return_value=(profile, 1)))
+    monkeypatch.setattr(web, "_load_profile", AsyncMock(return_value=(collection, 1)))
     monkeypatch.setattr(web, "crypto", ProfileCrypto(b"t"*32))
     monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
     prepared = {}
@@ -51,18 +53,25 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
                                      base_url=web.EXPECTED_ORIGIN,
                                      headers={"Origin":web.EXPECTED_ORIGIN}) as client:
-            response = await client.post("/api/booking/prepare", json={})
+            response = await client.post("/api/booking/prepare", json={"profile_id":"secondary","review_full":True,"expected_version":1})
             assert response.status_code == 200, response.text
-            assert "TEST1234" not in response.text
+            assert response.json()["review"]["document_number"] == second["passenger"]["document"]["number"]
+            assert response.json()["review"]["first_name"] == "SECOND"
             token = response.json()["confirmation_token"]
             provider.assert_not_awaited()
-            payload = {"confirmed":True,"confirmation_token":token}
+            payload = {"confirmed":True,"reviewed_full":True,"profile_id":"secondary","confirmation_token":token}
             # Stale profile version must never reach the provider.
-            web._load_profile.return_value = (profile, 2)
+            web._load_profile.return_value = (collection, 2)
             response = await client.post("/api/booking/confirm", json=payload)
             assert response.status_code == 409
             provider.assert_not_awaited()
-            web._load_profile.return_value = (profile, 1)
+            web._load_profile.return_value = (collection, 1)
+            switched = await client.post("/api/booking/confirm", json={**payload,"profile_id":"primary"})
+            assert switched.status_code == 409
+            provider.assert_not_awaited()
+            unreviewed = await client.post("/api/booking/confirm", json={**payload,"reviewed_full":False})
+            assert unreviewed.status_code == 422
+            provider.assert_not_awaited()
             response = await client.post("/api/booking/confirm", json={**payload,"confirmed":False})
             assert response.status_code == 422
             provider.assert_not_awaited()
@@ -70,8 +79,8 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch):
             assert response.status_code == 200, response.text
             assert response.json()["ok"] is True
             assert "TEST1234" not in response.text
-            provider.assert_awaited_once_with(passengers=[profile["passenger"]],
-                customer=profile["customer"], avia_offer=ref)
+            provider.assert_awaited_once_with(passengers=[second["passenger"]],
+                customer=second["customer"], avia_offer=ref)
     asyncio.run(run())
 
 
@@ -84,3 +93,169 @@ def test_expired_or_unconsented_saved_profile_is_rejected():
     profile["consent"]["storage"] = False
     with pytest.raises(HTTPException):
         web._validate_saved_profile(profile)
+
+
+def test_legacy_and_multiple_profiles_roundtrip():
+    from cryptography.exceptions import InvalidTag
+    crypto = ProfileCrypto(b"t" * 32)
+    primary = saved_profile()
+    other = saved_profile(first_name="SECOND")
+    assert web._profiles(primary) == {"primary": primary}
+    collection = web._pack_profiles({"primary": primary, "second": other})
+    envelope = crypto.encrypt(collection, owner_id=101)
+    decoded = crypto.decrypt(envelope, owner_id=101)
+    assert web._profiles(decoded) == {"primary": primary, "second": other}
+    with pytest.raises(InvalidTag):
+        crypto.decrypt(envelope, owner_id=102)
+    with pytest.raises(HTTPException) as error:
+        web._selected_profile(decoded, "unknown")
+    assert error.value.status_code == 404
+
+
+def test_russian_document_without_expiration():
+    profile = saved_profile(document_type="RUSSIAN_PASSPORT",
+                            document_number="0" * 10, expires_at=None)
+    assert profile["passenger"]["document"]["document_type"] == "RUSSIAN_PASSPORT"
+    assert "expires_at" not in profile["passenger"]["document"]
+    web._validate_saved_profile(profile)
+    with pytest.raises(HTTPException):
+        saved_profile(document_type="RUSSIAN_PASSPORT", document_number="INVALID")
+
+
+def test_profile_collection_crud_and_version_check(monkeypatch):
+    primary = saved_profile()
+    state = {"collection": primary, "version": 1}
+    monkeypatch.setattr(web, "_session", AsyncMock(return_value={"telegram_id": 101, "purpose": "profile", "launch_id": 55}))
+    async def load(owner):
+        assert owner == 101
+        return state["collection"], state["version"]
+    crypto = ProfileCrypto(b"t" * 32)
+    monkeypatch.setattr(web, "crypto", crypto)
+    monkeypatch.setattr(web, "_load_profile", load)
+    async def save(owner, envelope, *, expected_version, launch_id):
+        assert launch_id == 55
+        assert owner == 101
+        if expected_version != state["version"]:
+            raise ValueError("Version conflict")
+        state["collection"] = crypto.decrypt(envelope, owner_id=owner)
+        state["version"] += 1
+        return state["version"]
+    monkeypatch.setattr(web, "save_profile_envelope", save)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                    base_url=web.EXPECTED_ORIGIN,
+                                    headers={"Origin": web.EXPECTED_ORIGIN}) as client:
+            response = await client.get("/api/context")
+            assert response.json()["profiles"][0]["id"] == "primary"
+            payload = {**web._flatten_profile(primary), "first_name":"SECOND",
+                       "storage_consent":True, "expected_version":1}
+            added = await client.post("/api/profile", json=payload)
+            assert added.status_code == 200
+            key = added.json()["id"]
+            assert key != "primary"
+            assert (await client.post("/api/profile", json=payload)).status_code == 409
+            context = (await client.get("/api/context")).json()
+            assert len(context["profiles"]) == 2
+            assert primary["passenger"]["document"]["number"] not in str(context)
+            detail = await client.post("/api/profile/read", json={"profile_id":key})
+            assert detail.json()["profile"]["first_name"] == "SECOND"
+            update = await client.post("/api/profile", json={**payload,
+                "profile_id":key, "first_name":"THIRD", "expected_version":2})
+            assert update.status_code == 200
+            assert web._profiles(state["collection"])["primary"] == primary
+            deleted = await client.post("/api/profile/remove", json={
+                "profile_id":key, "expected_version":3})
+            assert deleted.status_code == 200
+            assert web._profiles(state["collection"]) == {"primary":primary}
+    asyncio.run(run())
+
+
+def test_passport_valid_for_entire_trip():
+    profile = saved_profile(expires_at="2099-01-01")
+    payload = {"checkout_ref": {"departure_at":"2098-12-30T12:00:00+03:00",
+                                 "return_departure_at":"2099-01-02T12:00:00+03:00"}}
+    with pytest.raises(HTTPException) as error:
+        web._validate_air_passenger(profile, payload)
+    assert error.value.status_code == 409
+    payload["checkout_ref"].pop("return_departure_at")
+    web._validate_air_passenger(profile, payload)
+    payload["offer_summary"] = {"segments":[{"departure_at":"2098-12-30",
+                                             "arrival_at":"2099-01-01"}]}
+    with pytest.raises(HTTPException):
+        web._validate_air_passenger(profile, payload)
+
+
+def test_delete_all_requires_current_version_and_active_launch(monkeypatch):
+    monkeypatch.setattr(web, "_session", AsyncMock(return_value={
+        "telegram_id":101, "launch_id":55, "purpose":"profile"}))
+    monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+    delete = AsyncMock(side_effect=[ValueError("Stale"), True])
+    monkeypatch.setattr(web, "delete_passenger_profile", delete)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                     base_url=web.EXPECTED_ORIGIN,
+                                     headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            response = await client.request("DELETE", "/api/profile", json={})
+            assert response.status_code == 422
+            delete.assert_not_awaited()
+            response = await client.request("DELETE", "/api/profile", json={"expected_version":1})
+            assert response.status_code == 409
+            response = await client.request("DELETE", "/api/profile", json={"expected_version":2})
+            assert response.status_code == 200
+            delete.assert_awaited_with(101, expected_version=2, launch_id=55)
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
+def test_real_storage_serializes_updates_and_revokes_old_launches(monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+    from sqlalchemy import select
+    from database.models import Base, PassengerWebLaunch
+    from bot.services import passenger_profile_store as store
+
+    async def run():
+        engine = create_async_engine(os.environ["PROFILE_TEST_DATABASE_URL"])
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(store, "async_session_maker", sessions)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            owner = 90101
+            crypto = ProfileCrypto(b"p" * 32)
+            envelope = crypto.encrypt(saved_profile(), owner_id=owner)
+            token = await store.create_web_launch(owner, "profile")
+            session = await store.exchange_web_launch(token, owner, "a"*64, "session-a", "csrf-a")
+            assert session is not None
+            launch = session["launch_id"]
+            assert await store.save_profile_envelope(owner, envelope, expected_version=0, launch_id=launch) == 1
+            async def write():
+                try:
+                    return await store.save_profile_envelope(owner, envelope, expected_version=1, launch_id=launch)
+                except ValueError:
+                    return "conflict"
+            results = await asyncio.gather(write(), write())
+            assert sorted(map(str, results)) == ["2", "conflict"]
+            with pytest.raises(ValueError):
+                await store.delete_passenger_profile(owner, expected_version=1, launch_id=launch)
+            unused = await store.create_web_launch(owner, "profile")
+            ref = {"offer_hash":"synthetic", "departure_geo_city_id":1,
+                   "arrival_geo_city_id":2, "departure_at":"2090-10-01"}
+            book = await store.create_web_launch(owner, "booking", {"checkout_ref":ref})
+            bsession = await store.exchange_web_launch(book, owner, "b"*64, "session-b", "csrf-b")
+            bid = bsession["launch_id"]
+            assert await store.prepare_booking(bid, owner, "snapshot", 2, store._hash("confirm"))
+            assert await store.begin_booking_invocation(bid, owner, "confirm", "snapshot", 2)
+            assert await store.delete_passenger_profile(owner, expected_version=2, launch_id=launch)
+            assert await store.get_profile_envelope(owner) is None
+            assert await store.authenticate_web_session("session-a") is None
+            assert await store.exchange_web_launch(unused, owner, "c"*64, "session-c", "csrf-c") is None
+            with pytest.raises(ValueError):
+                await store.save_profile_envelope(owner, envelope, expected_version=0, launch_id=launch)
+            await store.finish_booking(bid, "SUCCEEDED", b"synthetic-result")
+            async with sessions() as db:
+                row = await db.scalar(select(PassengerWebLaunch).where(PassengerWebLaunch.id == bid))
+                assert row.checkout_state == "SUCCEEDED"
+                assert row.result_encrypted is None
+        finally:
+            await engine.dispose()
+    asyncio.run(run())
