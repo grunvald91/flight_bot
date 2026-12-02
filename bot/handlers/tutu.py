@@ -467,7 +467,7 @@ async def cb_tutu_buy_choice(callback: CallbackQuery):
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
                     text="🎟 Купить билет", web_app=WebAppInfo(url=url))]]))
             return
-        await callback.answer("Оформление с профилем сейчас недоступно. Проверьте прежнюю бронь или повторите поиск.", show_alert=True)
+        await callback.answer("Не удалось открыть защищённую форму. Повторите поиск позже или проверьте заказ на сайте Туту.", show_alert=True)
         return
     await _send_checkout_link(callback, offer["checkout_ref"])
 

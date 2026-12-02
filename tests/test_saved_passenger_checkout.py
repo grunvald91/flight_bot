@@ -528,3 +528,75 @@ def test_missing_latin_names_block_before_preparing_or_invoking_provider(monkeyp
             web.begin_booking_invocation.assert_not_awaited()
             provider.assert_not_awaited()
     asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
+def test_previous_unknown_can_be_reopened_and_recovered_only_by_owner(monkeypatch):
+    from datetime import datetime, timedelta
+    from sqlalchemy import update, select
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+    from database.models import Base, PassengerWebLaunch
+    from bot.services import passenger_profile_store as store
+
+    async def run():
+        engine = create_async_engine(os.environ["PROFILE_TEST_DATABASE_URL"])
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(store, "async_session_maker", sessions)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            owner = 90125
+            ref = {"offer_hash":"recovery-synthetic","departure_geo_city_id":1,"arrival_geo_city_id":2,"departure_at":"2090-10-01"}
+            payload = {"checkout_ref":ref}
+            async def launch(who, suffix):
+                token=await store.create_web_launch(who,"booking",payload)
+                return (await store.exchange_web_launch(token,who,suffix*64,"recovery-"+suffix,"csrf-"+suffix))["launch_id"]
+            first=await launch(owner,"d")
+            async with sessions() as db:
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==first).values(
+                    checkout_state="UNKNOWN",booking_attempted_at=datetime.utcnow()-timedelta(minutes=5)))
+                await db.commit()
+            second=await launch(owner,"e")
+            outsider=await launch(owner+1,"f")
+            key=store._checkout_hash(payload)
+            assert await store.previous_booking_attempt(owner,key,second)=={"id":first,"state":"UNKNOWN"}
+            assert await store.previous_booking_attempt(owner+1,key,outsider) is None
+            assert not await store.acknowledge_no_previous_booking(owner+1,outsider,first)
+            assert await store.acknowledge_no_previous_booking(owner,second,first)
+            assert not await store.acknowledge_no_previous_booking(owner,second,first)
+            assert await store.previous_booking_attempt(owner,key,second) is None
+            async with sessions() as db:
+                row=await db.scalar(select(PassengerWebLaunch).where(PassengerWebLaunch.id==first))
+                assert row.checkout_state=="USER_CLEARED"
+                row.checkout_state="SUCCEEDED"
+                await db.commit()
+            assert not await store.acknowledge_no_previous_booking(owner,second,first)
+            assert await store.previous_booking_attempt(owner,key,second)=={"id":first,"state":"SUCCEEDED"}
+        finally:
+            await engine.dispose()
+    asyncio.run(run())
+
+
+def test_previous_attempt_blocks_all_checkout_writes_until_explicit_recovery(monkeypatch):
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"checkout_hash":"synthetic","payload":{}}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=None))
+    monkeypatch.setattr(web,"_rate_limit",lambda *args:None)
+    monkeypatch.setattr(web,"previous_booking_attempt",AsyncMock(return_value={"id":1234,"state":"UNKNOWN"}))
+    recover=AsyncMock(return_value=True)
+    monkeypatch.setattr(web,"acknowledge_no_previous_booking",recover)
+    register=AsyncMock()
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",register)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            context=(await client.get("/api/context")).json()
+            assert context["booking_state"]=="PREVIOUS_ATTEMPT"
+            assert (await client.post("/api/booking/site-link",json={})).status_code==409
+            assert (await client.post("/api/booking/prepare",json={"profile_id":"primary","review_full":True,"expected_version":1})).status_code==409
+            assert (await client.post("/api/booking/confirm",json={"profile_id":"primary","confirmed":True,"reviewed_full":True,"confirmation_token":"x"*43})).status_code==409
+            assert (await client.post("/api/booking/recover",json={"previous_id":1234})).status_code==409
+            recover.assert_not_awaited()
+            assert (await client.post("/api/booking/recover",json={"previous_id":1234,"provider_confirmed_no_order":True})).status_code==200
+            recover.assert_awaited_once_with(123,456,1234)
+            register.assert_not_awaited()
+    asyncio.run(run())
