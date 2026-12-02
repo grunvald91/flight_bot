@@ -1130,7 +1130,8 @@ async def alert_from_ticket(callback: CallbackQuery, state: FSMContext):
     # Only update static cards. Paginated result messages can change while the
     # alert wizard is open, so do not restore an outdated result keyboard.
     markup = getattr(callback.message, "reply_markup", None)
-    if markup and any((b.callback_data or "").startswith("fav:") for row in markup.inline_keyboard for b in row):
+    if (markup and any((b.callback_data or "").startswith("fav:") for row in markup.inline_keyboard for b in row)
+            and not any((b.callback_data or "").startswith("fare:") for row in markup.inline_keyboard for b in row)):
         await state.update_data(alert_source={"chat_id": callback.message.chat.id,
             "message_id": callback.message.message_id, "callback": callback.data,
             "markup": markup.model_dump(mode="json", exclude_none=True)})

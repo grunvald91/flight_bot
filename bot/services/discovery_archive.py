@@ -239,6 +239,26 @@ class DiscoveryArchive:
                 conn.execute("INSERT OR REPLACE INTO search_archive (key, expires_at, payload) VALUES (?, ?, ?)",
                              (key, 0, encoded))
 
+    def put_fares(self, key: str, payload: dict) -> None:
+        """Store only fare display data, scoped to the requesting user and chat."""
+        if not _KEY.fullmatch(key):
+            raise ValueError("Invalid archive key")
+        meta = payload.get("meta") or {}
+        if meta.get("kind") != "fare" or type(meta.get("owner_id")) is not int or type(meta.get("chat_id")) is not int:
+            raise ValueError("Missing fare owner")
+        fields = ("origin","destination","price","departure_at","arrival_at","transfers","airline","flight_number","duration")
+        display = {"meta": {name: _scalar(meta.get(name)) for name in
+            ("kind","owner_id","chat_id","origin","destination","origin_name","target_name","departure_date")},
+            "options": [{name:_scalar(row[name]) for name in fields if name in row}
+                        for row in payload.get("options",[]) if isinstance(row,dict)]}
+        display["meta"]["nearby"] = [{"day":_scalar(row.get("day")),"price":_scalar(row.get("price"))}
+            for row in meta.get("nearby",[]) if isinstance(row,dict)]
+        encoded = json.dumps(display,ensure_ascii=False,allow_nan=False)
+        with closing(self._connect()) as conn:
+            with conn:
+                conn.execute("INSERT OR REPLACE INTO search_archive (key, expires_at, payload) VALUES (?, ?, ?)",
+                             (key, 0, encoded))
+
     def get(self, key: str) -> dict | None:
         if not _KEY.fullmatch(key):
             return None
