@@ -92,6 +92,10 @@ class ProfileRemoval(ProfileSelection):
     expected_version: int
 
 
+class DeleteProfiles(BaseModel):
+    expected_version: int
+
+
 class BookingPrepare(ProfileSelection):
     review_full: bool = False
     expected_version: int
@@ -350,10 +354,10 @@ def _selected_profile(collection: dict, profile_id: str) -> dict:
     return profile
 
 
-async def _write_collection(owner: int, profiles: dict, expected_version: int) -> int:
+async def _write_collection(owner: int, profiles: dict, expected_version: int, launch_id: int) -> int:
     envelope = _profile_crypto().encrypt(_pack_profiles(profiles), owner_id=owner)
     try:
-        return await save_profile_envelope(owner, envelope, expected_version=expected_version)
+        return await save_profile_envelope(owner, envelope, expected_version=expected_version, launch_id=launch_id)
     except ValueError:
         raise HTTPException(409, "Список изменился. Откройте форму заново.") from None
 
@@ -361,16 +365,24 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int) -
 def _validate_air_passenger(profile: dict, payload: dict) -> None:
     _validate_saved_profile(profile)
     try:
-        departure = date.fromisoformat(payload["checkout_ref"]["departure_at"][:10])
+        ref = payload["checkout_ref"]
+        departure = date.fromisoformat(ref["departure_at"][:10])
+        travel_dates = [departure]
+        if ref.get("return_departure_at"):
+            travel_dates.append(date.fromisoformat(ref["return_departure_at"][:10]))
+        for segment in (payload.get("offer_summary") or {}).get("segments", []):
+            travel_dates.append(date.fromisoformat(segment["departure_at"][:10]))
+            if segment.get("arrival_at"):
+                travel_dates.append(date.fromisoformat(segment["arrival_at"][:10]))
     except (ValueError, KeyError, TypeError):
-        raise HTTPException(409, "Не удалось определить дату вылета. Повторите поиск.") from None
+        raise HTTPException(409, "Не удалось определить даты поездки. Повторите поиск.") from None
     birthday = date.fromisoformat(profile["passenger"]["birthday"])
     age = departure.year - birthday.year - ((departure.month, departure.day) < (birthday.month, birthday.day))
     if age < 12:
         raise HTTPException(409, "Этот билет рассчитан на взрослого. Детский тариф пока оформляется на Туту.")
     expires = profile["passenger"]["document"].get("expires_at")
-    if expires and date.fromisoformat(expires) <= departure:
-        raise HTTPException(409, "Документ истекает до вылета. Обновите профиль.")
+    if expires and date.fromisoformat(expires) <= max(travel_dates):
+        raise HTTPException(409, "Документ истекает до завершения поездки. Обновите профиль.")
 
 
 def _safe_avia_offer(checkout_ref: dict) -> dict:
@@ -569,7 +581,7 @@ async def api_save_profile(data: ProfileWrite, request: Request):
             raise HTTPException(422, "Можно сохранить до 9 пассажиров")
         key = "primary" if not profiles else secrets.token_hex(16)
     profiles[key] = profile
-    version = await _write_collection(owner, profiles, data.expected_version)
+    version = await _write_collection(owner, profiles, data.expected_version, session["launch_id"])
     return {"ok": True, "id": key, "profile_version": version, "profile_masked": _mask_profile(profile)}
 
 
@@ -597,15 +609,18 @@ async def api_remove_profile(data: ProfileRemoval, request: Request):
     del profiles[data.profile_id]
     if "primary" not in profiles:
         profiles["primary"] = profiles.pop(next(iter(profiles)))
-    version = await _write_collection(owner, profiles, data.expected_version)
+    version = await _write_collection(owner, profiles, data.expected_version, session["launch_id"])
     return {"ok": True, "profile_version": version}
 
 
 @app.delete("/api/profile")
-async def api_delete_profile(request: Request, response: Response):
+async def api_delete_profile(data: DeleteProfiles, request: Request, response: Response):
     session = await _session(request, csrf=True, rate_limit=True)
     _rate_limit(f"delete-user:{session['telegram_id']}", 4)
-    deleted = await delete_passenger_profile(session["telegram_id"])
+    try:
+        deleted = await delete_passenger_profile(session["telegram_id"], expected_version=data.expected_version, launch_id=session["launch_id"])
+    except ValueError:
+        raise HTTPException(409, "Список изменился или сессия истекла. Откройте форму заново.") from None
     response.delete_cookie(COOKIE_NAME, path="/", secure=True, httponly=True, samesite="strict")
     return {"ok": True, "deleted": deleted, "backup_notice": "Удалено из рабочей базы. Ранее созданные резервные копии могут храниться до окончания срока их хранения."}
 
