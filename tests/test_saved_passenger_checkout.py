@@ -767,7 +767,7 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
             token=await store.create_web_launch(owner,"party",{"mode":"avia","day":day})
             counts={"adults":1,"children":0,"infants":0}
             assert await store.consume_party_counts(owner,token,"avia",day) is None
-            session=await store.exchange_web_launch(token,owner,"e"*64,"party-test-session","party-test-csrf")
+            session=await store.exchange_web_launch(token,owner,"f1"*32,"party-test-session","party-test-csrf")
             assert session and session["purpose"]=="party"
             assert not await store.save_party_counts(owner+1,session["launch_id"],version,counts)
             assert not await store.save_party_counts(owner,session["launch_id"],version+1,counts)
