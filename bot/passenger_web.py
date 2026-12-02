@@ -82,7 +82,7 @@ class ProfileInput(BaseModel):
 class BookingConfirmation(BaseModel):
     confirmed: bool
     confirmation_token: str
-    reviewed_profile: ProfileInput
+    reviewed_profile: ProfileInput | None = None  # Legacy clients may still submit the full form.
 
 
 @app.on_event("startup")
@@ -271,6 +271,13 @@ def _flatten_profile(profile: dict) -> dict:
     }
 
 
+def _validate_saved_profile(profile: dict) -> None:
+    # Validate persisted data again: an otherwise unchanged passport may expire.
+    if (profile.get("consent") or {}).get("storage") is not True:
+        raise HTTPException(409, "Сохраните профиль с действующим согласием заново")
+    _validated_profile(ProfileInput(**_flatten_profile(profile), storage_consent=True))
+
+
 def _mask_profile(profile: dict) -> dict:
     flat = _flatten_profile(profile)
     number = flat["document_number"]
@@ -443,6 +450,7 @@ async def api_prepare_booking(request: Request):
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль")
     profile, profile_version = loaded
+    _validate_saved_profile(profile)
     snapshot = _booking_snapshot(profile, session["payload"])
     snapshot_hash = _profile_crypto().fingerprint(snapshot, owner_id=session["telegram_id"], purpose="booking-snapshot")
     confirmation_token = secrets.token_urlsafe(32)
@@ -499,9 +507,11 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
     profile, profile_version = loaded
-    reviewed = _validated_profile(data.reviewed_profile)
-    if _flatten_profile(reviewed) != _flatten_profile(profile):
-        raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
+    _validate_saved_profile(profile)
+    if data.reviewed_profile is not None:
+        reviewed = _validated_profile(data.reviewed_profile)
+        if _flatten_profile(reviewed) != _flatten_profile(profile):
+            raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
     snapshot = _booking_snapshot(profile, session["payload"])
     snapshot_hash = _profile_crypto().fingerprint(snapshot, owner_id=session["telegram_id"], purpose="booking-snapshot")
     started = await begin_booking_invocation(
