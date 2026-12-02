@@ -769,6 +769,16 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
             assert await store.consume_party_counts(owner,token,"avia",day) is None
             session=await store.exchange_web_launch(token,owner,"f1"*32,"party-test-session","party-test-csrf")
             assert session and session["purpose"]=="party"
+            # The launch token may expire after exchange; the authenticated
+            # 15-minute session, rather than the launch expiry, is authoritative.
+            from datetime import datetime
+            from sqlalchemy import update
+            from database.models import PassengerWebLaunch
+            async with sessions() as db:
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==session["launch_id"]).values(expires_at=datetime.utcnow()-timedelta(seconds=1)))
+                await db.commit()
+            await store.purge_expired_web_data()
+            assert await store.authenticate_web_session("party-test-session") is not None
             assert not await store.save_party_counts(owner+1,session["launch_id"],version,counts)
             assert not await store.save_party_counts(owner,session["launch_id"],version+1,counts)
             assert await store.save_party_counts(owner,session["launch_id"],version,counts)
@@ -777,6 +787,17 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
             results=await asyncio.gather(store.consume_party_counts(owner,token,"avia",day),store.consume_party_counts(owner,token,"avia",day))
             assert results.count(counts)==1 and results.count(None)==1
             assert await store.authenticate_web_session("party-test-session") is None
+            expired=await store.create_web_launch(owner,"party",{"mode":"avia","day":day})
+            expired_session=await store.exchange_web_launch(expired,owner,"f2"*32,"party-expired-session","party-expired-csrf")
+            assert expired_session
+            assert await store.save_party_counts(owner,expired_session["launch_id"],version,counts)
+            async with sessions() as db:
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==expired_session["launch_id"]).values(session_expires_at=datetime.utcnow()-timedelta(seconds=1)))
+                await db.commit()
+            await store.purge_expired_web_data()
+            async with sessions() as db:
+                assert await db.get(PassengerWebLaunch,expired_session["launch_id"]) is None
+            assert await store.consume_party_counts(owner,expired,"avia",day) is None
             await store.delete_passenger_profile(owner,expected_version=version)
         finally:
             await engine.dispose()

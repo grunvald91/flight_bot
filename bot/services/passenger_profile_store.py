@@ -477,6 +477,15 @@ async def purge_expired_web_data() -> None:
     now = datetime.utcnow()
     async with async_session_maker() as session:
         await session.execute(delete(TelegramInitDataReplay).where(TelegramInitDataReplay.expires_at < now))
+        # A party handoff is not a booking record. Remove it as soon as its
+        # launch or authenticated session expires instead of retaining counts for days.
+        await session.execute(delete(PassengerWebLaunch).where(
+            PassengerWebLaunch.purpose == "party",
+            or_(
+                PassengerWebLaunch.session_expires_at <= now,
+                (PassengerWebLaunch.session_expires_at.is_(None)) & (PassengerWebLaunch.expires_at <= now),
+            ),
+        ))
         await session.execute(
             update(PassengerWebLaunch)
             .where(PassengerWebLaunch.created_at < now - timedelta(hours=2))
@@ -505,7 +514,7 @@ async def save_party_counts(owner: int, launch_id: int, version: int, counts: di
         launch = await session.scalar(select(PassengerWebLaunch).where(
             PassengerWebLaunch.id == launch_id, PassengerWebLaunch.telegram_id == owner,
             PassengerWebLaunch.purpose == "party", PassengerWebLaunch.session_hash.is_not(None),
-            PassengerWebLaunch.session_expires_at > now, PassengerWebLaunch.expires_at > now,
+            PassengerWebLaunch.session_expires_at > now,
         ).with_for_update())
         if launch is None:
             return False
@@ -522,7 +531,7 @@ async def consume_party_counts(owner: int, token: str, mode: str, day: str) -> d
         launch = await session.scalar(select(PassengerWebLaunch).where(
             PassengerWebLaunch.token_hash == _hash(token), PassengerWebLaunch.telegram_id == owner,
             PassengerWebLaunch.purpose == "party", PassengerWebLaunch.session_hash.is_not(None),
-            PassengerWebLaunch.session_expires_at > now, PassengerWebLaunch.expires_at > now,
+            PassengerWebLaunch.session_expires_at > now,
         ).with_for_update())
         if launch is None:
             return None
