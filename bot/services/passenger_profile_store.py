@@ -208,13 +208,13 @@ async def has_passenger_profile(telegram_id: int) -> bool:
     return await get_profile_envelope(telegram_id) is not None
 
 
-async def save_profile_envelope(telegram_id: int, envelope: bytes) -> int:
+async def save_profile_envelope(telegram_id: int, envelope: bytes, *, expected_version: int | None = None) -> int:
     metadata = ProfileCrypto.metadata(envelope)
     if metadata["purpose"] != "passenger-profile":
         raise ValueError("Not a passenger profile envelope")
     now = datetime.utcnow()
     async with async_session_maker() as session:
-        result = await session.execute(select(User).where(User.telegram_id == telegram_id))
+        result = await session.execute(select(User).where(User.telegram_id == telegram_id).with_for_update())
         user = result.scalar_one_or_none()
         if not user:
             user = User(telegram_id=telegram_id)
@@ -224,6 +224,8 @@ async def save_profile_envelope(telegram_id: int, envelope: bytes) -> int:
             select(PassengerProfile).where(PassengerProfile.user_id == user.id).with_for_update()
         )
         profile = result.scalar_one_or_none()
+        if expected_version is not None and expected_version != (profile.profile_version if profile else 0):
+            raise ValueError("Profile changed concurrently")
         if profile:
             # Legacy PP2 data must be explicitly migrated, never silently replaced.
             ProfileCrypto.metadata(bytes(profile.encrypted_payload))
