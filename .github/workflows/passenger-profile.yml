@@ -119,6 +119,10 @@ jobs:
                           assert validator.is_valid(bus), "Adult bus payload does not match live input schema"
                           rail={"passengers":[adult],"customer":args["customer"],"rail_offer":{"offer_hash":"synthetic","segment_hash":"synthetic","train_number":"001","departure_at":"2090-10-01","departure_geo_point_id":1,"arrival_geo_point_id":2,"departure_station_code":"100","arrival_station_code":"200","car_number":"1","seat_numbers":[1],"fare_type":"REFUNDABLE"}}
                           assert validator.is_valid(rail), "Rail seat registration payload does not match live input schema"
+                          group_bus={**bus,"passengers":[adult,child],"bus_offer":{**bus["bus_offer"],"passengers":2,"passengers_adult":1,"passengers_child":1}}
+                          assert validator.is_valid(group_bus), "Group bus arguments do not match live schema"
+                          group_avia={**args,"passengers":[{**adult,"first_name":"TEST","last_name":"PASSAZHIR"},{**child,"first_name":"TEST","last_name":"REBENOK"}],"avia_offer":{**args["avia_offer"],"passengers_full":1,"passengers_child":1,"passengers_infant":0}}
+                          assert validator.is_valid(group_avia), "Group aviation arguments do not match live schema"
                           tools = {t.name:t for t in result.tools}
                           assert Draft202012Validator(tools["get_rail_seatmap"].inputSchema).is_valid({"details_ref":{"departure_station_code":"100","arrival_station_code":"200","departure_at":"2090-10-01","train_number":"001"},"car_number":"1","view":"compact"}), "Seatmap schema changed"
                           common = {"origin":"Москва","destination":"Казань","departure_date":"2090-10-01","page":1,"page_size":5,"sort":"price_asc","view":"compact"}

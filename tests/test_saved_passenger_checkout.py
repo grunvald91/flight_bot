@@ -874,7 +874,7 @@ def test_group_checkout_full_review_and_payload(monkeypatch,mode):
         ref={"offer_hash":"synthetic","departure_geo_city_id":1,"arrival_geo_city_id":2,"departure_at":dep,"passengers_full":1,"passengers_child":1,"passengers_infant":0}
     else:
         ref={"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":dep,"passengers":2,"passengers_adult":1,"passengers_child":1}
-    collection=web._pack_profiles({"primary":adult,"child":child,"duplicate":{**adult}})
+    collection=web._pack_profiles({"primary":adult,"child":child,"duplicate":{**adult},"legacy_duplicate":{**adult,"person_id":"other"}})
     session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":{"booking_product":mode,"checkout_ref":ref,"offer_summary":summary}}
     monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
     monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,1)))
@@ -897,6 +897,7 @@ def test_group_checkout_full_review_and_payload(monkeypatch,mode):
             base={**selection,"review_full":True,"expected_version":1}
             assert (await client.post("/api/booking/prepare",json={"profile_id":"primary","review_full":True,"expected_version":1})).status_code==422
             assert (await client.post("/api/booking/prepare",json={**base,"profile_ids":["primary","duplicate"]})).status_code==422
+            assert (await client.post("/api/booking/prepare",json={**base,"profile_ids":["primary","legacy_duplicate"]})).status_code==422
             assert (await client.post("/api/booking/prepare",json={**base,"customer_profile_id":"child"})).status_code==422
             response=await client.post("/api/booking/prepare",json=base)
             assert response.status_code==200,response.text
@@ -906,6 +907,15 @@ def test_group_checkout_full_review_and_payload(monkeypatch,mode):
             assert result["customer_review"]["email"]==adult["customer"]["email"]
             provider.assert_not_awaited()
             payload={**selection,"confirmed":True,"reviewed_full":True,"confirmation_token":result["confirmation_token"]}
+            assert result["require_document_eligibility_confirmation"] is True
+            assert result["require_child_fare_confirmation"] is (mode=="bus")
+            assert (await client.post("/api/booking/confirm",json=payload)).status_code==422
+            provider.assert_not_awaited()
+            payload.update(document_eligibility_confirmed=True)
+            if mode=="bus":
+                assert (await client.post("/api/booking/confirm",json=payload)).status_code==422
+                provider.assert_not_awaited()
+            payload.update(child_fare_confirmed=True)
             assert (await client.post("/api/booking/confirm",json={**payload,"customer_profile_id":"duplicate"})).status_code==409
             provider.assert_not_awaited()
             response=await client.post("/api/booking/confirm",json=payload)

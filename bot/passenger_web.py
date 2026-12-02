@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import math
 import os
 import re
 import secrets
@@ -124,6 +125,8 @@ class BookingPrepare(ProfileSelection):
 class BookingConfirmation(ProfileSelection):
     profile_ids: list[str] | None = None
     customer_profile_id: str | None = None
+    child_fare_confirmed: bool = False
+    document_eligibility_confirmed: bool = False
     confirmed: bool
     reviewed_full: bool = False
     confirmation_token: str
@@ -561,7 +564,12 @@ def _booking_offer(payload: dict) -> dict:
 def _booking_snapshot(profile: dict, payload: dict) -> dict:
     mode=payload.get("booking_product","avia")
     summary = payload.get("offer_summary") or {}
-    if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None:
+    try:
+        price=summary.get("price_amount")
+        valid_price=not isinstance(price,bool) and math.isfinite(float(price)) and float(price)>0
+    except (ValueError,TypeError,OverflowError):
+        valid_price=False
+    if not summary.get("from") or not summary.get("to") or not valid_price or not isinstance(summary.get("price_currency","RUB"),str):
         raise HTTPException(409, "Не удалось подтвердить маршрут и цену. Повторите поиск.")
     segments = summary.get("segments") or []
     if not segments or any(not (s.get("from") and s.get("to") and s.get("flight") and s.get("departure_at")) for s in segments):
@@ -600,11 +608,15 @@ def _group_booking(collection: dict,payload: dict,data) -> tuple[dict,dict,list[
     chosen=[profiles[i] for i in ids]
     if len({_person_key(i,p) for i,p in zip(ids,chosen)})!=len(ids):
         raise HTTPException(422,"Один человек не может занимать два места, даже с разными документами.")
+    # Legacy profiles can predate person_id and duplicate-document protection.
+    docs={(p["passenger"]["document"]["document_type"], re.sub(r"[\s\-‐‑‒–—−]", "", p["passenger"]["document"]["number"]).upper()) for p in chosen}
+    if len(docs)!=len(ids):
+        raise HTTPException(422,"Один документ нельзя использовать для нескольких пассажиров.")
     departure,dates=_travel_dates(payload)
     age=lambda p,d: _age_on(date.fromisoformat(p["passenger"]["birthday"]),d)
     buyer=profiles[data.customer_profile_id]
     _validate_saved_profile(buyer)
-    if age(buyer,date.today())<18 or not any(age(p,departure)>=18 for p in chosen):
+    if age(buyer,date.today())<18 or _document_type(buyer)=="BIRTH_CERTIFICATE" or not any(age(p,departure)>=18 for p in chosen):
         raise HTTPException(422,"Нужен взрослый получатель и хотя бы один сопровождающий от 18 лет.")
     passengers=[]; reviews=[]
     for p,slot in zip(chosen,slots):
@@ -617,7 +629,7 @@ def _group_booking(collection: dict,payload: dict,data) -> tuple[dict,dict,list[
                 raise HTTPException(422,"Возрастная категория не совпадает с тарифом или меняется в поездке. Уточните тариф на Туту.")
         elif slot=="CHILD" and years>=18:
             raise HTTPException(422,"Детский тариф нельзя назначить взрослому. Уточните возрастные правила перевозчика.")
-        if _document_type(p)=="BIRTH_CERTIFICATE" and years>=14:
+        if _document_type(p)=="BIRTH_CERTIFICATE" and any(age(p,d)>=14 for d in dates):
             raise HTTPException(422,"Для этого пассажира выберите подходящий паспорт или оформите на Туту.")
         snap=_booking_snapshot(p,payload)
         passenger={**snap["passenger"],"voyager_type":slot}
@@ -873,7 +885,9 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
         raise HTTPException(409, "Состояние оформления изменилось. Откройте форму заново.")
     if reviews is not None:
         return {"booking_state":"READY","offer_summary":session["payload"].get("offer_summary"),"confirmation_token":confirmation_token,
-                "group_review":reviews,"customer_review":snapshot["customer"]}
+                "group_review":reviews,"customer_review":snapshot["customer"],
+                "require_child_fare_confirmation":snapshot["product"]=="bus" and any(p["voyager_type"]=="CHILD" for p in snapshot["passengers"]),
+                "require_document_eligibility_confirmation":any(p["document"]["document_type"]=="BIRTH_CERTIFICATE" for p in snapshot["passengers"])}
     review = _flatten_profile(profile)
     # Even an older Mini App reads first_name/last_name/middle_name.
     # Those fields MUST reflect the actual confirmed provider payload.
@@ -1023,6 +1037,11 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
     collection, profile_version = loaded
     snapshot,identity,reviews,profile=_booking_selection(collection,session["payload"],data)
+    if reviews is not None:
+        if snapshot["product"]=="bus" and any(p["voyager_type"]=="CHILD" for p in snapshot["passengers"]) and not data.child_fare_confirmed:
+            raise HTTPException(422,"Подтвердите применимость детского тарифа по правилам перевозчика.")
+        if any(p["document"]["document_type"]=="BIRTH_CERTIFICATE" for p in snapshot["passengers"]) and not data.document_eligibility_confirmed:
+            raise HTTPException(422,"Подтвердите, что перевозчик и маршрут допускают свидетельство о рождении.")
     if data.reviewed_profile is not None:
         reviewed = _validated_profile(data.reviewed_profile)
         if _flatten_profile(reviewed) != _flatten_profile(profile):
