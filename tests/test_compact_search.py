@@ -284,7 +284,7 @@ async def test_history_pages_are_compact_and_keep_repeat_buttons(monkeypatch):
     load.assert_awaited_once_with(42,limit=6,offset=0)
     message.answer.assert_awaited_once()
     rows=message.answer.call_args.kwargs["reply_markup"].inline_keyboard
-    assert len(rows)==7
+    assert len(rows)==8
     assert [row[0].callback_data for row in rows[:5]]==[f"history:repeat:{i}" for i in range(1,6)]
     callback=SimpleNamespace(data="history:page:1",message=message,from_user=SimpleNamespace(id=99),answer=AsyncMock())
     state=SimpleNamespace(clear=AsyncMock())

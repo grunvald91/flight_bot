@@ -46,3 +46,9 @@ class TripPlannerStates(StatesGroup):
     choosing_destination = State()
     choosing_departure = State()
     choosing_return = State()
+
+
+class GroundSearchStates(StatesGroup):
+    choosing_origin = State()
+    choosing_destination = State()
+    choosing_date = State()

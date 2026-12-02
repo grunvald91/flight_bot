@@ -10,12 +10,12 @@ router = Router()
 
 async def _calendar_active(purpose: str, state: FSMContext) -> bool:
     from bot.states.search import (SearchStates, TutuSearchStates, InternationalDiscoveryStates,
-        FastBrowseStates, MultiTransportStates, HotelSearchStates, TripPlannerStates)
+        FastBrowseStates, MultiTransportStates, HotelSearchStates, TripPlannerStates, GroundSearchStates)
     from bot.handlers.subscriptions import NewAlertStates, GROUND_LABELS
     expected = {
         "search": SearchStates.choosing_date, "tutu": TutuSearchStates.choosing_date,
         "discover": InternationalDiscoveryStates.choosing_date, "browse": FastBrowseStates.choosing_date,
-        "travelcmp": MultiTransportStates.choosing_date, "hotelcin": HotelSearchStates.choosing_check_in,
+        "travelcmp": MultiTransportStates.choosing_date, "ground": GroundSearchStates.choosing_date, "hotelcin": HotelSearchStates.choosing_check_in,
         "hotelcout": HotelSearchStates.choosing_check_out, "tripout": TripPlannerStates.choosing_departure,
         "tripback": TripPlannerStates.choosing_return, "alertdep": NewAlertStates.departure,
         "alertground": NewAlertStates.departure, "alertret": NewAlertStates.return_day,

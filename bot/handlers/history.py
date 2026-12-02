@@ -113,6 +113,7 @@ def _history_card(entries, page: int, has_next: bool):
         nav.append(InlineKeyboardButton(text="Старее →", callback_data=f"history:page:{page+1}"))
     if nav:
         rows.append(nav)
+    rows.append([InlineKeyboardButton(text="🚆 🚌 🚉 Наземный транспорт",callback_data="groundhistory:open")])
     rows.append([InlineKeyboardButton(text="🔍 Новый поиск", callback_data="menu:search")])
     return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
 

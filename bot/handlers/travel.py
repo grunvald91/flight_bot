@@ -2,7 +2,9 @@ import asyncio
 import html
 import logging
 import math
-from datetime import datetime
+from datetime import datetime, date
+from secrets import token_urlsafe
+from urllib.parse import urlparse
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -12,7 +14,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.keyboards.calendar_kb import calendar_keyboard
 from bot.keyboards.common_kb import trip_menu_keyboard, search_input_keyboard
 from bot.services.tutu_mcp import tutu_mcp, tutu_search_cache
-from bot.states.search import HotelSearchStates, MultiTransportStates, TripPlannerStates
+from bot.states.search import HotelSearchStates, MultiTransportStates, TripPlannerStates, GroundSearchStates
+from database.crud import get_ground_routes, save_ground_route
 from bot.utils.parsers import _parse_date
 
 logger = logging.getLogger(__name__)
@@ -819,3 +822,331 @@ def _nights(check_in: str, check_out: str) -> int:
         return max(1, (end - start).days)
     except ValueError:
         return 1
+
+
+# Dedicated searches use the product-specific APIs; compare remains a separate flow.
+GROUND_MODES = {"railway": "🚆 Поезд", "bus": "🚌 Автобус", "etrain": "🚉 Электричка"}
+GROUND_PAGE_SIZE = 5
+
+
+def transport_picker_keyboard(history=False):
+    prefix = "groundhistory" if history else "transportpick"
+    buttons = [[InlineKeyboardButton(text=GROUND_MODES[mode], callback_data=f"{prefix}:{mode}")] for mode in GROUND_MODES]
+    if not history:
+        buttons.insert(0,[InlineKeyboardButton(text="✈️ Самолёт",callback_data="transportpick:avia")])
+        buttons.append([InlineKeyboardButton(text="🚦 Сравнить транспорт",callback_data="travel:compare")])
+    else:
+        buttons.append([InlineKeyboardButton(text="✈️ История авиапоиска",callback_data="menu:history")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+async def start_transport_picker(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("<b>🔍 Найти билеты</b>\n\nВыберите вид транспорта:", reply_markup=transport_picker_keyboard())
+
+
+def _private_callback(callback):
+    return bool(callback.message and callback.message.chat.type == "private" and callback.message.chat.id == callback.from_user.id)
+
+
+@router.callback_query(F.data.startswith("transportpick:"))
+async def select_transport(callback: CallbackQuery, state: FSMContext):
+    mode=(callback.data or "").split(":")[-1]
+    if not _private_callback(callback) or mode not in {*GROUND_MODES,"avia"}:
+        await callback.answer("Откройте поиск в личном чате.",show_alert=True)
+        return
+    await callback.answer()
+    if mode=="avia":
+        from bot.handlers.search import cmd_search
+        await cmd_search(callback.message,state,owner_id=callback.from_user.id)
+    else:
+        await start_ground(callback.message,state,mode,callback.from_user.id)
+
+
+@router.callback_query(F.data == "groundhistory:open")
+async def open_ground_history(callback: CallbackQuery, state: FSMContext):
+    if not _private_callback(callback):
+        await callback.answer("История доступна только в личном чате.",show_alert=True)
+        return
+    await state.clear()
+    await callback.answer()
+    await callback.message.edit_text("<b>📜 История наземного транспорта</b>\nВыберите вид транспорта:",reply_markup=transport_picker_keyboard(history=True))
+
+
+@router.callback_query(F.data.startswith("groundhistory:"))
+async def ground_history_mode(callback: CallbackQuery, state: FSMContext):
+    mode=(callback.data or "").split(":")[-1]
+    if not _private_callback(callback) or mode not in GROUND_MODES:
+        await callback.answer("История недоступна.",show_alert=True)
+        return
+    await callback.answer()
+    await start_ground(callback.message,state,mode,callback.from_user.id,history=True)
+
+
+async def start_ground(message: Message, state: FSMContext, mode: str, owner: int, *, history=False, page=0, edit=False):
+    await state.clear()
+    await state.set_state(GroundSearchStates.choosing_origin)
+    try:
+        routes=await get_ground_routes(owner,mode,limit=6 if history else 5,offset=page*5 if history else 0)
+    except Exception:
+        logger.warning("Ground route history unavailable; details suppressed")
+        routes=[]
+    nonce=token_urlsafe(7)
+    await state.update_data(ground_mode=mode,ground_owner=owner,ground_nonce=nonce,ground_routes=[list(r) for r in routes[:5]],ground_history=history,ground_page=page)
+    rows=[[InlineKeyboardButton(text=f"{a[:28]} → {b[:28]}",callback_data=f"groundroute:{nonce}:{i}")] for i,(a,b) in enumerate(routes[:5])]
+    if history:
+        nav=[]
+        if page>0: nav.append(InlineKeyboardButton(text="← Новее",callback_data=f"groundroute:{nonce}:prev"))
+        if len(routes)>5: nav.append(InlineKeyboardButton(text="Старее →",callback_data=f"groundroute:{nonce}:next"))
+        if nav: rows.append(nav)
+    rows.append([InlineKeyboardButton(text="➕ Новый маршрут",callback_data=f"groundroute:{nonce}:new")])
+    if not history: rows.append([InlineKeyboardButton(text="📜 История маршрутов",callback_data=f"groundhistory:{mode}")])
+    prompt=f"<b>{GROUND_MODES[mode]}</b>\n\n"
+    if routes: prompt+="Выберите недавний маршрут или введите город / станцию отправления."
+    else: prompt+="Введите город или станцию отправления."
+    if history: prompt+=f"\nСтраница {page+1}"
+    if edit:
+        await message.edit_text(prompt,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    else:
+        await message.answer(prompt,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@router.callback_query(F.data.startswith("groundroute:"))
+async def ground_route_pick(callback: CallbackQuery,state: FSMContext):
+    data=await state.get_data()
+    parts=(callback.data or "").split(":")
+    if (not _private_callback(callback) or len(parts)!=3 or await state.get_state()!=GroundSearchStates.choosing_origin.state or
+        data.get("ground_nonce")!=parts[1] or data.get("ground_owner")!=callback.from_user.id or data.get("ground_mode") not in GROUND_MODES):
+        await callback.answer("Выбор устарел. Начните новый поиск.",show_alert=True)
+        return
+    action=parts[2]
+    if action in {"prev","next"} and data.get("ground_history"):
+        page=max(0,data.get("ground_page",0)+(1 if action=="next" else -1))
+        await callback.answer()
+        await start_ground(callback.message,state,data["ground_mode"],callback.from_user.id,history=True,page=page,edit=True)
+        return
+    if action=="new":
+        await state.update_data(ground_nonce=None,ground_routes=[])
+        await callback.answer()
+        await callback.message.edit_text("Введите город или станцию отправления:",reply_markup=None)
+        return
+    routes=data.get("ground_routes") or []
+    if not action.isascii() or not action.isdigit() or len(action)!=1 or int(action)>=len(routes):
+        await callback.answer("Маршрут недоступен.",show_alert=True)
+        return
+    origin,destination=routes[int(action)]
+    await state.update_data(ground_origin=origin,ground_destination=destination,ground_nonce=None,ground_routes=[],ground_from_history=True)
+    await callback.answer()
+    await ground_calendar(callback.message,state,edit=True)
+
+
+def _ground_place(value):
+    clean=" ".join((value or "").split())
+    return clean if 1<=len(clean)<=120 and not clean.startswith("/") else None
+
+
+@router.message(GroundSearchStates.choosing_origin,F.text)
+async def ground_origin(message: Message,state: FSMContext):
+    value=_ground_place(message.text)
+    if not value:
+        await message.answer("Введите название города или станции (до 120 символов).")
+        return
+    await state.update_data(ground_origin=value,ground_nonce=None,ground_routes=[],ground_from_history=False)
+    await state.set_state(GroundSearchStates.choosing_destination)
+    await message.answer("Введите город или станцию назначения:",reply_markup=search_input_keyboard())
+
+
+@router.message(GroundSearchStates.choosing_destination,F.text)
+async def ground_destination(message: Message,state: FSMContext):
+    value=_ground_place(message.text)
+    data=await state.get_data()
+    if not value or value.casefold()==str(data.get("ground_origin","")).casefold():
+        await message.answer("Введите другой город или станцию назначения.")
+        return
+    await state.update_data(ground_destination=value)
+    await ground_calendar(message,state)
+
+
+async def ground_calendar(message: Message,state: FSMContext,*,edit=False):
+    data=await state.get_data()
+    await state.set_state(GroundSearchStates.choosing_date)
+    text=f"<b>{html.escape(data['ground_origin'])} → {html.escape(data['ground_destination'])}</b>\nВыберите дату поездки:"
+    if edit:
+        await message.edit_text(text,reply_markup=calendar_keyboard("ground"))
+        card=message
+    else:
+        card=await message.answer(text,reply_markup=calendar_keyboard("ground"))
+    await state.update_data(ground_calendar_id=getattr(card,"message_id",None))
+
+
+async def back_ground(message: Message,state: FSMContext,current):
+    if current not in {GroundSearchStates.choosing_origin.state,GroundSearchStates.choosing_destination.state,GroundSearchStates.choosing_date.state}: return False
+    data=await state.get_data()
+    if current==GroundSearchStates.choosing_origin.state or data.get("ground_mode") not in GROUND_MODES:
+        await start_transport_picker(message,state)
+    elif current==GroundSearchStates.choosing_destination.state or data.get("ground_from_history"):
+        await start_ground(message,state,data["ground_mode"],message.from_user.id)
+    else:
+        await state.set_state(GroundSearchStates.choosing_destination)
+        await state.update_data(ground_calendar_id=None)
+        await message.answer("Введите город или станцию назначения:",reply_markup=search_input_keyboard())
+    return True
+
+
+def _ground_day(value):
+    try:
+        day=date.fromisoformat(value)
+        return day.isoformat() if day>=date.today() else None
+    except (ValueError,TypeError):
+        return None
+
+
+@router.callback_query(F.data.startswith("caldate:ground:"))
+async def ground_date_callback(callback: CallbackQuery,state: FSMContext):
+    data=await state.get_data()
+    day=_ground_day((callback.data or "").split(":")[-1])
+    if (not _private_callback(callback) or await state.get_state()!=GroundSearchStates.choosing_date.state or
+        data.get("ground_owner")!=callback.from_user.id or data.get("ground_mode") not in GROUND_MODES or
+        data.get("ground_calendar_id")!=getattr(callback.message,"message_id",None) or not day or not data.get("ground_origin") or not data.get("ground_destination")):
+        await callback.answer("Календарь устарел или дата недоступна.",show_alert=True)
+        return
+    await state.clear()
+    await callback.answer()
+    await run_ground(callback.message,data["ground_mode"],data["ground_origin"],data["ground_destination"],day,callback.from_user.id,edit=True)
+
+
+@router.message(GroundSearchStates.choosing_date,F.text)
+async def ground_date_text(message: Message,state: FSMContext):
+    day=_ground_day(_parse_date(message.text.strip()))
+    if not day:
+        await message.answer("Введите дату не раньше сегодняшней, например 15.12.")
+        return
+    data=await state.get_data()
+    if data.get("ground_owner")!=message.from_user.id or data.get("ground_mode") not in GROUND_MODES or not data.get("ground_origin") or not data.get("ground_destination"):
+        await start_transport_picker(message,state)
+        return
+    await state.clear()
+    await run_ground(message,data["ground_mode"],data["ground_origin"],data["ground_destination"],day,message.from_user.id)
+
+
+def _ground_url(value):
+    if not isinstance(value,str) or any(ord(c)<32 for c in value): return None
+    try:
+        u=urlparse(value)
+        host=(u.hostname or "").lower()
+        if u.scheme=="https" and (host=="tutu.ru" or host.endswith(".tutu.ru")) and not u.username and not u.password and u.port in (None,443): return value
+    except ValueError: pass
+    return None
+
+
+def _ground_label(value):
+    if isinstance(value,dict):
+        value=value.get("name") or value.get("station_name") or value.get("city_name") or value.get("city")
+    return html.escape(str(value)[:100]) if isinstance(value,str) and value else "не указано"
+
+
+def _ground_card(key,payload):
+    meta=payload["meta"]
+    mode=meta["mode"]
+    lines=[f"<b>{GROUND_MODES[mode]} · {html.escape(meta['origin'])} → {html.escape(meta['destination'])}</b>",f"📅 {_fmt_date(meta['departure_date'])} · 1 взрослый · стр. {meta['page']}",""]
+    rows=[]
+    for i,item in enumerate(payload["offers"]):
+        segments=[s for leg in item.get("legs") or [] if isinstance(leg,dict) for s in leg.get("segments") or [] if isinstance(s,dict)]
+        first=segments[0] if segments else {}
+        last=segments[-1] if segments else {}
+        dep=first.get("departure_at") or item.get("departure_at")
+        arr=last.get("arrival_at") or item.get("arrival_at")
+        price=_price(item)
+        number=first.get("voyage_no") or first.get("train_number") or item.get("number")
+        carrier=_ground_label(first.get("carrier") or item.get("carrier"))
+        time=f"{html.escape(_fmt_time(dep))} → {html.escape(_fmt_time(arr))}"
+        lines.extend([f"<b>{i+1}. {time} · {_money(price)}</b>",f"{_ground_label(first.get('from'))} → {_ground_label(last.get('to'))}",f"{_ground_label(number)} · {carrier}",""])
+        url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
+        if item.get("checkout_ref") or url:
+            label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
+            rows.append([InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
+    if not payload["offers"]: lines.append("В полученной выдаче нет вариантов.")
+    nav=[]
+    if meta["page"]>1: nav.append(InlineKeyboardButton(text="← Назад",callback_data=f"groundpage:{key}:prev"))
+    if meta["has_next"]: nav.append(InlineKeyboardButton(text="Далее →",callback_data=f"groundpage:{key}:next"))
+    if nav: rows.append(nav)
+    rows.append([InlineKeyboardButton(text="По цене",callback_data=f"groundpage:{key}:price"),InlineKeyboardButton(text="По времени в пути",callback_data=f"groundpage:{key}:duration")])
+    rows.append([InlineKeyboardButton(text="🔔 Следить за ценой",callback_data=f"groundwatch:{key}:{mode}")])
+    rows.append([InlineKeyboardButton(text="🔍 Новый поиск",callback_data="menu:search")])
+    lines.append("Цена и наличие проверяются на Туту. Электрички: ссылка ведёт к расписанию." if mode=="etrain" else "Цена и наличие проверяются на Туту. Оформление пока на сайте.")
+    return "\n".join(lines),InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page=1,sort="price_asc",save=True):
+    if mode not in GROUND_MODES or not _ground_day(day): return
+    prompt=f"🔎 Ищу: {html.escape(origin)} → {html.escape(destination)}…"
+    if edit:
+        status=message
+        await status.edit_text(prompt,reply_markup=None)
+    else: status=await message.answer(prompt)
+    try:
+        fn={"railway":tutu_mcp.search_rail,"bus":tutu_mcp.search_bus,"etrain":tutu_mcp.search_etrain}[mode]
+        raw=await fn(origin,destination,day,page=page,page_size=GROUND_PAGE_SIZE,sort=sort)
+        items=raw.get("offers")
+        if not isinstance(items,list): raise ValueError("Unexpected search response")
+        offers=[item for item in items if isinstance(item,dict)][:GROUND_PAGE_SIZE]
+        meta=raw.get("meta") or {}
+        # The provider paginates. A full page may have a successor; do not claim a total without metadata.
+        has_next=len(items)>=GROUND_PAGE_SIZE
+        if isinstance(meta.get("has_next"),bool): has_next=meta["has_next"]
+        data={"offers":offers,"meta":{"kind":"multitransport","owner_id":owner,"chat_id":getattr(message.chat,"id",None),"mode":mode,"origin":origin,"destination":destination,"departure_date":day,"page":page,"sort":sort,"has_next":has_next,"watch_modes":[mode]}}
+        key=tutu_search_cache.put(data)
+        text,markup=_ground_card(key,data)
+        await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
+        if save and message.chat.type=="private" and message.chat.id==owner:
+            await save_ground_route(owner,mode,origin,destination)
+    except Exception:
+        logger.warning("Ground search failed; details suppressed")
+        await status.edit_text("Не удалось получить результаты Туту. Повторите поиск.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Новый поиск",callback_data="menu:search")]]))
+
+
+def _owned_ground(callback,key):
+    if not _private_callback(callback): return None
+    data=tutu_search_cache.get(key)
+    meta=(data or {}).get("meta") or {}
+    return data if meta.get("owner_id")==callback.from_user.id and meta.get("chat_id")==callback.message.chat.id and meta.get("mode") in GROUND_MODES else None
+
+
+@router.callback_query(F.data.startswith("groundpage:"))
+async def ground_page(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=_owned_ground(callback,parts[1]) if len(parts)==3 else None
+    if not data or parts[2] not in {"prev","next","price","duration"}:
+        await callback.answer("Результаты устарели. Повторите поиск.",show_alert=True)
+        return
+    meta=data["meta"]; action=parts[2]
+    if action=="next" and not meta["has_next"] or action=="prev" and meta["page"]<=1:
+        await callback.answer("Страница недоступна.",show_alert=True)
+        return
+    page=meta["page"]+(1 if action=="next" else -1) if action in {"prev","next"} else 1
+    sort={"price":"price_asc","duration":"duration_asc"}.get(action,meta["sort"])
+    await callback.answer()
+    await run_ground(callback.message,meta["mode"],meta["origin"],meta["destination"],meta["departure_date"],callback.from_user.id,edit=True,page=page,sort=sort,save=False)
+
+
+@router.callback_query(F.data.startswith("groundbuy:"))
+async def ground_buy(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=_owned_ground(callback,parts[1]) if len(parts)==3 else None
+    if not data or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["offers"]):
+        await callback.answer("Предложение устарело. Повторите поиск.",show_alert=True)
+        return
+    item=data["offers"][int(parts[2])]
+    await callback.answer()
+    url=_ground_url(item.get("checkout_url"))
+    if not url and isinstance(item.get("checkout_ref"),dict) and item["checkout_ref"]:
+        try:
+            result=await tutu_mcp.create_checkout_link(item["checkout_ref"])
+            url=_ground_url(result.get("checkout_url")) or _ground_url(result.get("search_results_url"))
+        except Exception:
+            logger.warning("Ground checkout link unavailable; details suppressed")
+    url=url or _ground_url(item.get("search_results_url"))
+    if not url:
+        await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
+        return
+    await callback.message.answer("Откройте Туту, чтобы проверить цену и доступность покупки. Данные профиля не передавались.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)

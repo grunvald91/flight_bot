@@ -229,6 +229,8 @@ class TutuMCPClient:
         *,
         passengers: int = 1,
         page_size: int = 10,
+        page: int = 1,
+        sort: str = "price_asc",
     ) -> dict:
         return await self._call(
             "search_rail",
@@ -237,9 +239,9 @@ class TutuMCPClient:
                 "destination": destination,
                 "departure_date": departure_date,
                 "passengers": passengers,
-                "page": 1,
+                "page": page,
                 "page_size": page_size,
-                "sort": "price_asc",
+                "sort": sort,
                 "view": "compact",
             },
         )
@@ -252,6 +254,8 @@ class TutuMCPClient:
         *,
         adults: int = 1,
         page_size: int = 10,
+        page: int = 1,
+        sort: str = "price_asc",
     ) -> dict:
         return await self._call(
             "search_bus",
@@ -261,9 +265,9 @@ class TutuMCPClient:
                 "departure_date": departure_date,
                 "adults": adults,
                 "children": 0,
-                "page": 1,
+                "page": page,
                 "page_size": page_size,
-                "sort": "price_asc",
+                "sort": sort,
                 "view": "compact",
             },
         )
@@ -275,6 +279,8 @@ class TutuMCPClient:
         departure_date: str,
         *,
         page_size: int = 10,
+        page: int = 1,
+        sort: str = "price_asc",
     ) -> dict:
         return await self._call(
             "search_etrain",
@@ -282,9 +288,9 @@ class TutuMCPClient:
                 "origin": origin,
                 "destination": destination,
                 "departure_date": departure_date,
-                "page": 1,
+                "page": page,
                 "page_size": page_size,
-                "sort": "price_asc",
+                "sort": sort,
                 "view": "compact",
             },
         )

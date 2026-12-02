@@ -195,3 +195,14 @@ Index(
     unique=True,
     postgresql_where=PassengerWebLaunch.checkout_state.in_(["INVOKING", "UNKNOWN", "SUCCEEDED"]),
 )
+
+
+class GroundSearchHistory(Base):
+    __tablename__ = "ground_search_history"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    transport: Mapped[str] = mapped_column(String(12), nullable=False)
+    origin: Mapped[str] = mapped_column(String(120), nullable=False)
+    destination: Mapped[str] = mapped_column(String(120), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    __table_args__ = (Index("ix_ground_history_owner_mode", "user_id", "transport", "created_at"),)

@@ -221,9 +221,11 @@ async def test_find_tickets_starts_chat_search_not_inline():
         else:
             await persistent_search(message, state)
         state.clear.assert_awaited_once()
-        state.set_state.assert_awaited_once_with(SearchStates.choosing_origin)
+        state.set_state.assert_not_awaited()
         message.answer.assert_awaited_once()
-        assert "Введите город вылета" in message.answer.call_args.args[0]
+        assert "Выберите вид транспорта" in message.answer.call_args.args[0]
+        rows=message.answer.call_args.kwargs["reply_markup"].inline_keyboard
+        assert {b.callback_data for row in rows for b in row}=={"transportpick:avia","transportpick:railway","transportpick:bus","transportpick:etrain","travel:compare"}
 
 
 @pytest.mark.asyncio
@@ -306,3 +308,52 @@ async def test_stale_calendar_cannot_change_search():
     callback.data = "calcancel:search"
     await calendar_cancel(callback,state)
     state.clear.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,method",[("railway","search_rail"),("bus","search_bus"),("etrain","search_etrain")])
+async def test_ground_search_uses_dedicated_provider_and_one_card(monkeypatch,mode,method):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    day=(date.today()+timedelta(days=1)).isoformat()
+    offer={"price":{"amount":123,"currency":"RUB"},"legs":[{"segments":[{"from":"Город — станция А","to":"Город — станция Б","departure_at":day+"T10:00:00+03:00","arrival_at":day+"T11:00:00+03:00","voyage_no":"123","carrier":"Тест"}]}],"checkout_url":"https://www.tutu.ru/example"}
+    fn=AsyncMock(return_value={"offers":[offer]})
+    monkeypatch.setattr(travel.tutu_mcp,method,fn)
+    save=AsyncMock()
+    monkeypatch.setattr(travel,"save_ground_route",save)
+    card=SimpleNamespace(edit_text=AsyncMock())
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),answer=AsyncMock(return_value=card))
+    await travel.run_ground(message,mode,"Москва","Казань",day,42)
+    fn.assert_awaited_once_with("Москва","Казань",day,page=1,page_size=5,sort="price_asc")
+    save.assert_awaited_once_with(42,mode,"Москва","Казань")
+    message.answer.assert_awaited_once()
+    card.edit_text.assert_awaited_once()
+    assert "станция А" in card.edit_text.call_args.args[0]
+    assert "123 ₽" in card.edit_text.call_args.args[0]
+    assert any(b.callback_data.startswith("groundbuy:") for row in card.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row if b.callback_data)
+
+
+@pytest.mark.asyncio
+async def test_ground_routes_are_owner_and_mode_scoped(monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
+    from database.models import Base
+    from database import crud
+    engine=create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn: await conn.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(crud,"async_session_maker",async_sessionmaker(engine,expire_on_commit=False))
+        for dest in ["Казань","Тула","Тверь","Рязань","Коломна","Владимир","Казань"]:
+            await crud.save_ground_route(42,"railway","Москва",dest)
+        await crud.save_ground_route(42,"bus","Москва","Тула")
+        await crud.save_ground_route(99,"railway","Москва","Пермь")
+        assert await crud.get_ground_routes(42,"railway")==[("Москва",d) for d in ["Казань","Владимир","Коломна","Рязань","Тверь"]]
+        assert await crud.get_ground_routes(42,"railway",offset=5)==[("Москва","Тула")]
+        assert await crud.get_ground_routes(42,"bus")==[("Москва","Тула")]
+    finally: await engine.dispose()
+
+
+def test_ground_links_reject_untrusted_domains():
+    assert travel._ground_url("https://bus.tutu.ru/seats")
+    for value in ("https://tutu.ru.evil.example/","http://tutu.ru/","https://tutu.ru@evil.example/","https://tutu.ru:444/"):
+        assert travel._ground_url(value) is None

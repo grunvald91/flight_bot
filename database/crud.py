@@ -5,7 +5,7 @@ from sqlalchemy import select, delete, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.database import async_session_maker
-from database.models import User, SearchHistory, Favorite, PriceSubscription, RequestLog, UserSettings
+from database.models import User, SearchHistory, Favorite, PriceSubscription, RequestLog, UserSettings, GroundSearchHistory
 
 logger = logging.getLogger(__name__)
 
@@ -805,3 +805,30 @@ async def update_user_settings(telegram_id: int, **kwargs) -> bool:
 
         await session.commit()
         return True
+
+
+async def get_ground_routes(telegram_id: int, mode: str, *, limit: int = 5, offset: int = 0) -> list[tuple[str,str]]:
+    if mode not in {"railway", "bus", "etrain"}:
+        return []
+    async with async_session_maker() as session:
+        rows = await session.execute(
+            select(GroundSearchHistory.origin, GroundSearchHistory.destination)
+            .join(User, GroundSearchHistory.user_id == User.id)
+            .where(User.telegram_id == telegram_id, GroundSearchHistory.transport == mode)
+            .group_by(GroundSearchHistory.origin, GroundSearchHistory.destination)
+            .order_by(func.max(GroundSearchHistory.created_at).desc(), func.max(GroundSearchHistory.id).desc())
+            .offset(max(0, offset)).limit(max(1, min(30, limit)))
+        )
+        return [(row[0], row[1]) for row in rows.all()]
+
+
+async def save_ground_route(telegram_id: int, mode: str, origin: str, destination: str):
+    if mode not in {"railway", "bus", "etrain"} or not origin or not destination or max(len(origin),len(destination)) > 120 or origin.casefold() == destination.casefold():
+        return
+    try:
+        user = await get_or_create_user(telegram_id)
+        async with async_session_maker() as session:
+            session.add(GroundSearchHistory(user_id=user.id, transport=mode, origin=origin, destination=destination))
+            await session.commit()
+    except Exception:
+        logger.warning("Ground route history save failed; details suppressed")
