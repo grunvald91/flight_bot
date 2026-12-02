@@ -510,7 +510,7 @@ async def api_context(request: Request):
             session["result_encrypted"], owner_id=session["telegram_id"], purpose="checkout-result"
         )
         return {**base, "booking_state": state, "booking_result": result}
-    if state in {"INVOKING", "UNKNOWN"}:
+    if state in {"INVOKING", "UNKNOWN", "SUCCEEDED"}:
         return {**base, "booking_state": "UNKNOWN"}
     if not loaded:
         return {**base, "booking_state": "NEEDS_PROFILE", "offer_summary": session["payload"].get("offer_summary")}
@@ -524,6 +524,22 @@ async def api_session_csrf(request: Request):
     if not await rotate_session_csrf(request.cookies.get(COOKIE_NAME, ""), csrf):
         raise HTTPException(401, "Сессия истекла")
     return {"csrf": csrf}
+
+
+@app.post("/api/booking/site-link")
+async def api_booking_site_link(request: Request):
+    """Ordinary checkout without passenger data. Never call the registration tool."""
+    session = await _session(request, csrf=True, rate_limit=True)
+    if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"}:
+        raise HTTPException(409, "Оформление уже начато. Проверьте прежнюю бронь.")
+    ref = session["payload"].get("checkout_ref") or {}
+    _safe_avia_offer(ref)
+    try:
+        result = await tutu_mcp.create_checkout_link(ref)
+        url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
+    except Exception:
+        raise HTTPException(502, "Не удалось получить ссылку. Повторите поиск.") from None
+    return {"url": url, "search_redirect": result.get("kind") == "search_redirect"}
 
 
 @app.post("/api/booking/prepare")
