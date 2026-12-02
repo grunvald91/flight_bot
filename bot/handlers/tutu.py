@@ -111,15 +111,24 @@ async def tutu_date(message: Message, state: FSMContext):
 
 
 async def _run_tutu_search(message: Message, origin: str, destination: str, departure_date: str,
-                           owner_id: int | None = None, compare_url: bool = False) -> bool:
-    await message.answer(
-        f"Ищу на Туту: <b>{html.escape(origin)} → {html.escape(destination)}</b> "
-        f"на {_format_date(departure_date)}…"
-    )
+                           owner_id: int | None = None, compare_url: bool = False,
+                           progress_message: Message | None = None) -> bool:
+    async def publish(text, **kwargs):
+        if progress_message is not None:
+            return await progress_message.edit_text(text, **kwargs)
+        return await message.answer(text, **kwargs)
+
+    if progress_message is None:
+        await message.answer(
+            f"Ищу на Туту: <b>{html.escape(origin)} → {html.escape(destination)}</b> "
+            f"на {_format_date(departure_date)}…"
+        )
     try:
         payload = await tutu_mcp.search_avia_all(origin, destination, departure_date)
     except Exception as exc:
         logger.warning("Tutu search failed: %s", exc)
+        if progress_message is not None:
+            return False
         await message.answer(
             "Туту сейчас не ответил или не смог распознать маршрут. "
             "Проверьте названия городов/аэропортов и повторите поиск."
@@ -133,6 +142,8 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         suffix = f"\n\n{html.escape(str(note))}" if note else ""
         if meta.get("complete") is False:
             suffix += "\n⚠️ Выдача Туту неполная; отсутствие билетов не подтверждено."
+        if progress_message is not None:
+            return False
         await message.answer(
             "На Туту не найдено билетов в продаже на эту дату." + suffix
         )
@@ -167,27 +178,30 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     except Exception:
         archive_saved = False
         logger.exception("Could not archive Tutu results")
-    await message.answer(
+    heading = (
         f"<b>Туту: {html.escape(str(resolved_from))} → {html.escape(str(resolved_to))}</b>\n"
         f"Найдено вариантов: {total}. {direct_line}\n"
         "Сначала прямые; сортировку по цене можно выбрать под карточкой. "
         "Цена в карточке — итог за 1 взрослого."
-        f"{coverage_note}",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Сравнить цены на Aviasales", callback_data=f"tutufare:{search_key}")]]) if compare_url else None,
+        f"{coverage_note}"
     )
     ordered = _sort_offers(offers, "stops")
-    if archive_saved and await send_offers_widget(
+    # Primary search uses a single native card; optional widgets remain available
+    # for the legacy Tutu entry point only.
+    if progress_message is None and archive_saved and await send_offers_widget(
         message.bot, message.chat.id, search_key,
         discovery_archive.get(search_key), "tutu",
     ):
+        await message.answer(heading)
         return True
     booking_url = await _direct_booking_url(ordered[0], scope["owner_id"], message.chat)
-    await message.answer(
-        _format_carousel_card(ordered[0], 0, len(ordered), "stops")
+    await publish(
+        heading + "\n\n" + _format_carousel_card(ordered[0], 0, len(ordered), "stops")
         + ("\n⚠️ Не удалось сохранить результат; кнопка может перестать работать после перезапуска."
            if not archive_saved else ""),
         disable_web_page_preview=True,
-        reply_markup=_carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url),
+        reply_markup=_carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url,
+                                        compare_fares=compare_url),
     )
     return True
 
@@ -262,7 +276,8 @@ async def _show_carousel_page(
     await callback.message.edit_text(
         card,
         disable_web_page_preview=True,
-        reply_markup=_carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url),
+        reply_markup=_carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url,
+                                        compare_fares=bool((payload.get("meta") or {}).get("compare_fares"))),
     )
     await callback.answer()
 
@@ -357,7 +372,7 @@ def _carousel_keyboard(
     offers: list[dict],
     index: int,
     sort_mode: str,
-    *, booking_url: str | None = None,
+    *, booking_url: str | None = None, compare_fares: bool = False,
 ) -> InlineKeyboardMarkup:
     offer = offers[index]
     rows: list[list[InlineKeyboardButton]] = []
@@ -396,6 +411,8 @@ def _carousel_keyboard(
         ),
     ])
 
+    if compare_fares:
+        rows.append([InlineKeyboardButton(text="Сравнить цены на Aviasales", callback_data=f"tutufare:{search_key}")])
     search_url = offer.get("search_results_url") or checkout_ref.get("search_results_url")
     if search_url:
         rows.append([InlineKeyboardButton(text="Все результаты на сайте Туту", url=search_url)])
@@ -672,4 +689,4 @@ async def cb_compare_aviasales(callback: CallbackQuery):
     await callback.answer()
     from bot.handlers.search import _do_search
     await _do_search(callback.message, meta["origin"], meta["destination"], meta["departure_date"],
-                     owner_id=callback.from_user.id, prefer_tutu=False)
+                     owner_id=callback.from_user.id, replace=True, prefer_tutu=False)
