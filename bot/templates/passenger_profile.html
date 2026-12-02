@@ -16,6 +16,14 @@
   <p id="pageLead" class="lead">Паспорт не отправляется сообщением в Telegram. Здесь нет аналитики, рекламных пикселей и сторонних форм. Данные передаются в Туту только при отдельном подтверждении неоплаченной брони; удаление профиля у нас не удаляет уже переданные данные у Туту.</p>
   <div id="loading" class="spinner"></div>
 
+  <section id="partyCard" class="card hidden">
+    <h2>Кто поедет?</h2>
+    <p id="partyTrip" class="muted"></p>
+    <div id="partyPeople"></div>
+    <p id="partyNote" class="muted"></p>
+    <button id="partyApply" class="primary" type="button" disabled>Выбрать пассажиров</button>
+    <div id="partyStatus" class="status" role="status"></div>
+  </section>
   <section id="bookingCard" class="card hidden">
     <h2>Проверка перед созданием неоплаченной брони</h2>
     <div class="notice">Данные выбранного пассажира подставляются автоматически. Проверьте документ, контакты, маршрут и цену. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>

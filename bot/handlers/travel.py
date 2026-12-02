@@ -1220,12 +1220,25 @@ def _party_card(data):
         rows.append([InlineKeyboardButton(text="−",callback_data=f"party:{nonce}:{field}:minus"),
                      InlineKeyboardButton(text=f"{labels[field]}: {party[field]}",callback_data="calnoop"),
                      InlineKeyboardButton(text="+",callback_data=f"party:{nonce}:{field}:plus")])
-    rows.append([InlineKeyboardButton(text=f"🔍 Найти · {sum(party.values())} пасс.",callback_data=f"party:{nonce}:go")])
+    if data.get("party_token"):
+        from bot.config import PASSENGER_WEBAPP_URL
+        from aiogram.types import WebAppInfo
+        rows.append([InlineKeyboardButton(text="🔐 Выбрать сохранённых пассажиров",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={data['party_token']}"))])
+        rows.append([InlineKeyboardButton(text="✓ Применить выбор",callback_data=f"party:{nonce}:apply"),
+                     InlineKeyboardButton(text="Открыть заново",callback_data=f"party:{nonce}:saved")])
+        rows.append([InlineKeyboardButton(text="Ввести количество вручную",callback_data=f"party:{nonce}:manual")])
+    else:
+        rows.append([InlineKeyboardButton(text="👥 Из сохранённых профилей",callback_data=f"party:{nonce}:saved")])
+    if not data.get("party_token"):
+        rows.append([InlineKeyboardButton(text=f"🔍 Найти · {sum(party.values())} пасс.",callback_data=f"party:{nonce}:go")])
     rows.append([InlineKeyboardButton(text="⬅️ Изменить дату",callback_data=f"party:{nonce}:back")])
     note={"avia":"Возраст на дату вылета. Младенец без отдельного места; максимум один на взрослого. Лимит поиска бота — 9 человек.",
           "bus":"Детский тариф зависит от перевозчика и возраста на дату поездки. Каждый ребёнок занимает место. До 8 мест.",
           "railway":"API поиска принимает число взрослых мест. Детские тарифы и места без отдельного места уточняются при выборе вагона на Туту.",
           "etrain":"API возвращает расписание и цену одного билета, не проверяет наличие мест для группы. Количество — для вашей поездки."}[mode]
+    if data.get("party_token"): note+="\nОткройте защищённую форму, отметьте людей, затем нажмите «Применить выбор»."
+    if data.get("party_applied") and mode=="bus": note+="\nУкажите количество детских тарифов вручную: уменьшите число взрослых и добавьте детей, если перевозчик допускает такой тариф."
+    if data.get("party_date_changed"): note+="\nДата изменилась: проверьте возрастные категории или выберите сохранённых пассажиров заново."
     text=f"<b>{html.escape(data['party_origin'])} → {html.escape(data['party_destination'])}</b>\n📅 {_fmt_date(data['party_day'])}\n\n<b>Кто поедет?</b>\n{note}"
     return text,InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1237,8 +1250,9 @@ async def start_party_search(message,state,mode,origin,destination,day,owner,*,e
     old=await state.get_data()
     same_route=(old.get("party_mode"),old.get("party_origin"),old.get("party_destination"),old.get("party_owner"),old.get("party_source"))==(mode,origin,destination,owner,source)
     counts=old.get("party_counts") if same_route and _party_valid(mode,old.get("party_counts")) else {"adults":1,"children":0,"infants":0}
+    changed_date=bool(same_route and mode=="avia" and (old.get("party_date_changed") or (old.get("party_applied") and old.get("party_day")!=day)))
     await state.update_data(party_mode=mode,party_origin=origin,party_destination=destination,party_day=day,party_owner=owner,party_source=source,
-                            party_counts=counts,party_nonce=token_urlsafe(7))
+                            party_counts=counts,party_nonce=token_urlsafe(7),party_token=None,party_applied=bool(same_route and old.get("party_applied") and not changed_date),party_date_changed=changed_date)
     await state.set_state(PartySearchStates.choosing_party)
     text,markup=_party_card(await state.get_data())
     if edit:
@@ -1259,11 +1273,55 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
         await callback.answer("Выбор устарел. Начните новый поиск.",show_alert=True)
         return
     mode=data["party_mode"]; party=data["party_counts"]
+    if len(parts)==3 and parts[2] in {"saved","apply"}:
+        from bot.services.passenger_profile_store import has_passenger_profile,create_web_launch,consume_party_counts
+        if not _ground_day(data["party_day"]):
+            await callback.answer("Дата поездки прошла.",show_alert=True)
+            return
+        try:
+            if parts[2]=="saved":
+                if not await has_passenger_profile(callback.from_user.id):
+                    await callback.answer("Нет сохранённых пассажиров. Добавьте их в разделе «Пассажир» или задайте количество вручную.",show_alert=True)
+                    return
+                token=await create_web_launch(callback.from_user.id,"party",{"mode":mode,"day":data["party_day"]})
+                await state.update_data(party_token=token)
+            else:
+                token=data.get("party_token")
+                result=await consume_party_counts(callback.from_user.id,token,mode,data["party_day"]) if token else None
+                if not _party_valid(mode,result):
+                    await callback.answer("Выбор ещё не подтверждён, устарел или недоступен. Откройте форму либо задайте количество вручную.",show_alert=True)
+                    return
+                await state.update_data(party_counts=result,party_token=None,party_applied=True,party_date_changed=False)
+        except Exception:
+            logger.warning("Saved party selection unavailable; details suppressed")
+            await callback.answer("Не удалось получить выбор. Можно задать количество вручную.",show_alert=True)
+            return
+        await callback.answer()
+        text,markup=_party_card(await state.get_data())
+        await callback.message.edit_text(text,reply_markup=markup)
+        return
+    if parts[2]=="manual" and len(parts)==3 and data.get("party_token"):
+        await state.update_data(party_token=None)
+        await callback.answer()
+        text,markup=_party_card(await state.get_data())
+        await callback.message.edit_text(text,reply_markup=markup)
+        return
     if parts[2]=="back" and len(parts)==3:
         await callback.answer()
         await party_back(callback.message,state,edit=True)
         return
     if parts[2]=="go" and len(parts)==3:
+        if data.get("party_token"):
+            await callback.answer("Примените выбор пассажиров или вернитесь к ручному вводу.",show_alert=True)
+            return
+        if data.get("party_date_changed"):
+            # Explicitly accept the displayed counts only after reminding the
+            # user that the previous profile-derived ages are no longer valid.
+            await state.update_data(party_date_changed=False,party_applied=False)
+            await callback.answer("Дата изменилась. Проверьте состав и нажмите поиск ещё раз либо выберите профили заново.",show_alert=True)
+            text,markup=_party_card(await state.get_data())
+            await callback.message.edit_text(text,reply_markup=markup)
+            return
         if not _ground_day(data.get("party_day")):
             await callback.answer("Дата поездки прошла. Выберите новую.",show_alert=True)
             await party_back(callback.message,state,edit=True)
@@ -1289,7 +1347,7 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
     if not _party_valid(mode,changed):
         await callback.answer("Достигнут лимит или такой состав недоступен.",show_alert=True)
         return
-    await state.update_data(party_counts=changed)
+    await state.update_data(party_counts=changed,party_token=None,party_applied=False,party_date_changed=False)
     await callback.answer()
     text,markup=_party_card(await state.get_data())
     await callback.message.edit_text(text,reply_markup=markup)

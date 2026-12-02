@@ -706,3 +706,99 @@ def test_crypto_refuses_oversized_checkout_result_before_storage():
     crypto=ProfileCrypto(b"t"*32)
     with pytest.raises(ValueError):
         crypto.encrypt({"value":"x"*70000},owner_id=101,purpose="checkout-result")
+
+
+def test_saved_party_uses_unique_people_and_age_on_travel_date():
+    from datetime import date
+    adult={**saved_profile(birthday="1990-01-01"),"person_id":"adult"}
+    child={**saved_profile(birthday="2024-12-03"),"person_id":"child"}
+    second={**saved_profile(birthday="2024-12-03",document_type="RUSSIAN_PASSPORT",document_number="1234567890"),"person_id":"child"}
+    collection=web._pack_profiles({"primary":adult,"doc1":child,"doc2":second})
+    before=web._party_people(collection,date(2026,12,2))
+    after=web._party_people(collection,date(2026,12,3))
+    assert len(before)==2
+    assert web._party_counts_for_people("avia",before,["adult","child"])=={"adults":1,"children":0,"infants":1}
+    assert web._party_counts_for_people("avia",after,["adult","child"])=={"adults":1,"children":1,"infants":0}
+    assert web._party_counts_for_people("bus",after,["adult","child"])=={"adults":2,"children":0,"infants":0}
+    with pytest.raises(HTTPException): web._party_counts_for_people("avia",after,["child"])
+    with pytest.raises(HTTPException): web._party_counts_for_people("avia",after,["adult","adult"])
+
+
+def test_party_api_returns_no_documents_and_cannot_edit_profiles(monkeypatch):
+    from datetime import date,timedelta
+    adult={**saved_profile(),"person_id":"adult"}
+    child={**saved_profile(birthday=(date.today()-timedelta(days=365*5)).isoformat()),"person_id":"child"}
+    collection=web._pack_profiles({"primary":adult,"doc1":child})
+    day=(date.today()+timedelta(days=2)).isoformat()
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value={"telegram_id":101,"purpose":"party","launch_id":55,"payload":{"mode":"avia","day":day}}))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,3)))
+    save=AsyncMock(return_value=True)
+    monkeypatch.setattr(web,"save_party_counts",save)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            response=await client.get("/api/context")
+            assert response.status_code==200
+            assert set(response.json()["people"][0])=={"id","name","age"}
+            assert "TEST1234" not in response.text and "synthetic@example" not in response.text
+            assert (await client.post("/api/profile/read",json={"profile_id":"primary"})).status_code==403
+            assert (await client.post("/api/party/select",json={"person_ids":["adult","child"],"expected_version":2})).status_code==409
+            assert (await client.post("/api/party/select",json={"person_ids":["adult","child"],"expected_version":3})).status_code==200
+            save.assert_awaited_once_with(101,55,3,{"adults":1,"children":1,"infants":0})
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
+def test_party_bridge_owner_version_and_one_use(monkeypatch):
+    from datetime import date,timedelta
+    from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
+    from database.models import Base
+    from bot.services import passenger_profile_store as store
+    async def run():
+        engine=create_async_engine(os.environ["PROFILE_TEST_DATABASE_URL"])
+        sessions=async_sessionmaker(engine,expire_on_commit=False)
+        monkeypatch.setattr(store,"async_session_maker",sessions)
+        try:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            owner=90281
+            envelope=ProfileCrypto(b"x"*32).encrypt(saved_profile(),owner_id=owner)
+            version=await store.save_profile_envelope(owner,envelope,expected_version=0)
+            day=(date.today()+timedelta(days=2)).isoformat()
+            token=await store.create_web_launch(owner,"party",{"mode":"avia","day":day})
+            counts={"adults":1,"children":0,"infants":0}
+            assert await store.consume_party_counts(owner,token,"avia",day) is None
+            session=await store.exchange_web_launch(token,owner,"f1"*32,"party-test-session","party-test-csrf")
+            assert session and session["purpose"]=="party"
+            # The launch token may expire after exchange; the authenticated
+            # 15-minute session, rather than the launch expiry, is authoritative.
+            from datetime import datetime
+            from sqlalchemy import update
+            from database.models import PassengerWebLaunch
+            async with sessions() as db:
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==session["launch_id"]).values(expires_at=datetime.utcnow()-timedelta(seconds=1)))
+                await db.commit()
+            await store.purge_expired_web_data()
+            assert await store.authenticate_web_session("party-test-session") is not None
+            assert not await store.save_party_counts(owner+1,session["launch_id"],version,counts)
+            assert not await store.save_party_counts(owner,session["launch_id"],version+1,counts)
+            assert await store.save_party_counts(owner,session["launch_id"],version,counts)
+            assert await store.consume_party_counts(owner+1,token,"avia",day) is None
+            assert await store.consume_party_counts(owner,token,"bus",day) is None
+            results=await asyncio.gather(store.consume_party_counts(owner,token,"avia",day),store.consume_party_counts(owner,token,"avia",day))
+            assert results.count(counts)==1 and results.count(None)==1
+            assert await store.authenticate_web_session("party-test-session") is None
+            expired=await store.create_web_launch(owner,"party",{"mode":"avia","day":day})
+            expired_session=await store.exchange_web_launch(expired,owner,"f2"*32,"party-expired-session","party-expired-csrf")
+            assert expired_session
+            assert await store.save_party_counts(owner,expired_session["launch_id"],version,counts)
+            async with sessions() as db:
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==expired_session["launch_id"]).values(session_expires_at=datetime.utcnow()-timedelta(seconds=1)))
+                await db.commit()
+            await store.purge_expired_web_data()
+            async with sessions() as db:
+                assert await db.get(PassengerWebLaunch,expired_session["launch_id"]) is None
+            assert await store.consume_party_counts(owner,expired,"avia",day) is None
+            await store.delete_passenger_profile(owner,expected_version=version)
+        finally:
+            await engine.dispose()
+    asyncio.run(run())
