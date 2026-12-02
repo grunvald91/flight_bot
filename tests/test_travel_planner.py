@@ -325,7 +325,8 @@ async def test_ground_search_uses_dedicated_provider_and_one_card(monkeypatch,mo
     card=SimpleNamespace(edit_text=AsyncMock())
     message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),answer=AsyncMock(return_value=card))
     await travel.run_ground(message,mode,"Москва","Казань",day,42)
-    fn.assert_awaited_once_with("Москва","Казань",day,page=1,page_size=5,sort="price_asc")
+    counts={"passengers":1} if mode=="railway" else {"adults":1,"children":0} if mode=="bus" else {}
+    fn.assert_awaited_once_with("Москва","Казань",day,page=1,page_size=5,sort="price_asc",**counts)
     save.assert_awaited_once_with(42,mode,"Москва","Казань")
     message.answer.assert_awaited_once()
     card.edit_text.assert_awaited_once()
@@ -357,3 +358,57 @@ def test_ground_links_reject_untrusted_domains():
     assert travel._ground_url("https://bus.tutu.ru/seats")
     for value in ("https://tutu.ru.evil.example/","http://tutu.ru/","https://tutu.ru@evil.example/","https://tutu.ru:444/"):
         assert travel._ground_url(value) is None
+
+
+def test_party_counts_mode_limits():
+    assert travel._party_valid("avia",{"adults":2,"children":3,"infants":1})
+    assert not travel._party_valid("avia",{"adults":1,"children":0,"infants":2})
+    assert not travel._party_valid("bus",{"adults":2,"children":7,"infants":0})
+    assert travel._party_valid("bus",{"adults":2,"children":6,"infants":0})
+    assert not travel._party_valid("railway",{"adults":2,"children":1,"infants":0})
+    assert travel._party_valid("railway",{"adults":3,"children":0,"infants":0})
+    assert not travel._party_valid("avia",{"adults":True,"children":0,"infants":0})
+
+
+@pytest.mark.asyncio
+async def test_party_selection_is_owned_and_bus_group_counts_survive_paging(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    day=(date.today()+timedelta(days=1)).isoformat()
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
+    await travel.start_party_search(message,state,"bus","Москва","Казань",day,42,edit=True)
+    data=await state.get_data()
+    callback=SimpleNamespace(message=message,from_user=SimpleNamespace(id=99),answer=AsyncMock(),data=f"party:{data['party_nonce']}:children:plus")
+    await travel.change_party(callback,state)
+    assert (await state.get_data())["party_counts"]["children"]==0
+    callback.from_user.id=42
+    await travel.change_party(callback,state)
+    assert (await state.get_data())["party_counts"]["children"]==1
+    run=AsyncMock()
+    monkeypatch.setattr(travel,"run_ground",run)
+    callback.data=f"party:{data['party_nonce']}:go"
+    await travel.change_party(callback,state)
+    party={"adults":1,"children":1,"infants":0}
+    run.assert_awaited_once_with(message,"bus","Москва","Казань",day,42,edit=True,party=party)
+    key=travel.tutu_search_cache.put({"offers":[],"meta":{"mode":"bus","owner_id":42,"chat_id":42,"origin":"Москва","destination":"Казань","departure_date":day,"page":1,"sort":"price_asc","has_next":True,"party":party}})
+    callback.data=f"groundpage:{key}:next"
+    await travel.ground_page(callback)
+    run.assert_awaited_with(message,"bus","Москва","Казань",day,42,edit=True,page=2,sort="price_asc",save=False,party=party)
+
+
+@pytest.mark.asyncio
+async def test_provider_avia_and_bus_receive_group_counts(monkeypatch):
+    from unittest.mock import AsyncMock
+    client=TutuMCPClient()
+    call=AsyncMock(return_value={"offers":[],"meta":{"has_more":False}})
+    monkeypatch.setattr(client,"_call",call)
+    await client.search_avia_all("Москва","Казань","2090-01-01",adults=2,children=2,infants=1)
+    args=call.call_args.args[1]
+    assert (args["adults"],args["children"],args["infants"])==(2,2,1)
+    await client.search_bus("Москва","Казань","2090-01-01",adults=2,children=2)
+    assert call.call_args.args[1]["children"]==2

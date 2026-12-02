@@ -52,3 +52,7 @@ class GroundSearchStates(StatesGroup):
     choosing_origin = State()
     choosing_destination = State()
     choosing_date = State()
+
+
+class PartySearchStates(StatesGroup):
+    choosing_party = State()

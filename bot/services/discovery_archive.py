@@ -171,7 +171,7 @@ class DiscoveryArchive:
             "offers": [_display_offer(offer, summaries[index] if index < len(summaries) else None)
                        for index, offer in enumerate(payload.get("offers", []))],
             "meta": {name: (payload.get("meta") or {}).get(name)
-                     for name in ("origin", "destination", "departure_date", "unverified", "owner_id", "chat_id", "kind")},
+                     for name in ("origin", "destination", "departure_date", "unverified", "owner_id", "chat_id", "kind", "compare_fares", "party")},
         }
         encoded = json.dumps(display, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as conn:

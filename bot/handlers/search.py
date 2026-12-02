@@ -190,8 +190,12 @@ async def cb_search_calendar_date(callback: CallbackQuery, state: FSMContext):
     if _day(date_str) != date_str or date_str < date.today().isoformat():
         await callback.answer("Выберите действительную будущую дату.", show_alert=True)
         return
-    await state.clear()
     await callback.answer()
+    if getattr(callback.message.chat,"type",None)=="private" and callback.message.chat.id==callback.from_user.id:
+        from bot.handlers.travel import start_party_search
+        await start_party_search(callback.message,state,"avia",origin,destination,date_str,callback.from_user.id,edit=True)
+        return
+    await state.clear()
     await _do_search(callback.message, origin, destination, date_str, owner_id=callback.from_user.id, replace=True, prefer_tutu=True)
 
 
@@ -227,6 +231,10 @@ async def process_date(message: Message, state: FSMContext):
         return
 
     data = await state.get_data()
+    if getattr(message.chat,"type",None)=="private" and message.chat.id==message.from_user.id:
+        from bot.handlers.travel import start_party_search
+        await start_party_search(message,state,"avia",data["origin"],data["destination"],date_str,message.from_user.id)
+        return
     await state.clear()
     await _do_search(message, data["origin"], data["destination"], date_str, prefer_tutu=True)
 
@@ -421,7 +429,7 @@ def _load_result(key):
 
 
 async def _do_search(message: Message, origin: str, destination: str, depart_date: str | None,
-                     *, owner_id=None, replace=False, prefer_tutu=False):
+                     *, owner_id=None, replace=False, prefer_tutu=False, party=None):
     """One result message, regardless of how many fares were found."""
     owner_id = owner_id or message.from_user.id
     if not _IATA.fullmatch(origin) or not _IATA.fullmatch(destination) or origin == destination:
@@ -435,15 +443,19 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
         await status.edit_text(header, reply_markup=None)
     else:
         status = await message.answer(header)
+    group=party is not None and sum(party.values())>1
     if prefer_tutu and depart_date and message.chat.type == "private":
         from bot.handlers.tutu import _run_tutu_search
         try:
             if await _run_tutu_search(message, origin, destination, depart_date,
-                                      owner_id=owner_id, compare_url=True,
-                                      progress_message=status):
+                                      owner_id=owner_id, compare_url=not group,
+                                      progress_message=status, **({"party":party} if party is not None else {})):
                 return
         except Exception:
-            logger.exception("Tutu primary search failed; trying Aviasales")
+            logger.warning("Tutu primary search failed")
+    if group:
+        await status.edit_text("Туту не вернул предложения на выбранную группу. Повторите поиск позже или измените состав. Цена одного взрослого вместо групповой не показана.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔍 Новый поиск",callback_data="menu:search")]]))
+        return
     try:
         nearby = []
         if depart_date:

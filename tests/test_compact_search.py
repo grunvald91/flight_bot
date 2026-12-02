@@ -119,7 +119,10 @@ async def test_calendar_search_reuses_message(monkeypatch):
     message=SimpleNamespace(edit_text=AsyncMock())
     callback=SimpleNamespace(data=f"caldate:search:{DAY}",message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock())
     await search.cb_search_calendar_date(callback,state)
-    run.assert_awaited_once_with(message,"AER","MOW",DAY,owner_id=42,replace=True,prefer_tutu=True)
+    run.assert_not_awaited()
+    from bot.handlers.travel import PartySearchStates
+    assert await state.get_state()==PartySearchStates.choosing_party.state
+    assert (await state.get_data())["party_day"]==DAY
     message.edit_text.assert_not_awaited()
 
 
@@ -357,3 +360,18 @@ def test_archive_recent_routes_not_starved_by_duplicate_searches(tmp_path):
     for i in range(110):
         archive.put_fares(f"same{i}",sample(1))
     assert archive.recent_air_routes(42)==[("AER","MOW"),("LED","MOW")]
+
+
+@pytest.mark.asyncio
+async def test_group_search_does_not_fall_back_to_single_fare(monkeypatch):
+    from bot.handlers import tutu
+    status=SimpleNamespace(edit_text=AsyncMock())
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),from_user=SimpleNamespace(id=42),answer=AsyncMock(return_value=status))
+    primary=AsyncMock(return_value=False)
+    monkeypatch.setattr(tutu,"_run_tutu_search",primary)
+    fallback=AsyncMock()
+    monkeypatch.setattr(search.aviasales_api,"search_direct_on_date",fallback)
+    await search._do_search(message,"AER","MOW",DAY,prefer_tutu=True,party={"adults":2,"children":1,"infants":0})
+    fallback.assert_not_awaited()
+    assert primary.call_args.kwargs["compare_url"] is False
+    assert "выбранную группу" in status.edit_text.call_args.args[0]

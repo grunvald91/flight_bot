@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.keyboards.calendar_kb import calendar_keyboard
 from bot.keyboards.common_kb import trip_menu_keyboard, search_input_keyboard
 from bot.services.tutu_mcp import tutu_mcp, tutu_search_cache
-from bot.states.search import HotelSearchStates, MultiTransportStates, TripPlannerStates, GroundSearchStates
+from bot.states.search import HotelSearchStates, MultiTransportStates, TripPlannerStates, GroundSearchStates, PartySearchStates
 from database.crud import get_ground_routes, save_ground_route
 from bot.utils.parsers import _parse_date
 
@@ -1010,9 +1010,8 @@ async def ground_date_callback(callback: CallbackQuery,state: FSMContext):
         data.get("ground_calendar_id")!=getattr(callback.message,"message_id",None) or not day or not data.get("ground_origin") or not data.get("ground_destination")):
         await callback.answer("Календарь устарел или дата недоступна.",show_alert=True)
         return
-    await state.clear()
     await callback.answer()
-    await run_ground(callback.message,data["ground_mode"],data["ground_origin"],data["ground_destination"],day,callback.from_user.id,edit=True)
+    await start_party_search(callback.message,state,data["ground_mode"],data["ground_origin"],data["ground_destination"],day,callback.from_user.id,edit=True)
 
 
 @router.message(GroundSearchStates.choosing_date,F.text)
@@ -1025,8 +1024,7 @@ async def ground_date_text(message: Message,state: FSMContext):
     if data.get("ground_owner")!=message.from_user.id or data.get("ground_mode") not in GROUND_MODES or not data.get("ground_origin") or not data.get("ground_destination"):
         await start_transport_picker(message,state)
         return
-    await state.clear()
-    await run_ground(message,data["ground_mode"],data["ground_origin"],data["ground_destination"],day,message.from_user.id)
+    await start_party_search(message,state,data["ground_mode"],data["ground_origin"],data["ground_destination"],day,message.from_user.id)
 
 
 def _ground_url(value):
@@ -1048,7 +1046,11 @@ def _ground_label(value):
 def _ground_card(key,payload):
     meta=payload["meta"]
     mode=meta["mode"]
-    lines=[f"<b>{GROUND_MODES[mode]} · {html.escape(meta['origin'])} → {html.escape(meta['destination'])}</b>",f"📅 {_fmt_date(meta['departure_date'])} · 1 взрослый · стр. {meta['page']}",""]
+    party=meta.get("party") or {"adults":1,"children":0,"infants":0}
+    lines=[f"<b>{GROUND_MODES[mode]} · {html.escape(meta['origin'])} → {html.escape(meta['destination'])}</b>",f"📅 {_fmt_date(meta['departure_date'])} · стр. {meta['page']}",_party_text(mode,party),""]
+    if mode=="railway": lines.append("Цены из выдачи Туту; стоимость детского тарифа и всей группы уточняйте при выборе мест.")
+    elif mode=="bus": lines.append("Цены за всю выбранную группу.")
+    else: lines.append("Цены за один билет, не за всю группу.")
     rows=[]
     for i,item in enumerate(payload["offers"]):
         segments=[s for leg in item.get("legs") or [] if isinstance(leg,dict) for s in leg.get("segments") or [] if isinstance(s,dict)]
@@ -1071,14 +1073,16 @@ def _ground_card(key,payload):
     if meta["has_next"]: nav.append(InlineKeyboardButton(text="Далее →",callback_data=f"groundpage:{key}:next"))
     if nav: rows.append(nav)
     rows.append([InlineKeyboardButton(text="По цене",callback_data=f"groundpage:{key}:price"),InlineKeyboardButton(text="По времени в пути",callback_data=f"groundpage:{key}:duration")])
-    rows.append([InlineKeyboardButton(text="🔔 Следить за ценой",callback_data=f"groundwatch:{key}:{mode}")])
+    if sum(party.values())==1:
+        rows.append([InlineKeyboardButton(text="🔔 Следить за ценой",callback_data=f"groundwatch:{key}:{mode}")])
     rows.append([InlineKeyboardButton(text="🔍 Новый поиск",callback_data="menu:search")])
     lines.append("Цена и наличие проверяются на Туту. Электрички: ссылка ведёт к расписанию." if mode=="etrain" else "Цена и наличие проверяются на Туту. Оформление пока на сайте.")
     return "\n".join(lines),InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page=1,sort="price_asc",save=True):
-    if mode not in GROUND_MODES or not _ground_day(day): return
+async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page=1,sort="price_asc",save=True,party=None):
+    party=party if party is not None else {"adults":1,"children":0,"infants":0}
+    if mode not in GROUND_MODES or not _ground_day(day) or not _party_valid(mode,party): return
     prompt=f"🔎 Ищу: {html.escape(origin)} → {html.escape(destination)}…"
     if edit:
         status=message
@@ -1086,15 +1090,19 @@ async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page
     else: status=await message.answer(prompt)
     try:
         fn={"railway":tutu_mcp.search_rail,"bus":tutu_mcp.search_bus,"etrain":tutu_mcp.search_etrain}[mode]
-        raw=await fn(origin,destination,day,page=page,page_size=GROUND_PAGE_SIZE,sort=sort)
+        counts={}
+        if mode=="railway": counts={"passengers":party["adults"]}
+        elif mode=="bus": counts={"adults":party["adults"],"children":party["children"]}
+        raw=await fn(origin,destination,day,page=page,page_size=GROUND_PAGE_SIZE,sort=sort,**counts)
         items=raw.get("offers")
         if not isinstance(items,list): raise ValueError("Unexpected search response")
         offers=[item for item in items if isinstance(item,dict)][:GROUND_PAGE_SIZE]
         meta=raw.get("meta") or {}
         # The provider paginates. A full page may have a successor; do not claim a total without metadata.
         has_next=len(items)>=GROUND_PAGE_SIZE
-        if isinstance(meta.get("has_next"),bool): has_next=meta["has_next"]
-        data={"offers":offers,"meta":{"kind":"multitransport","owner_id":owner,"chat_id":getattr(message.chat,"id",None),"mode":mode,"origin":origin,"destination":destination,"departure_date":day,"page":page,"sort":sort,"has_next":has_next,"watch_modes":[mode]}}
+        if isinstance(meta.get("has_more"),bool): has_next=meta["has_more"]
+        elif isinstance(meta.get("has_next"),bool): has_next=meta["has_next"]
+        data={"offers":offers,"meta":{"kind":"multitransport","owner_id":owner,"chat_id":getattr(message.chat,"id",None),"mode":mode,"origin":origin,"destination":destination,"departure_date":day,"page":page,"sort":sort,"has_next":has_next,"party":party,"watch_modes":[mode] if sum(party.values())==1 else []}}
         key=tutu_search_cache.put(data)
         text,markup=_ground_card(key,data)
         await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
@@ -1126,7 +1134,7 @@ async def ground_page(callback: CallbackQuery):
     page=meta["page"]+(1 if action=="next" else -1) if action in {"prev","next"} else 1
     sort={"price":"price_asc","duration":"duration_asc"}.get(action,meta["sort"])
     await callback.answer()
-    await run_ground(callback.message,meta["mode"],meta["origin"],meta["destination"],meta["departure_date"],callback.from_user.id,edit=True,page=page,sort=sort,save=False)
+    await run_ground(callback.message,meta["mode"],meta["origin"],meta["destination"],meta["departure_date"],callback.from_user.id,edit=True,page=page,sort=sort,save=False,party=meta.get("party"))
 
 
 @router.callback_query(F.data.startswith("groundbuy:"))
@@ -1149,4 +1157,112 @@ async def ground_buy(callback: CallbackQuery):
     if not url:
         await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
         return
-    await callback.message.answer("Откройте Туту, чтобы проверить цену и доступность покупки. Данные профиля не передавались.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+    party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
+    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+
+
+# Keep counts, not passport details, in Telegram FSM and search cache.
+def _party_valid(mode, party):
+    if not isinstance(party,dict) or set(party)!={"adults","children","infants"} or any(type(v) is not int or v<0 for v in party.values()):
+        return False
+    a,c,i=(party[k] for k in ("adults","children","infants"))
+    if not 1<=a or sum(party.values())> (8 if mode=="bus" else 9):
+        return False
+    if mode=="avia": return i<=a
+    if mode=="bus": return i==0
+    return mode in {"railway","etrain"} and c==i==0
+
+
+def _party_text(mode,party):
+    a,c,i=(party[k] for k in ("adults","children","infants"))
+    if mode=="railway": return f"Мест по взрослому тарифу: {a}"
+    if mode=="etrain": return f"Пассажиров: {a} · тариф за один билет"
+    return f"Взрослых: {a} · детей: {c}"+(f" · младенцев: {i}" if mode=="avia" else "")
+
+
+def _party_card(data):
+    mode,party,nonce=data["party_mode"],data["party_counts"],data["party_nonce"]
+    labels={"adults":"Взрослые (12+)" if mode=="avia" else "Взрослые" if mode=="bus" else "Места" if mode=="railway" else "Пассажиры","children":"Дети (2–11)" if mode=="avia" else "Детский тариф","infants":"Младенцы (до 2)"}
+    keys=("adults","children","infants") if mode=="avia" else ("adults","children") if mode=="bus" else ("adults",)
+    rows=[]
+    for field in keys:
+        rows.append([InlineKeyboardButton(text="−",callback_data=f"party:{nonce}:{field}:minus"),
+                     InlineKeyboardButton(text=f"{labels[field]}: {party[field]}",callback_data="calnoop"),
+                     InlineKeyboardButton(text="+",callback_data=f"party:{nonce}:{field}:plus")])
+    rows.append([InlineKeyboardButton(text=f"🔍 Найти · {sum(party.values())} пасс.",callback_data=f"party:{nonce}:go")])
+    rows.append([InlineKeyboardButton(text="⬅️ Изменить дату",callback_data=f"party:{nonce}:back")])
+    note={"avia":"Возраст на дату вылета. Младенец без отдельного места; максимум один на взрослого. Лимит поиска бота — 9 человек.",
+          "bus":"Детский тариф зависит от перевозчика и возраста на дату поездки. Каждый ребёнок занимает место. До 8 мест.",
+          "railway":"API поиска принимает число взрослых мест. Детские тарифы и места без отдельного места уточняются при выборе вагона на Туту.",
+          "etrain":"API возвращает расписание и цену одного билета, не проверяет наличие мест для группы. Количество — для вашей поездки."}[mode]
+    text=f"<b>{html.escape(data['party_origin'])} → {html.escape(data['party_destination'])}</b>\n📅 {_fmt_date(data['party_day'])}\n\n<b>Кто поедет?</b>\n{note}"
+    return text,InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def start_party_search(message,state,mode,origin,destination,day,owner,*,edit=False):
+    if mode not in {*GROUND_MODES,"avia"} or not _ground_day(day): return
+    await state.update_data(party_mode=mode,party_origin=origin,party_destination=destination,party_day=day,party_owner=owner,
+                            party_counts={"adults":1,"children":0,"infants":0},party_nonce=token_urlsafe(7))
+    await state.set_state(PartySearchStates.choosing_party)
+    text,markup=_party_card(await state.get_data())
+    if edit:
+        await message.edit_text(text,reply_markup=markup)
+        card=message
+    else: card=await message.answer(text,reply_markup=markup)
+    await state.update_data(party_message_id=getattr(card,"message_id",None))
+
+
+@router.callback_query(F.data.startswith("party:"))
+async def change_party(callback: CallbackQuery,state: FSMContext):
+    parts=(callback.data or "").split(":")
+    data=await state.get_data()
+    if (not _private_callback(callback) or len(parts) not in (3,4) or await state.get_state()!=PartySearchStates.choosing_party.state
+        or data.get("party_nonce")!=parts[1] or data.get("party_owner")!=callback.from_user.id
+        or data.get("party_message_id")!=getattr(callback.message,"message_id",None)
+        or not _party_valid(data.get("party_mode"),data.get("party_counts"))):
+        await callback.answer("Выбор устарел. Начните новый поиск.",show_alert=True)
+        return
+    mode=data["party_mode"]; party=data["party_counts"]
+    if parts[2]=="back" and len(parts)==3:
+        await callback.answer()
+        await party_back(callback.message,state,edit=True)
+        return
+    if parts[2]=="go" and len(parts)==3:
+        await state.clear()
+        await callback.answer()
+        if mode=="avia":
+            from bot.handlers.search import _do_search
+            await _do_search(callback.message,data["party_origin"],data["party_destination"],data["party_day"],
+                             owner_id=callback.from_user.id,replace=True,prefer_tutu=True,party=party)
+        else:
+            await run_ground(callback.message,mode,data["party_origin"],data["party_destination"],data["party_day"],callback.from_user.id,edit=True,party=party)
+        return
+    if len(parts)!=4 or parts[2] not in party or parts[3] not in {"plus","minus"}:
+        await callback.answer("Недоступное действие.",show_alert=True)
+        return
+    changed={**party,parts[2]:party[parts[2]]+(1 if parts[3]=="plus" else -1)}
+    if not _party_valid(mode,changed):
+        await callback.answer("Достигнут лимит или такой состав недоступен.",show_alert=True)
+        return
+    await state.update_data(party_counts=changed)
+    await callback.answer()
+    text,markup=_party_card(await state.get_data())
+    await callback.message.edit_text(text,reply_markup=markup)
+
+
+async def party_back(message,state,*,edit=False):
+    data=await state.get_data()
+    mode=data.get("party_mode")
+    if mode=="avia":
+        from bot.handlers.search import SearchStates, open_route_calendar
+        if edit:
+            await open_route_calendar(message,state,data["party_origin"],data["party_destination"])
+        else:
+            await state.set_state(SearchStates.choosing_date)
+            card=await message.answer("Выберите дату вылета:",reply_markup=calendar_keyboard("search",include_no_date=True))
+            await state.update_data(origin=data["party_origin"],destination=data["party_destination"],search_calendar_id=getattr(card,"message_id",None))
+    elif mode in GROUND_MODES:
+        await state.update_data(ground_origin=data["party_origin"],ground_destination=data["party_destination"],ground_mode=mode,ground_owner=data["party_owner"])
+        await ground_calendar(message,state,edit=edit)
+    else:
+        await start_transport_picker(message,state)
