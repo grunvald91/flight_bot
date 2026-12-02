@@ -212,18 +212,20 @@ async def test_find_tickets_starts_chat_search_not_inline():
     from bot.states.search import SearchStates
 
     for via_callback in (False, True):
-        message = SimpleNamespace(answer=AsyncMock())
+        message = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=42), chat=SimpleNamespace(type="private", id=42))
         state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
         if via_callback:
-            callback = SimpleNamespace(message=message, answer=AsyncMock())
+            callback = SimpleNamespace(message=message, from_user=SimpleNamespace(id=42), answer=AsyncMock())
             await cb_search_from_menu(callback, state)
             callback.answer.assert_awaited_once()
         else:
             await persistent_search(message, state)
         state.clear.assert_awaited_once()
-        state.set_state.assert_awaited_once_with(SearchStates.choosing_origin)
+        state.set_state.assert_not_awaited()
         message.answer.assert_awaited_once()
-        assert "Введите город вылета" in message.answer.call_args.args[0]
+        assert "Выберите вид транспорта" in message.answer.call_args.args[0]
+        rows=message.answer.call_args.kwargs["reply_markup"].inline_keyboard
+        assert {b.callback_data for row in rows for b in row}=={"transportpick:avia","transportpick:railway","transportpick:bus","transportpick:etrain","travel:compare"}
 
 
 @pytest.mark.asyncio
@@ -267,7 +269,7 @@ async def test_back_keeps_entered_data():
     from bot.handlers.common import persistent_back
     from bot.states.search import SearchStates
     state = SimpleNamespace(get_state=AsyncMock(return_value=SearchStates.choosing_date.state),
-        set_state=AsyncMock(), clear=AsyncMock())
+        get_data=AsyncMock(return_value={}), set_state=AsyncMock(), clear=AsyncMock())
     message = SimpleNamespace(answer=AsyncMock())
     await persistent_back(message, state)
     state.set_state.assert_awaited_once_with(SearchStates.choosing_destination)
@@ -306,3 +308,195 @@ async def test_stale_calendar_cannot_change_search():
     callback.data = "calcancel:search"
     await calendar_cancel(callback,state)
     state.clear.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,method",[("railway","search_rail"),("bus","search_bus"),("etrain","search_etrain")])
+async def test_ground_search_uses_dedicated_provider_and_one_card(monkeypatch,mode,method):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    day=(date.today()+timedelta(days=1)).isoformat()
+    offer={"price":{"amount":123,"currency":"RUB"},"legs":[{"segments":[{"from":"Город — станция А","to":"Город — станция Б","departure_at":day+"T10:00:00+03:00","arrival_at":day+"T11:00:00+03:00","voyage_no":"123","carrier":"Тест"}]}],"checkout_url":"https://www.tutu.ru/example"}
+    fn=AsyncMock(return_value={"offers":[offer]})
+    monkeypatch.setattr(travel.tutu_mcp,method,fn)
+    save=AsyncMock()
+    monkeypatch.setattr(travel,"save_ground_route",save)
+    card=SimpleNamespace(edit_text=AsyncMock())
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),answer=AsyncMock(return_value=card))
+    await travel.run_ground(message,mode,"Москва","Казань",day,42)
+    counts={"passengers":1} if mode=="railway" else {"adults":1,"children":0} if mode=="bus" else {}
+    fn.assert_awaited_once_with("Москва","Казань",day,page=1,page_size=5,sort="price_asc",**counts)
+    save.assert_awaited_once_with(42,mode,"Москва","Казань")
+    message.answer.assert_awaited_once()
+    card.edit_text.assert_awaited_once()
+    assert "станция А" in card.edit_text.call_args.args[0]
+    assert "123 ₽" in card.edit_text.call_args.args[0]
+    assert any(b.callback_data.startswith("groundbuy:") for row in card.edit_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row if b.callback_data)
+
+
+@pytest.mark.asyncio
+async def test_ground_routes_are_owner_and_mode_scoped(monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
+    from database.models import Base
+    from database import crud
+    engine=create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn: await conn.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(crud,"async_session_maker",async_sessionmaker(engine,expire_on_commit=False))
+        for dest in ["Казань","Тула","Тверь","Рязань","Коломна","Владимир","Казань"]:
+            await crud.save_ground_route(42,"railway","Москва",dest)
+        await crud.save_ground_route(42,"bus","Москва","Тула")
+        await crud.save_ground_route(99,"railway","Москва","Пермь")
+        assert await crud.get_ground_routes(42,"railway")==[("Москва",d) for d in ["Казань","Владимир","Коломна","Рязань","Тверь"]]
+        assert await crud.get_ground_routes(42,"railway",offset=5)==[("Москва","Тула")]
+        assert await crud.get_ground_routes(42,"bus")==[("Москва","Тула")]
+    finally: await engine.dispose()
+
+
+def test_ground_links_reject_untrusted_domains():
+    assert travel._ground_url("https://bus.tutu.ru/seats")
+    for value in ("https://tutu.ru.evil.example/","http://tutu.ru/","https://tutu.ru@evil.example/","https://tutu.ru:444/"):
+        assert travel._ground_url(value) is None
+
+
+def test_party_counts_mode_limits():
+    assert travel._party_valid("avia",{"adults":2,"children":3,"infants":1})
+    assert not travel._party_valid("avia",{"adults":1,"children":0,"infants":2})
+    assert not travel._party_valid("bus",{"adults":2,"children":7,"infants":0})
+    assert travel._party_valid("bus",{"adults":2,"children":6,"infants":0})
+    assert not travel._party_valid("railway",{"adults":2,"children":1,"infants":0})
+    assert travel._party_valid("railway",{"adults":3,"children":0,"infants":0})
+    assert not travel._party_valid("avia",{"adults":True,"children":0,"infants":0})
+
+
+@pytest.mark.asyncio
+async def test_party_selection_is_owned_and_bus_group_counts_survive_paging(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    day=(date.today()+timedelta(days=1)).isoformat()
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
+    await travel.start_party_search(message,state,"bus","Москва","Казань",day,42,edit=True)
+    data=await state.get_data()
+    callback=SimpleNamespace(message=message,from_user=SimpleNamespace(id=99),answer=AsyncMock(),data=f"party:{data['party_nonce']}:children:plus")
+    await travel.change_party(callback,state)
+    assert (await state.get_data())["party_counts"]["children"]==0
+    callback.from_user.id=42
+    await travel.change_party(callback,state)
+    assert (await state.get_data())["party_counts"]["children"]==1
+    run=AsyncMock()
+    monkeypatch.setattr(travel,"run_ground",run)
+    callback.data=f"party:{data['party_nonce']}:go"
+    await travel.change_party(callback,state)
+    party={"adults":1,"children":1,"infants":0}
+    run.assert_awaited_once_with(message,"bus","Москва","Казань",day,42,edit=True,party=party)
+    key=travel.tutu_search_cache.put({"offers":[],"meta":{"mode":"bus","owner_id":42,"chat_id":42,"origin":"Москва","destination":"Казань","departure_date":day,"page":1,"sort":"price_asc","has_next":True,"party":party}})
+    callback.data=f"groundpage:{key}:next"
+    await travel.ground_page(callback)
+    run.assert_awaited_with(message,"bus","Москва","Казань",day,42,edit=True,page=2,sort="price_asc",save=False,party=party)
+
+
+@pytest.mark.asyncio
+async def test_provider_avia_and_bus_receive_group_counts(monkeypatch):
+    from unittest.mock import AsyncMock
+    client=TutuMCPClient()
+    call=AsyncMock(return_value={"offers":[],"meta":{"has_more":False}})
+    monkeypatch.setattr(client,"_call",call)
+    await client.search_avia_all("Москва","Казань","2090-01-01",adults=2,children=2,infants=1)
+    args=call.call_args.args[1]
+    assert (args["adults"],args["children"],args["infants"])==(2,2,1)
+    await client.search_bus("Москва","Казань","2090-01-01",adults=2,children=2)
+    assert call.call_args.args[1]["children"]==2
+
+
+@pytest.mark.asyncio
+async def test_tutu_group_search_preserves_airport_names(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    from bot.handlers import tutu
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    day=(date.today()+timedelta(days=1)).isoformat()
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
+    await travel.start_party_search(message,state,"avia","Шереметьево","Стамбул",day,42,edit=True,source="tutu")
+    data=await state.get_data()
+    run=AsyncMock(return_value=True)
+    monkeypatch.setattr(tutu,"_run_tutu_search",run)
+    callback=SimpleNamespace(message=message,from_user=SimpleNamespace(id=42),answer=AsyncMock(),data=f"party:{data['party_nonce']}:go")
+    await travel.change_party(callback,state)
+    run.assert_awaited_once_with(message,"Шереметьево","Стамбул",day,owner_id=42,progress_message=message,party={"adults":1,"children":0,"infants":0})
+
+
+@pytest.mark.asyncio
+async def test_old_calendar_cannot_cancel_or_navigate_current_route():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from bot.handlers.calendar import StaleCalendarFilter,calendar_cancel,calendar_navigate
+    from bot.states.search import GroundSearchStates
+    state=SimpleNamespace(get_state=AsyncMock(return_value=GroundSearchStates.choosing_date.state),
+                          get_data=AsyncMock(return_value={"ground_calendar_id":123}),clear=AsyncMock())
+    message=SimpleNamespace(message_id=99,edit_text=AsyncMock(),edit_reply_markup=AsyncMock())
+    callback=SimpleNamespace(data="caldate:ground:2099-12-10",message=message,answer=AsyncMock())
+    assert await StaleCalendarFilter()(callback,state)
+    callback.data="calcancel:ground"
+    await calendar_cancel(callback,state)
+    state.clear.assert_not_awaited()
+    callback.data="calnav:ground:2099-12"
+    await calendar_navigate(callback,state)
+    message.edit_reply_markup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ground_page_invalidates_old_result_buttons(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    day=(date.today()+timedelta(days=1)).isoformat()
+    key=travel.tutu_search_cache.put({"offers":[],"meta":{"mode":"bus","owner_id":42,"chat_id":42,"message_id":123,
+        "origin":"Москва","destination":"Казань","departure_date":day,"page":1,"sort":"price_asc","has_next":True}})
+    callback=SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=99),
+        from_user=SimpleNamespace(id=42),answer=AsyncMock(),data=f"groundpage:{key}:next")
+    run=AsyncMock()
+    monkeypatch.setattr(travel,"run_ground",run)
+    await travel.ground_page(callback)
+    run.assert_not_awaited()
+    callback.message.message_id=123
+    await travel.ground_page(callback)
+    run.assert_awaited_once()
+    assert travel.tutu_search_cache.get(key) is None
+    await travel.ground_page(callback)
+    assert run.await_count==1
+
+
+@pytest.mark.asyncio
+async def test_party_counts_preserved_when_changing_date():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from datetime import date,timedelta
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    day=date.today()+timedelta(days=1)
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),message_id=123,edit_text=AsyncMock())
+    await travel.start_party_search(message,state,"avia","AER","MOW",day.isoformat(),42,edit=True)
+    party={"adults":2,"children":1,"infants":1}
+    await state.update_data(party_counts=party)
+    await travel.party_back(message,state,edit=True)
+    await travel.start_party_search(message,state,"avia","AER","MOW",(day+timedelta(days=1)).isoformat(),42,edit=True)
+    assert (await state.get_data())["party_counts"]==party
+    await travel.start_party_search(message,state,"avia","AER","LED",day.isoformat(),42,edit=True)
+    assert (await state.get_data())["party_counts"]=={"adults":1,"children":0,"infants":0}
+
+
+def test_ground_datetime_shows_arrival_day_and_keeps_provider_local_time():
+    assert travel._ground_datetime("2090-10-02T03:05:00+05:00")=="02.10 03:05"
+    assert travel._ground_datetime(None)=="время не указано"

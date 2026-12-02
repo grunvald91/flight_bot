@@ -1,11 +1,11 @@
 import logging
 from datetime import datetime, date
 
-from sqlalchemy import select, delete, update
+from sqlalchemy import select, delete, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.database import async_session_maker
-from database.models import User, SearchHistory, Favorite, PriceSubscription, RequestLog, UserSettings
+from database.models import User, SearchHistory, Favorite, PriceSubscription, RequestLog, UserSettings, GroundSearchHistory
 
 logger = logging.getLogger(__name__)
 
@@ -320,7 +320,36 @@ async def update_subscription_price(sub_id: int, price: int):
         await session.commit()
 
 
-async def get_search_history(telegram_id: int, limit: int = 10) -> list[SearchHistory]:
+async def get_recent_air_routes(telegram_id: int, limit: int = 5) -> list[tuple[str, str]]:
+    """Most recent distinct directed routes, independent of travel date."""
+    async with async_session_maker() as session:
+        result = await session.execute(
+            select(SearchHistory.origin, SearchHistory.destination)
+            .join(User, SearchHistory.user_id == User.id)
+            .where(User.telegram_id == telegram_id, SearchHistory.search_type == "route",
+                   SearchHistory.destination.is_not(None), SearchHistory.origin != SearchHistory.destination)
+            .group_by(SearchHistory.origin, SearchHistory.destination)
+            .order_by(func.max(SearchHistory.created_at).desc(), func.max(SearchHistory.id).desc())
+            .limit(max(1, min(limit, 30)))
+        )
+        return [(row[0], row[1]) for row in result.all()]
+
+
+async def save_air_route_search(telegram_id: int, origin: str, destination: str,
+                                depart_date: str | None, results_count: int) -> None:
+    """Append a completed route search to the same history used by inline search."""
+    try:
+        user = await get_or_create_user(telegram_id)
+        async with async_session_maker() as session:
+            session.add(SearchHistory(user_id=user.id, origin=origin, destination=destination,
+                                      depart_date=date.fromisoformat(depart_date) if depart_date else None,
+                                      search_type="route", results_count=results_count))
+            await session.commit()
+    except Exception:
+        logger.warning("Could not save route search history; details suppressed")
+
+
+async def get_search_history(telegram_id: int, limit: int = 10, *, offset: int = 0) -> list[SearchHistory]:
     async with async_session_maker() as session:
         user = await _get_user(session, telegram_id)
         if not user:
@@ -329,10 +358,17 @@ async def get_search_history(telegram_id: int, limit: int = 10) -> list[SearchHi
         result = await session.execute(
             select(SearchHistory)
             .where(SearchHistory.user_id == user.id)
-            .order_by(SearchHistory.created_at.desc())
-            .limit(limit)
+            .order_by(SearchHistory.created_at.desc(), SearchHistory.id.desc())
+            .offset(max(0, offset))
+            .limit(max(1, min(limit, 100)))
         )
         return list(result.scalars().all())
+
+
+async def get_owned_search_entry(telegram_id: int, entry_id: int) -> SearchHistory | None:
+    async with async_session_maker() as session:
+        return await session.scalar(select(SearchHistory).join(User, SearchHistory.user_id == User.id)
+                                    .where(User.telegram_id == telegram_id, SearchHistory.id == entry_id))
 
 
 async def _get_user(session: AsyncSession, telegram_id: int) -> User | None:
@@ -769,3 +805,30 @@ async def update_user_settings(telegram_id: int, **kwargs) -> bool:
 
         await session.commit()
         return True
+
+
+async def get_ground_routes(telegram_id: int, mode: str, *, limit: int = 5, offset: int = 0) -> list[tuple[str,str]]:
+    if mode not in {"railway", "bus", "etrain"}:
+        return []
+    async with async_session_maker() as session:
+        rows = await session.execute(
+            select(GroundSearchHistory.origin, GroundSearchHistory.destination)
+            .join(User, GroundSearchHistory.user_id == User.id)
+            .where(User.telegram_id == telegram_id, GroundSearchHistory.transport == mode)
+            .group_by(GroundSearchHistory.origin, GroundSearchHistory.destination)
+            .order_by(func.max(GroundSearchHistory.created_at).desc(), func.max(GroundSearchHistory.id).desc())
+            .offset(max(0, offset)).limit(max(1, min(30, limit)))
+        )
+        return [(row[0], row[1]) for row in rows.all()]
+
+
+async def save_ground_route(telegram_id: int, mode: str, origin: str, destination: str):
+    if mode not in {"railway", "bus", "etrain"} or not origin or not destination or max(len(origin),len(destination)) > 120 or origin.casefold() == destination.casefold():
+        return
+    try:
+        user = await get_or_create_user(telegram_id)
+        async with async_session_maker() as session:
+            session.add(GroundSearchHistory(user_id=user.id, transport=mode, origin=origin, destination=destination))
+            await session.commit()
+    except Exception:
+        logger.warning("Ground route history save failed; details suppressed")

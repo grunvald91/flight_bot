@@ -171,7 +171,7 @@ class DiscoveryArchive:
             "offers": [_display_offer(offer, summaries[index] if index < len(summaries) else None)
                        for index, offer in enumerate(payload.get("offers", []))],
             "meta": {name: (payload.get("meta") or {}).get(name)
-                     for name in ("origin", "departure_date", "unverified", "owner_id", "chat_id", "kind")},
+                     for name in ("origin", "destination", "departure_date", "unverified", "owner_id", "chat_id", "kind", "compare_fares", "party")},
         }
         encoded = json.dumps(display, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as conn:
@@ -258,6 +258,22 @@ class DiscoveryArchive:
             with conn:
                 conn.execute("INSERT OR REPLACE INTO search_archive (key, expires_at, payload) VALUES (?, ?, ?)",
                              (key, 0, encoded))
+
+    def recent_air_routes(self, owner_id: int, limit: int = 5) -> list[tuple[str, str]]:
+        """Recover exact private routes from previously archived searches."""
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT origin, destination FROM ("
+                "SELECT rowid AS seq, json_extract(payload, '$.meta.origin') AS origin, "
+                "json_extract(payload, '$.meta.destination') AS destination FROM search_archive "
+                "WHERE json_extract(payload, '$.meta.owner_id') = ? AND "
+                "json_extract(payload, '$.meta.chat_id') = ? AND "
+                "json_extract(payload, '$.meta.kind') IN ('fare','tutu')) "
+                "WHERE origin GLOB '[A-Z][A-Z][A-Z]' AND destination GLOB '[A-Z][A-Z][A-Z]' "
+                "AND origin != destination GROUP BY origin, destination ORDER BY max(seq) DESC LIMIT ?",
+                (owner_id, owner_id, max(1, min(limit, 30)))
+            ).fetchall()
+        return [(origin, destination) for origin, destination in rows]
 
     def get(self, key: str) -> dict | None:
         if not _KEY.fullmatch(key):

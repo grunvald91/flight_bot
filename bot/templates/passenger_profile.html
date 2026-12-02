@@ -46,27 +46,27 @@
     </div>
   </section>
   <section id="existingCard" class="card hidden">
-    <h2>Сохранённые пассажиры</h2>
+    <h2>Сохранённые пассажиры</h2><p id="peopleCount" class="muted"></p>
     <label>Выберите профиль<select id="profileSelect"></select></label>
     <button id="editProfile" class="secondary" type="button">Изменить выбранного</button>
     <button id="addProfile" class="secondary" type="button">Добавить пассажира</button>
-    <button id="addDocument" class="secondary" type="button">Добавить другой паспорт выбранного пассажира</button>
-    <button id="removeProfile" type="button" class="danger">Удалить выбранного</button>
+    <button id="addDocument" class="secondary" type="button">Добавить документ выбранного пассажира</button>
+    <button id="removeProfile" type="button" class="danger">Удалить выбранный документ</button>
     <div id="maskedSummary" class="summary"></div>
     <p class="muted">Номера документов скрыты. Полные данные доступны только при редактировании или явной сверке перед оформлением.</p>
   </section>
 
   <section id="profileCard" class="card hidden">
     <h2 id="profileHeading">Добавить пассажира</h2>
-    <p class="muted">До 9 профилей. Для одного человека можно сохранить внутренний паспорт РФ и загранпаспорт отдельными записями. Выбирайте документ, подходящий для маршрута. ФИО указывайте точно как в выбранном паспорте: для паспорта РФ — русскими буквами, для загранпаспорта — латиницей.</p>
+    <p class="muted">До 9 пассажиров. У каждого можно хранить несколько документов: паспорт РФ, загранпаспорт и свидетельство о рождении РФ. Для родственника или ребёнка нажмите «Добавить пассажира», для того же человека — «Добавить документ выбранного пассажира». Старые отдельные записи не объединяются автоматически. ФИО вводите как в документе.</p>
     <form id="profileForm" autocomplete="off">
       <div class="grid">
-        <label class="full">Документ<select name="document_type" required><option value="FOREIGN_PASSPORT">Загранпаспорт</option><option value="RUSSIAN_PASSPORT">Паспорт РФ</option></select></label>
+        <label class="full">Документ<select name="document_type" required><option value="FOREIGN_PASSPORT">Загранпаспорт</option><option value="RUSSIAN_PASSPORT">Паспорт РФ</option><option value="BIRTH_CERTIFICATE">Свидетельство о рождении РФ</option></select></label>
         <label><span id="firstNameLabel">Имя латиницей</span><input name="first_name" required minlength="2" maxlength="60" autocomplete="off"></label>
         <label><span id="lastNameLabel">Фамилия латиницей</span><input name="last_name" required minlength="2" maxlength="60" autocomplete="off"></label>
         <label class="full"><span id="middleNameLabel">Отчество латиницей, если есть</span><input name="middle_name" maxlength="60" autocomplete="off"></label>
         <div id="aviaNameFields" class="full hidden">
-          <p class="muted">Для авиабилетов через Туту требуется латиница даже с паспортом РФ. Укажите точное написание, допустимое перевозчиком. Не угадывайте транслитерацию. Для хранения паспорта эти поля необязательны; без имени и фамилии латиницей автооформление самолёта недоступно.</p>
+          <p class="muted">Для авиабилетов может потребоваться латиница даже с российским документом. Укажите точное написание, допустимое перевозчиком. Не угадывайте транслитерацию. Для хранения документа эти поля необязательны. Групповое оформление детей будет подключено отдельно.</p>
           <div class="grid">
             <label>Имя для авиабилета<input name="avia_first_name" maxlength="60" autocomplete="off"></label>
             <label>Фамилия для авиабилета<input name="avia_last_name" maxlength="60" autocomplete="off"></label>
@@ -76,9 +76,10 @@
         <label>Дата рождения<input name="birthday" type="date" required autocomplete="off"></label>
         <label>Пол<select name="sex" required><option value="">Выберите</option><option value="MALE">Мужской</option><option value="FEMALE">Женский</option></select></label>
         <label><span id="documentLabel">Номер документа</span><input name="document_number" required maxlength="30" autocomplete="off"></label>
+        <p id="birthCertificateHint" class="full muted hidden">Введите римские цифры латинскими буквами, две русские буквы серии и шесть цифр номера, например II-МЮ-123456. Для зарубежной поездки ребёнка обычно требуется загранпаспорт; проверьте требования маршрута. Свидетельство можно сохранить уже сейчас, автоматическое оформление детей пока не подключено.</p>
         <label id="expiryField">Действует до<input name="expires_at" type="date" required autocomplete="off"></label>
-        <label>Email для билета<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
-        <label class="full">Телефон для билета<input name="phone" type="tel" required maxlength="20" placeholder="+79991234567" autocomplete="off"></label>
+        <label>Email получателя билета (для ребёнка — взрослого)<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
+        <label class="full">Телефон получателя билета (для ребёнка — взрослого)<input name="phone" type="tel" required maxlength="20" placeholder="+79991234567" autocomplete="off"></label>
       </div>
       <label class="check"><input name="storage_consent" type="checkbox" required><span>Я имею право сохранять эти данные (в том числе данные другого пассажира) и согласен на их зашифрованное хранение. Передача в Туту — только после отдельного подтверждения оформления.</span></label>
       <button id="saveBtn" class="primary" type="submit">Сохранить зашифрованный профиль</button>

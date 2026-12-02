@@ -9,6 +9,7 @@ from aiogram.client.telegram import TelegramAPIServer
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 from aiogram.types import BotCommand
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from bot.config import BOT_TOKEN
 from bot.handlers import admin, browse, calendar, common, discover, entry, inline_mode, favorites, history, month, profile, subscriptions, search, stats, settings, travel, tutu
@@ -77,7 +78,9 @@ async def main():
     except Exception as exc:
         logger.warning("Could not restore Telegram short description: %s", exc)
 
-    dp = WidgetDispatcher()
+    # Serialize FSM updates for one user/chat: concurrent +/− and search
+    # callbacks must not read and overwrite the same passenger counts.
+    dp = WidgetDispatcher(events_isolation=SimpleEventIsolation())
 
     # Logging middleware — logs all requests to DB
     dp.message.middleware(RequestLoggingMiddleware())

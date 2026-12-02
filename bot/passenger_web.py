@@ -85,7 +85,8 @@ class ProfileInput(BaseModel):
 
 
 class ProfileWrite(ProfileInput):
-    profile_id: str | None = None  # None adds a new passenger.
+    profile_id: str | None = None  # None adds a document.
+    document_for: str | None = None  # Explicit link to another document of the same passenger.
     expected_version: int
 
 
@@ -227,12 +228,12 @@ def _clean_text(value: str | None, *, min_len: int = 0, max_len: int = 100) -> s
 def _validated_profile(data: ProfileInput) -> dict:
     if not data.storage_consent:
         raise HTTPException(422, "Нужно подтвердить сохранение данных в зашифрованном профиле")
-    if data.document_type not in {"FOREIGN_PASSPORT", "RUSSIAN_PASSPORT"}:
-        raise HTTPException(422, "Выберите загранпаспорт или внутренний паспорт РФ")
-    russian = data.document_type == "RUSSIAN_PASSPORT"
+    if data.document_type not in {"FOREIGN_PASSPORT", "RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}:
+        raise HTTPException(422, "Выберите паспорт или свидетельство о рождении РФ")
+    russian = data.document_type in {"RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}
     letters = "А-Яа-яЁё" if russian else "A-Za-z"
     name_re = re.compile(rf"[{letters}]+(?:[ '\-][{letters}]+)*")
-    alphabet = "русскими буквами (как в паспорте РФ)" if russian else "латиницей (как в загранпаспорте)"
+    alphabet = "русскими буквами (как в документе)" if russian else "латиницей (как в загранпаспорте)"
     first_name = _clean_text(data.first_name, min_len=2, max_len=60)
     last_name = _clean_text(data.last_name, min_len=2, max_len=60)
     middle_name = _clean_text(data.middle_name, max_len=60) or None
@@ -261,7 +262,7 @@ def _validated_profile(data: ProfileInput) -> dict:
     except ValueError as exc:
         raise HTTPException(422, "Проверьте даты") from exc
     today = date.today()
-    if birthday >= today or birthday.year < today.year - 120:
+    if birthday > today or birthday.year < today.year - 120:
         raise HTTPException(422, "Проверьте дату рождения")
     if expires_at is not None and expires_at <= today:
         raise HTTPException(422, "Срок действия загранпаспорта уже истёк")
@@ -269,6 +270,14 @@ def _validated_profile(data: ProfileInput) -> dict:
     if data.document_type == "RUSSIAN_PASSPORT":
         if not re.fullmatch(r"[0-9]{10}", document_number):
             raise HTTPException(422, "Введите 10 цифр серии и номера паспорта РФ")
+    elif data.document_type == "BIRTH_CERTIFICATE":
+        # Russian civil birth certificate: Roman series (Latin), Cyrillic letters,
+        # six digits. Retain the official displayed spelling; never transliterate.
+        document_number = re.sub(r"[‐‑‒–—−]", "-", document_number)
+        parts = re.fullmatch(r"([IVXLCDM]{1,10})-?([А-ЯЁ]{2})-?([0-9]{6})", document_number)
+        if not parts:
+            raise HTTPException(422, "Введите серию и номер свидетельства РФ: например II-МЮ-123456 (римские цифры латиницей, две русские буквы и шесть цифр)")
+        document_number = "-".join(parts.groups())
     elif not re.fullmatch(r"[A-Z0-9<]{4,30}", document_number):
         raise HTTPException(422, "Проверьте номер загранпаспорта")
     email = _clean_text(data.email, min_len=5, max_len=254).lower()
@@ -286,7 +295,7 @@ def _validated_profile(data: ProfileInput) -> dict:
             "middle_name": middle_name,
             "birthday": birthday.isoformat(),
             "sex": data.sex,
-            "voyager_type": "ADULT",
+            # Fare category is trip-specific and must not be persisted as ADULT.
             "document": {
                 "document_type": data.document_type,
                 "number": document_number,
@@ -332,6 +341,10 @@ def _validate_saved_profile(profile: dict) -> None:
     _validated_profile(ProfileInput(**_flatten_profile(profile), storage_consent=True))
 
 
+def _age_on(birthday: date, on_date: date) -> int:
+    return on_date.year - birthday.year - ((on_date.month, on_date.day) < (birthday.month, birthday.day))
+
+
 def _mask_profile(profile: dict) -> dict:
     flat = _flatten_profile(profile)
     number = flat["document_number"]
@@ -340,7 +353,9 @@ def _mask_profile(profile: dict) -> dict:
         "birth_year": flat["birthday"][:4],
         "document": f"••••••{number[-4:]}",
         "document_type": flat["document_type"],
-        "avia_ready": flat["document_type"] != "RUSSIAN_PASSPORT" or bool(flat["avia_first_name"] and flat["avia_last_name"]),
+        "avia_ready": flat["document_type"] == "FOREIGN_PASSPORT" or bool(flat["avia_first_name"] and flat["avia_last_name"]),
+        "single_booking_supported": flat["document_type"] != "BIRTH_CERTIFICATE" and _age_on(date.fromisoformat(flat["birthday"]), date.today()) >= 18,
+        "age_years": _age_on(date.fromisoformat(flat["birthday"]), date.today()),
         "expires_at": flat["expires_at"],
         "email": re.sub(r"(^.).*(@.*$)", r"\1•••\2", flat["email"]),
         "phone": f"••••{flat['phone'][-4:]}",
@@ -361,6 +376,27 @@ async def _load_profile(telegram_id: int) -> tuple[dict, int] | None:
 # The legacy primary profile stays readable; additional profiles are encrypted
 # field-by-field in the same owner-bound envelope. No database migration.
 MAX_PROFILES = 9
+MAX_DOCUMENTS = MAX_PROFILES * 3
+
+
+def _person_key(key: str, profile: dict) -> str:
+    # Old entries have no explicit relationship. Never infer one from name or birth date.
+    return profile.get("person_id") or key
+
+
+def _same_person_documents(profiles: dict, key: str) -> list[tuple[str, dict]]:
+    person = _person_key(key, profiles[key])
+    return [(other_key, item) for other_key, item in profiles.items()
+            if _person_key(other_key, item) == person]
+
+
+def _same_identity(first: dict, second: dict) -> bool:
+    return all(first["passenger"].get(field) == second["passenger"].get(field)
+               for field in ("birthday", "sex"))
+
+
+def _document_type(profile: dict) -> str:
+    return profile["passenger"]["document"]["document_type"]
 
 
 def _profiles(collection: dict | None) -> dict:
@@ -384,7 +420,10 @@ def _selected_profile(collection: dict, profile_id: str) -> dict:
 
 
 async def _write_collection(owner: int, profiles: dict, expected_version: int, launch_id: int) -> int:
-    envelope = _profile_crypto().encrypt(_pack_profiles(profiles), owner_id=owner)
+    try:
+        envelope = _profile_crypto().encrypt(_pack_profiles(profiles), owner_id=owner)
+    except ValueError:
+        raise HTTPException(422, "Не удалось сохранить коллекцию документов. Проверьте объём данных.") from None
     try:
         return await save_profile_envelope(owner, envelope, expected_version=expected_version, launch_id=launch_id)
     except ValueError:
@@ -393,6 +432,8 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int, l
 
 def _validate_air_passenger(profile: dict, payload: dict) -> None:
     _validate_saved_profile(profile)
+    if _document_type(profile) == "BIRTH_CERTIFICATE":
+        raise HTTPException(409, "Свидетельство сохранено. Для ребёнка используйте групповое оформление, когда оно станет доступно, или сайт Туту. Текущий режим одного взрослого не поддерживает этот документ.")
     try:
         ref = payload["checkout_ref"]
         departure = date.fromisoformat(ref["departure_at"][:10])
@@ -406,9 +447,9 @@ def _validate_air_passenger(profile: dict, payload: dict) -> None:
     except (ValueError, KeyError, TypeError):
         raise HTTPException(409, "Не удалось определить даты поездки. Повторите поиск.") from None
     birthday = date.fromisoformat(profile["passenger"]["birthday"])
-    age = departure.year - birthday.year - ((departure.month, departure.day) < (birthday.month, birthday.day))
-    if age < 12:
-        raise HTTPException(409, "Этот билет рассчитан на взрослого. Детский тариф пока оформляется на Туту.")
+    age = _age_on(birthday, departure)
+    if age < 18:
+        raise HTTPException(409, "Для несовершеннолетнего используйте оформление на сайте Туту. Групповое оформление с отдельным взрослым получателем пока не подключено.")
     expires = profile["passenger"]["document"].get("expires_at")
     if expires and date.fromisoformat(expires) <= max(travel_dates):
         raise HTTPException(409, "Документ истекает до завершения поездки. Обновите профиль.")
@@ -441,7 +482,7 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
     offer = _safe_avia_offer(payload.get("checkout_ref") or {})
     if summary.get("departure_at") != offer["departure_at"]:
         raise HTTPException(409, "Время выбранного предложения изменилось. Повторите поиск.")
-    passenger = dict(profile["passenger"])
+    passenger = {**profile["passenger"], "voyager_type": "ADULT"}
     customer = dict(profile["customer"])
     if (passenger.get("document") or {}).get("document_type") == "RUSSIAN_PASSPORT":
         names = profile.get("avia_names") or {}
@@ -549,7 +590,7 @@ async def api_context(request: Request):
         "purpose": session["purpose"],
         "has_profile": loaded is not None,
         "profile_masked": _mask_profile(loaded[0]) if loaded else None,
-        "profiles": [{"id": key, **_mask_profile(value)} for key, value in _profiles(loaded[0] if loaded else None).items()],
+        "profiles": [{"id": key, "person_id": _person_key(key, value), **_mask_profile(value)} for key, value in _profiles(loaded[0] if loaded else None).items()],
         "profile_version": loaded[1] if loaded else 0,
     }
     if session["purpose"] != "booking":
@@ -670,12 +711,48 @@ async def api_save_profile(data: ProfileWrite, request: Request):
     key = data.profile_id
     if key is not None and key not in profiles:
         raise HTTPException(404, "Пассажир не найден")
-    if key is not None and profiles[key].get("avia_names") and data.document_type == "RUSSIAN_PASSPORT":
+    # New duplicate documents must not turn one traveller into two. Allow
+    # editing an unchanged legacy document so old data can still be corrected.
+    def identity(item):
+        doc = item["passenger"]["document"]
+        return doc["document_type"], re.sub(r"[\s\-‐‑‒–—−]", "", doc["number"]).upper()
+    unchanged = key is not None and identity(profiles[key]) == identity(profile)
+    if not unchanged and any(other_key != key and identity(item) == identity(profile)
+                             for other_key, item in profiles.items()):
+        raise HTTPException(409, "Этот документ уже сохранён. Выберите существующего пассажира и документ.")
+    if key is not None and profiles[key].get("avia_names") and data.document_type in {"RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}:
         if not {"avia_first_name", "avia_last_name", "avia_middle_name"}.issubset(data.model_fields_set):
             raise HTTPException(409, "Форма устарела. Закройте её и откройте заново, чтобы сохранить написание для авиабилетов.")
-    if key is None:
-        if len(profiles) >= MAX_PROFILES:
+    if data.document_for is not None:
+        if key is not None or data.document_for not in profiles:
+            raise HTTPException(422, "Выберите существующего пассажира для добавления документа")
+        source = profiles[data.document_for]
+        related = _same_person_documents(profiles, data.document_for)
+        if not _same_identity(source, profile):
+            raise HTTPException(422, "Дата рождения и пол должны совпадать с данными выбранного пассажира")
+        if any(_document_type(item) == data.document_type for _, item in related):
+            raise HTTPException(409, "Документ этого типа уже сохранён у пассажира. Измените существующий документ.")
+        person_id = source.get("person_id") or secrets.token_hex(16)
+        # Materialize the explicit link before the primary entry can be reassigned.
+        for other_key, item in related:
+            profiles[other_key] = {**item, "person_id": person_id}
+        profile["person_id"] = person_id
+    elif key is not None:
+        related = [(other_key, item) for other_key, item in _same_person_documents(profiles, key) if other_key != key]
+        if any(not _same_identity(item, profile) for _, item in related):
+            raise HTTPException(422, "Дата рождения и пол связанных документов должны совпадать. Сначала удалите ошибочную связь или документ.")
+        if any(_document_type(item) == data.document_type for _, item in related):
+            raise HTTPException(409, "Документ этого типа уже сохранён у пассажира.")
+        if profiles[key].get("person_id"):
+            profile["person_id"] = profiles[key]["person_id"]
+    else:
+        people = {_person_key(other_key, item) for other_key, item in profiles.items()}
+        if len(people) >= MAX_PROFILES:
             raise HTTPException(422, "Можно сохранить до 9 пассажиров")
+        profile["person_id"] = secrets.token_hex(16)
+    if key is None:
+        if len(profiles) >= MAX_DOCUMENTS:
+            raise HTTPException(422, "Достигнут лимит сохранённых документов")
         key = "primary" if not profiles else secrets.token_hex(16)
     profiles[key] = profile
     version = await _write_collection(owner, profiles, data.expected_version, session["launch_id"])

@@ -109,6 +109,8 @@ class TutuMCPClient:
         adults: int = 1,
         page_size: int = 30,
         page: int = 1,
+        children: int = 0,
+        infants: int = 0,
     ) -> dict:
         return await self._call(
             "search_avia",
@@ -117,8 +119,8 @@ class TutuMCPClient:
                 "destination": destination,
                 "departure_date": departure_date,
                 "adults": adults,
-                "children": 0,
-                "infants": 0,
+                "children": children,
+                "infants": infants,
                 "service_class": "Y",
                 "page": page,
                 "page_size": page_size,
@@ -134,6 +136,8 @@ class TutuMCPClient:
         destination: str,
         departure_date: str,
         adults: int = 1,
+        children: int = 0,
+        infants: int = 0,
     ) -> dict:
         """Load every page exposed by the provider, without a cheaper-first cutoff."""
         combined: list[dict] = []
@@ -147,6 +151,7 @@ class TutuMCPClient:
                 destination=destination,
                 departure_date=departure_date,
                 adults=adults,
+                **({"children":children,"infants":infants} if children or infants else {}),
                 page_size=30,
                 page=page,
             )
@@ -229,6 +234,8 @@ class TutuMCPClient:
         *,
         passengers: int = 1,
         page_size: int = 10,
+        page: int = 1,
+        sort: str = "price_asc",
     ) -> dict:
         return await self._call(
             "search_rail",
@@ -237,9 +244,9 @@ class TutuMCPClient:
                 "destination": destination,
                 "departure_date": departure_date,
                 "passengers": passengers,
-                "page": 1,
+                "page": page,
                 "page_size": page_size,
-                "sort": "price_asc",
+                "sort": sort,
                 "view": "compact",
             },
         )
@@ -251,7 +258,10 @@ class TutuMCPClient:
         departure_date: str,
         *,
         adults: int = 1,
+        children: int = 0,
         page_size: int = 10,
+        page: int = 1,
+        sort: str = "price_asc",
     ) -> dict:
         return await self._call(
             "search_bus",
@@ -260,10 +270,10 @@ class TutuMCPClient:
                 "destination": destination,
                 "departure_date": departure_date,
                 "adults": adults,
-                "children": 0,
-                "page": 1,
+                "children": children,
+                "page": page,
                 "page_size": page_size,
-                "sort": "price_asc",
+                "sort": sort,
                 "view": "compact",
             },
         )
@@ -275,6 +285,8 @@ class TutuMCPClient:
         departure_date: str,
         *,
         page_size: int = 10,
+        page: int = 1,
+        sort: str = "price_asc",
     ) -> dict:
         return await self._call(
             "search_etrain",
@@ -282,9 +294,9 @@ class TutuMCPClient:
                 "origin": origin,
                 "destination": destination,
                 "departure_date": departure_date,
-                "page": 1,
+                "page": page,
                 "page_size": page_size,
-                "sort": "price_asc",
+                "sort": sort,
                 "view": "compact",
             },
         )
@@ -358,6 +370,9 @@ class SearchResultCache:
             self._items.pop(key, None)
             return None
         return payload
+
+    def discard(self, key: str) -> None:
+        self._items.pop(key, None)
 
     def cleanup(self) -> None:
         now = time.monotonic()

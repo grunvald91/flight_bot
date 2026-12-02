@@ -10,6 +10,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from urllib.parse import quote
 from bot.config import PASSENGER_WEBAPP_URL
 from bot.services.passenger_profile_store import create_web_launch
+from database.crud import save_air_route_search
+import re
 
 from bot.services.tutu_mcp import (
     tutu_checkout_cache,
@@ -69,10 +71,11 @@ async def tutu_destination(message: Message, state: FSMContext):
         return
     await state.update_data(tutu_destination=destination)
     await state.set_state(TutuSearchStates.choosing_date)
-    await message.answer(
+    card=await message.answer(
         "Выберите дату вылета в календаре. При желании дату можно ввести вручную:",
         reply_markup=calendar_keyboard("tutu"),
     )
+    await state.update_data(tutu_calendar_id=getattr(card,"message_id",None))
 
 
 @router.callback_query(F.data.startswith("caldate:tutu:"))
@@ -81,8 +84,14 @@ async def tutu_calendar_date(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     origin = data.get("tutu_origin")
     destination = data.get("tutu_destination")
-    if not origin or not destination:
-        await callback.answer("Поиск устарел. Начните заново.", show_alert=True)
+    from bot.handlers.travel import _ground_day
+    if not origin or not destination or not _ground_day(departure_date) or (data.get("tutu_calendar_id") is not None and data["tutu_calendar_id"]!=getattr(callback.message,"message_id",None)):
+        await callback.answer("Поиск устарел или дата недоступна. Начните заново.", show_alert=True)
+        return
+    if getattr(callback.message.chat,"type",None)=="private" and callback.message.chat.id==callback.from_user.id:
+        from bot.handlers.travel import start_party_search
+        await callback.answer()
+        await start_party_search(callback.message,state,"avia",origin,destination,departure_date,callback.from_user.id,edit=True,source="tutu")
         return
     await state.clear()
     await callback.message.edit_text(
@@ -96,11 +105,16 @@ async def tutu_calendar_date(callback: CallbackQuery, state: FSMContext):
 @router.message(TutuSearchStates.choosing_date)
 async def tutu_date(message: Message, state: FSMContext):
     departure_date = _parse_date((message.text or "").strip())
-    if not departure_date:
-        await message.answer("Не удалось распознать дату. Пример: <code>01.10</code>")
+    from bot.handlers.travel import _ground_day
+    if not _ground_day(departure_date):
+        await message.answer("Введите дату не раньше сегодняшней. Пример: <code>01.10</code>")
         return
 
     data = await state.get_data()
+    if getattr(message.chat,"type",None)=="private" and message.chat.id==message.from_user.id:
+        from bot.handlers.travel import start_party_search
+        await start_party_search(message,state,"avia",data["tutu_origin"],data["tutu_destination"],departure_date,message.from_user.id,source="tutu")
+        return
     await state.clear()
     await _run_tutu_search(
         message,
@@ -112,7 +126,7 @@ async def tutu_date(message: Message, state: FSMContext):
 
 async def _run_tutu_search(message: Message, origin: str, destination: str, departure_date: str,
                            owner_id: int | None = None, compare_url: bool = False,
-                           progress_message: Message | None = None) -> bool:
+                           progress_message: Message | None = None, party: dict | None = None) -> bool:
     async def publish(text, **kwargs):
         if progress_message is not None:
             return await progress_message.edit_text(text, **kwargs)
@@ -124,7 +138,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             f"на {_format_date(departure_date)}…"
         )
     try:
-        payload = await tutu_mcp.search_avia_all(origin, destination, departure_date)
+        payload = await tutu_mcp.search_avia_all(origin, destination, departure_date, **(party or {}))
     except Exception as exc:
         logger.warning("Tutu search failed: %s", exc)
         if progress_message is not None:
@@ -135,7 +149,16 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         )
         return False
 
+    party = party or {"adults":1,"children":0,"infants":0}
+    group=sum(party.values())>1
+    compare_url=compare_url and not group
     offers = _sort_offers(payload.get("offers") or [], "price")
+    if group:
+        # Never offer checkout for a mismatching party returned by the provider.
+        def matches(offer):
+            ref=offer.get("checkout_ref") or {}
+            return isinstance(ref,dict) and (ref.get("passengers_full"),ref.get("passengers_child",0),ref.get("passengers_infant",0)) == (party["adults"],party["children"],party["infants"])
+        offers=[offer for offer in offers if matches(offer)]
     meta = payload.get("meta") or {}
     if not offers:
         note = meta.get("airport_note") or meta.get("upstream_note")
@@ -165,7 +188,13 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     scope = {"owner_id": owner_id if owner_id is not None else
              getattr(getattr(message, "from_user", None), "id", None),
              "chat_id": getattr(getattr(message, "chat", None), "id", None)}
-    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "compare_fares": compare_url, **scope}
+    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "compare_fares": compare_url, "party":party, **scope}
+    if getattr(message.chat, "type", None) == "private" and scope["owner_id"] == scope["chat_id"]:
+        from bot.services.city_resolver import city_resolver
+        codes = [value if isinstance(value, str) and re.fullmatch(r"[A-Z]{3}", value)
+                 else city_resolver.resolve(value) for value in (origin, destination)]
+        if all(isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code) for code in codes) and codes[0] != codes[1]:
+            await save_air_route_search(scope["owner_id"], *codes, departure_date, total)
     search_key = tutu_search_cache.put(payload)
     archive_saved = True
     try:
@@ -173,7 +202,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             "offers": offers,
             "booking_summaries": [_booking_summary(offer) for offer in offers],
             "meta": {"origin": origin, "destination": destination, "compare_fares": compare_url, "departure_date": departure_date,
-                     "kind": "tutu", **scope},
+                     "kind": "tutu", "party":party, **scope},
         })
     except Exception:
         archive_saved = False
@@ -182,13 +211,13 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         f"<b>Туту: {html.escape(str(resolved_from))} → {html.escape(str(resolved_to))}</b>\n"
         f"Найдено вариантов: {total}. {direct_line}\n"
         "Сначала прямые; сортировку по цене можно выбрать под карточкой. "
-        "Цена в карточке — итог за 1 взрослого."
+        f"Цена в карточке — за всю группу. Взрослых: {party['adults']}, детей: {party['children']}, младенцев: {party['infants']}."
         f"{coverage_note}"
     )
     ordered = _sort_offers(offers, "stops")
     # Primary search uses a single native card; optional widgets remain available
     # for the legacy Tutu entry point only.
-    if progress_message is None and archive_saved and await send_offers_widget(
+    if not group and progress_message is None and archive_saved and await send_offers_widget(
         message.bot, message.chat.id, search_key,
         discovery_archive.get(search_key), "tutu",
     ):
@@ -270,6 +299,9 @@ async def _show_carousel_page(
         return
     index = max(0, min(index, len(offers) - 1))
     card = _format_carousel_card(offers[index], index, len(offers), sort_mode)
+    party=(payload.get("meta") or {}).get("party")
+    if party:
+        card += f"\nЦена за группу: взрослых {party['adults']}, детей {party['children']}, младенцев {party['infants']}."
     if cached is None:
         card += "\nСохранённый результат; кнопка ссылки остаётся доступной."
     booking_url = await _direct_booking_url(offers[index], callback.from_user.id, callback.message.chat)
@@ -383,7 +415,7 @@ def _carousel_keyboard(
             rows.append([InlineKeyboardButton(text="🎟 Купить билет", web_app=WebAppInfo(url=booking_url))])
         else:
             rows.append([InlineKeyboardButton(
-                text="🎟 Купить билет",
+                text="🎟 Купить билет" if _supports_saved_checkout(offer) else "🎟 Оформить на Туту",
                 callback_data=f"tutubuychoice:{search_key}:{index}:{sort_mode}",
             )])
 
@@ -413,7 +445,8 @@ def _carousel_keyboard(
 
     if compare_fares:
         rows.append([InlineKeyboardButton(text="Сравнить цены на Aviasales", callback_data=f"tutufare:{search_key}")])
-    search_url = offer.get("search_results_url") or checkout_ref.get("search_results_url")
+    from bot.handlers.travel import _ground_url
+    search_url = _ground_url(offer.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
     if search_url:
         rows.append([InlineKeyboardButton(text="Все результаты на сайте Туту", url=search_url)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -503,6 +536,7 @@ async def cb_tutu_buy(callback: CallbackQuery):
 
 async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
     """Build a provider link on explicit click; do not re-search or book here."""
+    from bot.handlers.travel import _ground_url
     await callback.answer("Готовлю ссылку Туту…")
     try:
         result = await tutu_mcp.create_checkout_link(checkout_ref)
@@ -517,7 +551,7 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
     if kind == "deeplink_parts" and result.get("checkout_parts"):
         rows = []
         for part in result["checkout_parts"]:
-            url = part.get("checkout_url")
+            url = _ground_url(part.get("checkout_url"))
             if url:
                 label = f"Билет {part.get('ticket', len(rows) + 1)} из {part.get('of', '?')}"
                 rows.append([InlineKeyboardButton(text=label, url=url)])
@@ -528,8 +562,8 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
             )
             return
 
-    checkout_url = result.get("checkout_url")
-    fallback_url = result.get("search_results_url") or checkout_ref.get("search_results_url")
+    checkout_url = _ground_url(result.get("checkout_url"))
+    fallback_url = _ground_url(result.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
     rows = []
     if checkout_url:
         rows.append([InlineKeyboardButton(text="Перейти к оформлению на Туту", url=checkout_url)])
@@ -545,7 +579,7 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
     )
     if kind == "search_redirect":
         note = "Откроется страница результатов Туту — выберите нужный рейс там."
-    await callback.message.answer(note, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await callback.message.answer(note, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),disable_web_page_preview=True)
 
 
 def _format_date(value: str) -> str:
