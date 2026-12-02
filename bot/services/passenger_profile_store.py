@@ -322,7 +322,8 @@ async def delete_passenger_profile(telegram_id: int, *, expected_version: int | 
         await session.execute(
             update(PassengerWebLaunch)
             .where(PassengerWebLaunch.telegram_id == telegram_id)
-            .values(session_hash=None, csrf_hash=None, session_expires_at=None, result_encrypted=None)
+            .values(session_hash=None, csrf_hash=None, session_expires_at=None, result_encrypted=None,
+                    expires_at=datetime.utcnow(), confirmation_hash=None)
         )
         await session.execute(delete(RequestLog).where(
             RequestLog.telegram_id.in_([telegram_id, request_log_identity(telegram_id)])))
@@ -372,6 +373,7 @@ async def begin_booking_invocation(
     try:
         async with async_session_maker() as session:
             await _lock_owner(session, telegram_id)
+            now = datetime.utcnow()
             result = await session.execute(
                 update(PassengerWebLaunch)
                 .where(
@@ -416,7 +418,8 @@ async def finish_booking(launch_id: int, state: str, result_encrypted: bytes | N
             .values(
                 checkout_state=state,
                 booking_status=state.lower(),
-                result_encrypted=case((PassengerWebLaunch.session_hash.is_not(None), result_encrypted), else_=None),
+                result_encrypted=(case((PassengerWebLaunch.session_hash.is_not(None), result_encrypted), else_=None)
+                                  if result_encrypted is not None else None),
             )
         )
         await session.commit()
