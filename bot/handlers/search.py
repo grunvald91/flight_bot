@@ -97,7 +97,7 @@ async def cb_search_calendar_date(callback: CallbackQuery, state: FSMContext):
         return
     await state.clear()
     await callback.answer()
-    await _do_search(callback.message, origin, destination, date_str, owner_id=callback.from_user.id, replace=True)
+    await _do_search(callback.message, origin, destination, date_str, owner_id=callback.from_user.id, replace=True, prefer_tutu=True)
 
 
 @router.callback_query(F.data == "search:nodate")
@@ -129,7 +129,7 @@ async def process_date(message: Message, state: FSMContext):
 
     data = await state.get_data()
     await state.clear()
-    await _do_search(message, data["origin"], data["destination"], date_str)
+    await _do_search(message, data["origin"], data["destination"], date_str, prefer_tutu=True)
 
 
 
@@ -322,12 +322,17 @@ def _load_result(key):
 
 
 async def _do_search(message: Message, origin: str, destination: str, depart_date: str | None,
-                     *, owner_id=None, replace=False):
+                     *, owner_id=None, replace=False, prefer_tutu=False):
     """One result message, regardless of how many fares were found."""
     owner_id = owner_id or message.from_user.id
     if not _IATA.fullmatch(origin) or not _IATA.fullmatch(destination) or origin == destination:
         await message.answer("Маршрут недоступен. Начните новый поиск.")
         return
+    if prefer_tutu and depart_date and message.chat.type == "private":
+        from bot.handlers.tutu import _run_tutu_search
+        if await _run_tutu_search(message, origin, destination, depart_date,
+                                  owner_id=owner_id, compare_url=True):
+            return
     origin_name = city_resolver.get_city_name(origin)
     dest_name = city_resolver.get_city_name(destination)
     header = f"🔎 Ищу билеты {_safe(origin_name)} → {_safe(dest_name)}…"
