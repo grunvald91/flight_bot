@@ -6,7 +6,10 @@ from datetime import datetime
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
+from urllib.parse import quote
+from bot.config import PASSENGER_WEBAPP_URL
+from bot.services.passenger_profile_store import create_web_launch
 
 from bot.services.tutu_mcp import (
     tutu_checkout_cache,
@@ -108,20 +111,29 @@ async def tutu_date(message: Message, state: FSMContext):
 
 
 async def _run_tutu_search(message: Message, origin: str, destination: str, departure_date: str,
-                           owner_id: int | None = None):
-    await message.answer(
-        f"Ищу на Туту: <b>{html.escape(origin)} → {html.escape(destination)}</b> "
-        f"на {_format_date(departure_date)}…"
-    )
+                           owner_id: int | None = None, compare_url: bool = False,
+                           progress_message: Message | None = None) -> bool:
+    async def publish(text, **kwargs):
+        if progress_message is not None:
+            return await progress_message.edit_text(text, **kwargs)
+        return await message.answer(text, **kwargs)
+
+    if progress_message is None:
+        await message.answer(
+            f"Ищу на Туту: <b>{html.escape(origin)} → {html.escape(destination)}</b> "
+            f"на {_format_date(departure_date)}…"
+        )
     try:
         payload = await tutu_mcp.search_avia_all(origin, destination, departure_date)
     except Exception as exc:
         logger.warning("Tutu search failed: %s", exc)
+        if progress_message is not None:
+            return False
         await message.answer(
             "Туту сейчас не ответил или не смог распознать маршрут. "
-            "Проверьте названия городов/аэропортов и попробуйте ещё раз через /tutu."
+            "Проверьте названия городов/аэропортов и повторите поиск."
         )
-        return
+        return False
 
     offers = _sort_offers(payload.get("offers") or [], "price")
     meta = payload.get("meta") or {}
@@ -130,10 +142,12 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         suffix = f"\n\n{html.escape(str(note))}" if note else ""
         if meta.get("complete") is False:
             suffix += "\n⚠️ Выдача Туту неполная; отсутствие билетов не подтверждено."
+        if progress_message is not None:
+            return False
         await message.answer(
             "На Туту не найдено билетов в продаже на эту дату." + suffix
         )
-        return
+        return False
 
     resolved_from = (meta.get("from") or {}).get("name", origin)
     resolved_to = (meta.get("to") or {}).get("name", destination)
@@ -143,13 +157,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
                    "Найдено прямых: 0 среди полученных предложений.")
     coverage_note = ("\n⚠️ Выдача Туту неполная: другие прямые рейсы могут не попасть в список. "
                      "Смотрите все результаты на сайте Туту." if meta.get("complete") is False else "")
-    await message.answer(
-        f"<b>Туту: {html.escape(str(resolved_from))} → {html.escape(str(resolved_to))}</b>\n"
-        f"Найдено вариантов: {total}. {direct_line}\n"
-        "Сначала прямые; сортировку по цене можно выбрать под карточкой. "
-        "Цена в карточке — итог за 1 взрослого."
-        f"{coverage_note}"
-    )
+
 
     for source_index, offer in enumerate(offers):
         offer["_source_index"] = source_index
@@ -157,32 +165,45 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     scope = {"owner_id": owner_id if owner_id is not None else
              getattr(getattr(message, "from_user", None), "id", None),
              "chat_id": getattr(getattr(message, "chat", None), "id", None)}
-    payload["meta"] = {**meta, "kind": "tutu", **scope}
+    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "compare_fares": compare_url, **scope}
     search_key = tutu_search_cache.put(payload)
     archive_saved = True
     try:
         discovery_archive.put(search_key, {
             "offers": offers,
             "booking_summaries": [_booking_summary(offer) for offer in offers],
-            "meta": {"origin": origin, "departure_date": departure_date,
+            "meta": {"origin": origin, "destination": destination, "compare_fares": compare_url, "departure_date": departure_date,
                      "kind": "tutu", **scope},
         })
     except Exception:
         archive_saved = False
         logger.exception("Could not archive Tutu results")
+    heading = (
+        f"<b>Туту: {html.escape(str(resolved_from))} → {html.escape(str(resolved_to))}</b>\n"
+        f"Найдено вариантов: {total}. {direct_line}\n"
+        "Сначала прямые; сортировку по цене можно выбрать под карточкой. "
+        "Цена в карточке — итог за 1 взрослого."
+        f"{coverage_note}"
+    )
     ordered = _sort_offers(offers, "stops")
-    if archive_saved and await send_offers_widget(
+    # Primary search uses a single native card; optional widgets remain available
+    # for the legacy Tutu entry point only.
+    if progress_message is None and archive_saved and await send_offers_widget(
         message.bot, message.chat.id, search_key,
         discovery_archive.get(search_key), "tutu",
     ):
-        return
-    await message.answer(
-        _format_carousel_card(ordered[0], 0, len(ordered), "stops")
+        await message.answer(heading)
+        return True
+    booking_url = await _direct_booking_url(ordered[0], scope["owner_id"], message.chat)
+    await publish(
+        heading + "\n\n" + _format_carousel_card(ordered[0], 0, len(ordered), "stops")
         + ("\n⚠️ Не удалось сохранить результат; кнопка может перестать работать после перезапуска."
            if not archive_saved else ""),
         disable_web_page_preview=True,
-        reply_markup=_carousel_keyboard(search_key, ordered, 0, "stops"),
+        reply_markup=_carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url,
+                                        compare_fares=compare_url),
     )
+    return True
 
 
 @router.callback_query(F.data.startswith("tutupage:"))
@@ -251,10 +272,12 @@ async def _show_carousel_page(
     card = _format_carousel_card(offers[index], index, len(offers), sort_mode)
     if cached is None:
         card += "\nСохранённый результат; кнопка ссылки остаётся доступной."
+    booking_url = await _direct_booking_url(offers[index], callback.from_user.id, callback.message.chat)
     await callback.message.edit_text(
         card,
         disable_web_page_preview=True,
-        reply_markup=_carousel_keyboard(search_key, offers, index, sort_mode),
+        reply_markup=_carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url,
+                                        compare_fares=bool((payload.get("meta") or {}).get("compare_fares"))),
     )
     await callback.answer()
 
@@ -308,29 +331,61 @@ def _format_carousel_card(offer: dict, index: int, total: int, sort_mode: str) -
     )
 
 
+def _supports_saved_checkout(offer: dict) -> bool:
+    ref = offer.get("checkout_ref") or {}
+    summary = offer.get("booking_summary") or _booking_summary(offer)
+    try:
+        if (ref.get("product_type") or ref.get("transport") or "avia") != "avia":
+            return False
+        if ref.get("is_multi_pnr") or ref.get("checkout_parts"):
+            return False
+        if int(ref.get("passengers_full", 1)) != 1 or int(ref.get("passengers_child", 0)) or int(ref.get("passengers_infant", 0)):
+            return False
+        if not all(ref.get(key) for key in ("offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at")):
+            return False
+        if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None or summary.get("departure_at") != ref["departure_at"]:
+            return False
+        segments = summary.get("segments") or []
+        return bool(segments) and all(all(segment.get(key) for key in ("from", "to", "flight", "departure_at")) for segment in segments)
+    except (TypeError, ValueError, AttributeError):
+        return False
+
+
+async def _direct_booking_url(offer: dict, owner_id: int | None, chat) -> str | None:
+    if getattr(chat, "type", None) != "private" or owner_id != getattr(chat, "id", None):
+        return None
+    if not _supports_saved_checkout(offer):
+        return None
+    try:
+        token = await create_web_launch(owner_id, "booking", payload={
+            "checkout_ref": offer["checkout_ref"],
+            "offer_summary": offer.get("booking_summary") or _booking_summary(offer),
+        })
+    except Exception:
+        logger.warning("Could not prepare direct checkout; fallback retained")
+        return None
+    return f"{PASSENGER_WEBAPP_URL}/#token={quote(token, safe='')}"
+
+
 def _carousel_keyboard(
     search_key: str,
     offers: list[dict],
     index: int,
     sort_mode: str,
+    *, booking_url: str | None = None, compare_fares: bool = False,
 ) -> InlineKeyboardMarkup:
     offer = offers[index]
     rows: list[list[InlineKeyboardButton]] = []
 
     checkout_ref = offer.get("checkout_ref") or {}
     if checkout_ref:
-        rows.append([
-            InlineKeyboardButton(
-                text="Купить этот билет на Туту",
-                callback_data=f"tutulink:{search_key}:{index}:{sort_mode}",
-            )
-        ])
-        rows.append([
-            InlineKeyboardButton(
-                text="👤 Оформить с моим пассажиром",
-                callback_data=f"tutuprofile:{search_key}:{index}:{sort_mode}",
-            )
-        ])
+        if booking_url:
+            rows.append([InlineKeyboardButton(text="🎟 Купить билет", web_app=WebAppInfo(url=booking_url))])
+        else:
+            rows.append([InlineKeyboardButton(
+                text="🎟 Купить билет",
+                callback_data=f"tutubuychoice:{search_key}:{index}:{sort_mode}",
+            )])
 
     previous_cb = f"tutupage:{search_key}:{index - 1}:{sort_mode}" if index > 0 else "tutunoop"
     next_cb = f"tutupage:{search_key}:{index + 1}:{sort_mode}" if index + 1 < len(offers) else "tutunoop"
@@ -340,6 +395,8 @@ def _carousel_keyboard(
         InlineKeyboardButton(text="▶️", callback_data=next_cb),
     ])
 
+    if booking_url:
+        rows[-1].append(InlineKeyboardButton(text="🔄", callback_data=f"tutunew:{search_key}:{index}:{sort_mode}"))
     offer_token = str(offer.get("_source_index", index))
     price_label = "✅ По цене" if sort_mode == "price" else "По цене"
     stops_label = "✅ По пересадкам" if sort_mode == "stops" else "По пересадкам"
@@ -354,6 +411,8 @@ def _carousel_keyboard(
         ),
     ])
 
+    if compare_fares:
+        rows.append([InlineKeyboardButton(text="Сравнить цены на Aviasales", callback_data=f"tutufare:{search_key}")])
     search_url = offer.get("search_results_url") or checkout_ref.get("search_results_url")
     if search_url:
         rows.append([InlineKeyboardButton(text="Все результаты на сайте Туту", url=search_url)])
@@ -383,6 +442,34 @@ async def _selected_saved_tutu_offer(callback: CallbackQuery) -> dict | None:
         await callback.answer("Ссылка на билет не найдена.", show_alert=True)
         return None
     return offers[index]
+
+
+@router.callback_query(F.data.startswith("tutunew:"))
+async def cb_tutu_refresh_checkout(callback: CallbackQuery):
+    offer = await _selected_saved_tutu_offer(callback)
+    if offer is None:
+        return
+    _, key, raw_index, sort_mode = callback.data.split(":", 3)
+    await _show_carousel_page(callback, key, int(raw_index), sort_mode)
+
+
+@router.callback_query(F.data.startswith("tutubuychoice:"))
+async def cb_tutu_buy_choice(callback: CallbackQuery):
+    offer = await _selected_saved_tutu_offer(callback)
+    if offer is None:
+        return
+    _, key, raw_index, sort_mode = callback.data.split(":", 3)
+    if callback.message.chat.type == "private" and _supports_saved_checkout(offer):
+        url = await _direct_booking_url(offer, callback.from_user.id, callback.message.chat)
+        if url:
+            await callback.answer()
+            await callback.message.answer("Откройте оформление: сохранённые данные или ввод на сайте.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                    text="🎟 Купить билет", web_app=WebAppInfo(url=url))]]))
+            return
+        await callback.answer("Оформление с профилем сейчас недоступно. Проверьте прежнюю бронь или повторите поиск.", show_alert=True)
+        return
+    await _send_checkout_link(callback, offer["checkout_ref"])
 
 
 @router.callback_query(F.data.startswith("tutulink:"))
@@ -535,6 +622,8 @@ def _booking_summary(offer: dict) -> dict:
     last_leg = legs[-1] if legs else {}
     price = offer.get("price") or {}
     checkout_ref = offer.get("checkout_ref") or {}
+    variants = offer.get("variants") or []
+    conditions = (variants[0].get("conditions") or {}) if variants else {}
     return {
         "from": _plain_location(first_leg.get("from")),
         "to": _plain_location(last_leg.get("to")),
@@ -543,6 +632,8 @@ def _booking_summary(offer: dict) -> dict:
         "price_amount": price.get("amount"),
         "price_currency": price.get("currency") or "RUB",
         "service_class": checkout_ref.get("service_class") or "Y",
+        "fare_family": conditions.get("fare_family"),
+        "baggage": _format_baggage(conditions),
         "segments": segments,
     }
 
@@ -583,3 +674,19 @@ def _format_offer(offer: dict) -> str:
         f"↩️ {refund_text}; {change_text}"
         f"{review_line}"
     )
+
+
+@router.callback_query(F.data.startswith("tutufare:"))
+async def cb_compare_aviasales(callback: CallbackQuery):
+    key = callback.data.split(":", 1)[1]
+    payload = tutu_search_cache.get(key) or discovery_archive.get(key)
+    meta = (payload or {}).get("meta") or {}
+    if (not callback.message or meta.get("kind") != "tutu" or not meta.get("compare_fares")
+            or meta.get("owner_id") != callback.from_user.id
+            or meta.get("chat_id") != callback.message.chat.id):
+        await callback.answer("Поиск недоступен. Начните новый.", show_alert=True)
+        return
+    await callback.answer()
+    from bot.handlers.search import _do_search
+    await _do_search(callback.message, meta["origin"], meta["destination"], meta["departure_date"],
+                     owner_id=callback.from_user.id, replace=True, prefer_tutu=False)

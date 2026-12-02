@@ -21,9 +21,10 @@ def saved_profile(**overrides):
     return web._validated_profile(web.ProfileInput(**data))
 
 
-def test_saved_profile_checkout_without_reentering_data(monkeypatch):
+@pytest.mark.parametrize('document_type', ['FOREIGN_PASSPORT', 'RUSSIAN_PASSPORT'])
+def test_saved_profile_checkout_without_reentering_data(monkeypatch, document_type):
     profile = saved_profile()
-    second = saved_profile(first_name="SECOND")
+    second = saved_profile(first_name="SECOND", **({'document_type': document_type, 'document_number': '0' * 10, 'expires_at': None} if document_type == 'RUSSIAN_PASSPORT' else {}))
     collection = web._pack_profiles({"primary": profile, "secondary": second})
     ref = dict(offer_hash="synthetic", departure_geo_city_id=1, arrival_geo_city_id=2,
                departure_at="2090-10-01T10:00:00+03:00")
@@ -259,3 +260,79 @@ def test_real_storage_serializes_updates_and_revokes_old_launches(monkeypatch):
         finally:
             await engine.dispose()
     asyncio.run(run())
+
+
+def test_ordinary_checkout_does_not_send_passenger_data(monkeypatch):
+    ref = {"offer_hash":"synthetic", "departure_geo_city_id":1, "arrival_geo_city_id":2,
+           "departure_at":"2090-10-01"}
+    session = {"purpose":"booking","checkout_state":"READY","telegram_id":123,
+               "launch_id":456,"payload":{"checkout_ref":ref}}
+    monkeypatch.setattr(web, "_session", AsyncMock(return_value=session))
+    site = AsyncMock(return_value={"checkout_url":"https://www.tutu.ru/synthetic","kind":"deeplink"})
+    register = AsyncMock()
+    monkeypatch.setattr(web.tutu_mcp, "create_checkout_link", site)
+    monkeypatch.setattr(web.tutu_mcp, "register_checkout_passengers", register)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                     base_url=web.EXPECTED_ORIGIN,
+                                     headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            response = await client.post("/api/booking/site-link", json={})
+            assert response.status_code == 200
+            assert response.json()["url"] == "https://www.tutu.ru/synthetic"
+            site.assert_awaited_once_with(ref)
+            register.assert_not_awaited()
+            site.return_value = {"checkout_url":"https://example.invalid/synthetic"}
+            response = await client.post("/api/booking/site-link", json={})
+            assert response.status_code == 502
+            session["checkout_state"] = "UNKNOWN"
+            response = await client.post("/api/booking/site-link", json={})
+            assert response.status_code == 409
+            register.assert_not_awaited()
+    asyncio.run(run())
+
+
+def test_direct_card_checkout_private_owner_and_fallback(monkeypatch):
+    from types import SimpleNamespace
+    from bot.handlers import tutu
+    ref = {"product_type":"avia", "offer_hash":"synthetic",
+           "departure_geo_city_id":1, "arrival_geo_city_id":2,
+           "departure_at":"2090-10-01"}
+    offer = {"checkout_ref":ref, "booking_summary":{
+        "from":"A","to":"B","departure_at":ref["departure_at"],"price_amount":100,
+        "segments":[{"from":"A","to":"B","flight":"TEST1","departure_at":ref["departure_at"]}]}}
+    launch = AsyncMock(return_value="synthetic-launch-token")
+    monkeypatch.setattr(tutu, "create_web_launch", launch)
+    async def run():
+        chat = SimpleNamespace(type="private", id=42)
+        url = await tutu._direct_booking_url(offer, 42, chat)
+        assert url.startswith(tutu.PASSENGER_WEBAPP_URL)
+        launch.assert_awaited_once()
+        launch.reset_mock()
+        assert await tutu._direct_booking_url(offer, 43, chat) is None
+        assert await tutu._direct_booking_url(offer, 42, SimpleNamespace(type="group",id=42)) is None
+        assert await tutu._direct_booking_url({"checkout_ref":{**ref,"is_multi_pnr":True}},42,chat) is None
+        launch.assert_not_awaited()
+        markup = tutu._carousel_keyboard("testkey", [offer], 0, "price", booking_url=url)
+        buttons = [b for row in markup.inline_keyboard for b in row]
+        assert buttons[0].web_app.url == url
+        assert len([b for b in buttons if b.web_app]) == 1
+        assert any((b.callback_data or "").startswith("tutunew:") for b in buttons)
+        assert not any((b.callback_data or "").startswith("tutulink:") for b in buttons)
+        launch.side_effect = RuntimeError("Unavailable")
+        assert await tutu._direct_booking_url(offer,42,chat) is None
+    asyncio.run(run())
+
+
+def test_primary_dated_search_uses_bookable_results(monkeypatch):
+    from types import SimpleNamespace
+    from bot.handlers import search, tutu
+    provider = AsyncMock(return_value=True)
+    monkeypatch.setattr(tutu, "_run_tutu_search", provider)
+    fallback = AsyncMock()
+    monkeypatch.setattr(search.aviasales_api, "search_direct_on_date", fallback)
+    message = SimpleNamespace(chat=SimpleNamespace(type="private",id=42),
+                              from_user=SimpleNamespace(id=42),answer=AsyncMock())
+    asyncio.run(search._do_search(message,"MOW","LED","2090-10-01",owner_id=42,prefer_tutu=True))
+    provider.assert_awaited_once()
+    assert provider.call_args.kwargs["owner_id"] == 42
+    fallback.assert_not_awaited()
