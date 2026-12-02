@@ -5,9 +5,10 @@ import os
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
-from bot.keyboards.common_kb import main_menu_keyboard, persistent_menu_keyboard
+from bot.keyboards.common_kb import main_menu_keyboard
 from database.database import async_session_maker
 from database.models import User
 from sqlalchemy import select
@@ -51,7 +52,7 @@ HELP_TEXT = (
 
 
 GUIDE_SECTIONS = (
-    ("Начало работы", "Откройте личный чат A_TicketBot. Используйте кнопки под полем ввода. Кнопка «🏠 Меню» открывает полный список, включая избранное, историю, настройки и профиль пассажира. Чтобы начать другой поиск, вернитесь в меню."),
+    ("Начало работы", "Откройте личный чат A_TicketBot. Все основные функции доступны обычными постоянными кнопками под полем ввода, включая избранное, историю, настройки и профиль пассажира. «🏠 Меню» возвращает этот список и завершает текущий ввод. «🔍 Найти билеты» запускает пошаговый поиск в чате, без переключения в inline-режим. Кнопки внутри сообщений предназначены для календаря, фильтров и действий с результатами."),
     ("🔍 Найти билеты", "Введите город вылета, город прибытия и выберите дату в календаре (или поиск без конкретной даты). Можно использовать русские названия и IATA-коды. Просмотрите предложения Aviasales и перейдите по ссылке для проверки цены и покупки. При необходимости откройте варианты с пересадками."),
     ("🟣 Билеты через Туту", "Введите город или аэропорт отправления, город или аэропорт прибытия и дату. Бот покажет полученные авиапредложения Туту. Используйте доступные кнопки сортировки, страниц и покупки. Окончательная цена и наличие проверяются при оформлении."),
     ("🚦 Сравнить транспорт", "Введите город отправления, город назначения и дату. Бот сравнит самолёт, поезд, автобус и электричку по минимальной цене и времени в пути из выдачи Туту и покажет конкретные дешёвые варианты с доступными ссылками. Минимальная цена и минимальное время могут относиться к разным рейсам. Если вида транспорта нет в выдаче, это не означает, что он не существует. Расчёт для одного взрослого."),
@@ -75,7 +76,7 @@ async def cmd_start(message: Message, state: FSMContext):
     bot_info = await message.bot.get_me()
     text = WELCOME_TEXT.format(bot_username=bot_info.username)
 
-    await message.answer(text, reply_markup=persistent_menu_keyboard())
+    await message.answer(text, reply_markup=main_menu_keyboard(user_id=message.from_user.id))
 
 
 @router.message(F.text.in_(("🏠 Главное меню", "🏠 Меню")))
@@ -129,14 +130,14 @@ async def persistent_month(message: Message, state: FSMContext):
     await _start_month(message, state)
 
 
-@router.message(F.text == "👤 Пассажир")
+@router.message(F.text.in_(("👤 Пассажир", "👤 Данные пассажира")))
 async def persistent_passenger_profile(message: Message, state: FSMContext):
     from bot.handlers.profile import _profile_message
     await state.clear()
     await _profile_message(message, message.from_user.id)
 
 
-@router.message(F.text == "⭐ Избранное")
+@router.message(F.text.in_(("⭐ Избранное", "⭐ Избранные маршруты")))
 async def persistent_favorites(message: Message, state: FSMContext):
     from bot.handlers.favorites import _send_favorites
     await state.clear()
@@ -160,6 +161,23 @@ async def persistent_history(message: Message, state: FSMContext):
 async def persistent_settings(message: Message, state: FSMContext):
     from bot.handlers.settings import cmd_settings
     await cmd_settings(message, state)
+
+
+@router.message(F.text == "🛠 Админка")
+async def persistent_admin(message: Message, state: FSMContext):
+    from bot.handlers.admin import ADMIN_IDS, cmd_admin
+    if message.from_user.id not in ADMIN_IDS:
+        return
+    await state.clear()
+    await cmd_admin(message)
+
+
+@router.callback_query(F.data == "menu:search")
+async def cb_search_from_menu(callback: CallbackQuery, state: FSMContext):
+    # Compatibility for callback-based shortcuts; never switch to inline search.
+    from bot.handlers.search import cmd_search
+    await callback.answer()
+    await cmd_search(callback.message, state)
 
 
 @router.message(Command("help"))
@@ -193,11 +211,17 @@ async def cb_back_to_menu(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     bot_info = await callback.bot.get_me()
     text = WELCOME_TEXT.format(bot_username=bot_info.username)
-    await callback.message.edit_text(
+    await callback.answer()
+    # Telegram edit_text accepts only inline markup. Send a new message with
+    # the reply keyboard, and retire the contextual buttons when possible.
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await callback.message.answer(
         text,
         reply_markup=main_menu_keyboard(user_id=callback.from_user.id),
     )
-    await callback.answer()
 
 
 async def _ensure_user(telegram_id: int, username: str | None, first_name: str | None):

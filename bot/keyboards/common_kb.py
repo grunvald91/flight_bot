@@ -199,49 +199,29 @@ def history_entry_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def main_menu_keyboard(user_id: int | None = None) -> InlineKeyboardMarkup:
-    """Главное меню бота. Для админов добавляет кнопку '🛠 Админка'."""
+def main_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
+    """Full persistent reply keyboard; inline buttons are for contextual actions."""
     rows = [
-        [InlineKeyboardButton(text="🔍 Найти билеты", switch_inline_query_current_chat="")],
-        [InlineKeyboardButton(text="🟣 Билеты через Туту", callback_data="tutu:start")],
-        [InlineKeyboardButton(text="🚦 Сравнить транспорт", callback_data="travel:compare")],
-        [InlineKeyboardButton(text="🧭 Поездка целиком", callback_data="travel:start")],
-        [InlineKeyboardButton(text="⚡ Дешёвые за границу", callback_data="menu:browse")],
-        [InlineKeyboardButton(text="📅 Дешёвые на месяц", callback_data="menu:month")],
-        [InlineKeyboardButton(text="🌍 Подробный поиск", callback_data="menu:discover")],
-        [InlineKeyboardButton(text="👤 Данные пассажира", callback_data="profile:open")],
-        [InlineKeyboardButton(text="⭐ Избранные маршруты", callback_data="menu:favorites")],
-        [InlineKeyboardButton(text="📖 Инструкция", callback_data="menu:guide")],
-        [InlineKeyboardButton(text="🔔 Оповещения", callback_data="menu:subscriptions")],
-        [
-            InlineKeyboardButton(text="📜 История", callback_data="menu:history"),
-            InlineKeyboardButton(text="⚙️ Настройки", callback_data="menu:settings"),
-        ],
+        [KeyboardButton(text="🔍 Найти билеты"), KeyboardButton(text="🟣 Билеты через Туту")],
+        [KeyboardButton(text="🚦 Сравнить транспорт"), KeyboardButton(text="🧭 Поездка целиком")],
+        [KeyboardButton(text="⚡ Дешёвые за границу"), KeyboardButton(text="🌍 Подробный поиск")],
+        [KeyboardButton(text="📅 Дешёвые на месяц"), KeyboardButton(text="🔔 Оповещения")],
+        [KeyboardButton(text="👤 Данные пассажира"), KeyboardButton(text="⭐ Избранные маршруты")],
+        [KeyboardButton(text="📜 История"), KeyboardButton(text="⚙️ Настройки")],
+        [KeyboardButton(text="📖 Инструкция"), KeyboardButton(text="🏠 Меню")],
     ]
-
     if user_id is not None:
-        try:
-            from bot.handlers.admin import ADMIN_IDS  # local import to avoid cycle
-            if user_id in ADMIN_IDS:
-                rows.append([InlineKeyboardButton(text="🛠 Админка", callback_data="adm:root")])
-        except Exception:
-            pass
-
-    return InlineKeyboardMarkup(inline_keyboard=rows)
-
-
-def persistent_menu_keyboard() -> ReplyKeyboardMarkup:
-    """Compact primary actions; the full set remains in the inline main menu."""
+        from bot.handlers.admin import ADMIN_IDS
+        if user_id in ADMIN_IDS:
+            rows.append([KeyboardButton(text="🛠 Админка")])
     return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="🔍 Найти билеты"), KeyboardButton(text="🟣 Билеты через Туту")],
-            [KeyboardButton(text="🚦 Сравнить транспорт")],
-            [KeyboardButton(text="🧭 Поездка целиком"), KeyboardButton(text="⚡ Дешёвые за границу")],
-            [KeyboardButton(text="🌍 Подробный поиск"), KeyboardButton(text="🏠 Меню")],
-            [KeyboardButton(text="📅 Дешёвые на месяц"), KeyboardButton(text="🔔 Оповещения")],
-            [KeyboardButton(text="📖 Инструкция")],
-        ],
+        keyboard=rows,
         resize_keyboard=True,
         is_persistent=True,
         input_field_placeholder="Выберите функцию",
     )
+
+
+def persistent_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
+    """Compatibility entry point; all main-menu paths use the same keyboard."""
+    return main_menu_keyboard(user_id=user_id)

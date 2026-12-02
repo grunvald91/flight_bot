@@ -133,16 +133,13 @@ def test_merge_variants_deduplicates_same_offer():
 
 
 def test_transport_comparison_available_in_both_main_menus():
+    from aiogram.types import ReplyKeyboardMarkup
     from bot.keyboards.common_kb import main_menu_keyboard, persistent_menu_keyboard
 
-    assert any(
-        button.text == "🚦 Сравнить транспорт" and button.callback_data == "travel:compare"
-        for row in main_menu_keyboard().inline_keyboard for button in row
-    )
-    assert any(
-        button.text == "🚦 Сравнить транспорт"
-        for row in persistent_menu_keyboard().keyboard for button in row
-    )
+    for factory in (main_menu_keyboard, persistent_menu_keyboard):
+        markup = factory()
+        assert isinstance(markup, ReplyKeyboardMarkup)
+        assert any(button.text == "🚦 Сравнить транспорт" for row in markup.keyboard for button in row)
 
 
 @pytest.mark.asyncio
@@ -186,7 +183,7 @@ def test_user_guide_matches_in_bot_guide_and_is_accessible():
         f"## {heading}\n\n{body}\n" for heading, body in GUIDE_SECTIONS
     )
     assert (Path(__file__).resolve().parents[1] / "USER_GUIDE.md").read_text(encoding="utf-8") == expected
-    assert any(button.callback_data == "menu:guide" for row in main_menu_keyboard().inline_keyboard for button in row)
+    assert any(button.text == "📖 Инструкция" for row in main_menu_keyboard().keyboard for button in row)
     assert any(button.text == "📖 Инструкция" for row in persistent_menu_keyboard().keyboard for button in row)
     assert all(len(heading) + len(body) < 4000 for heading, body in GUIDE_SECTIONS)
 
@@ -201,5 +198,61 @@ async def test_home_opens_full_menu():
     state = SimpleNamespace(clear=AsyncMock())
     await persistent_home(message, state)
     markup = message.answer.call_args.kwargs["reply_markup"]
-    callbacks = {button.callback_data for row in markup.inline_keyboard for button in row}
-    assert {"travel:compare", "profile:open", "menu:favorites", "menu:guide", "menu:settings"} <= callbacks
+    from aiogram.types import ReplyKeyboardMarkup
+    assert isinstance(markup, ReplyKeyboardMarkup)
+    labels = {button.text for row in markup.keyboard for button in row}
+    assert {"🚦 Сравнить транспорт", "👤 Данные пассажира", "⭐ Избранные маршруты", "📖 Инструкция", "⚙️ Настройки", "🔍 Найти билеты"} <= labels
+
+
+@pytest.mark.asyncio
+async def test_find_tickets_starts_chat_search_not_inline():
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    from bot.handlers.common import persistent_search, cb_search_from_menu
+    from bot.states.search import SearchStates
+
+    for via_callback in (False, True):
+        message = SimpleNamespace(answer=AsyncMock())
+        state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
+        if via_callback:
+            callback = SimpleNamespace(message=message, answer=AsyncMock())
+            await cb_search_from_menu(callback, state)
+            callback.answer.assert_awaited_once()
+        else:
+            await persistent_search(message, state)
+        state.clear.assert_awaited_once()
+        state.set_state.assert_awaited_once_with(SearchStates.choosing_origin)
+        message.answer.assert_awaited_once()
+        assert "Введите город вылета" in message.answer.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_back_to_menu_restores_reply_keyboard():
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    from aiogram.types import ReplyKeyboardMarkup
+    from bot.handlers.common import cb_back_to_menu
+
+    message = SimpleNamespace(answer=AsyncMock(), edit_reply_markup=AsyncMock(), edit_text=AsyncMock())
+    callback = SimpleNamespace(message=message, from_user=SimpleNamespace(id=1), bot=SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username="test_bot"))), answer=AsyncMock())
+    state = SimpleNamespace(clear=AsyncMock())
+    await cb_back_to_menu(callback, state)
+    state.clear.assert_awaited_once()
+    callback.answer.assert_awaited_once()
+    message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+    message.edit_text.assert_not_awaited()
+    assert isinstance(message.answer.call_args.kwargs["reply_markup"], ReplyKeyboardMarkup)
+
+
+def test_menu_uses_only_reply_buttons_and_keeps_admin_private(monkeypatch):
+    from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
+    from bot.handlers import admin
+    from bot.keyboards.common_kb import main_menu_keyboard, persistent_menu_keyboard
+    monkeypatch.setattr(admin, "ADMIN_IDS", {42})
+    for factory in (main_menu_keyboard, persistent_menu_keyboard):
+        normal = factory(user_id=1)
+        assert isinstance(normal, ReplyKeyboardMarkup)
+        assert normal.is_persistent
+        assert all(isinstance(button, KeyboardButton) for row in normal.keyboard for button in row)
+        assert "🛠 Админка" not in {button.text for row in normal.keyboard for button in row}
+        assert "🛠 Админка" in {button.text for row in factory(user_id=42).keyboard for button in row}
