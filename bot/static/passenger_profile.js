@@ -279,7 +279,9 @@
       const state=context.previous_attempt.state;
       $('recoveryBox').classList.remove('hidden');
       $('recoveryAction').classList.toggle('hidden',state!=='UNKNOWN');
-      $('recoveryText').textContent=state==='UNKNOWN'?'Ранее результат бронирования не был подтверждён. Если Туту подтвердит отсутствие заказа, можно начать новое оформление.':state==='SUCCEEDED'?'Предыдущая бронь создана. Проверьте заказ в Туту, не создавайте дубль.':'Предыдущий запрос ещё обрабатывается. Проверьте заказ в Туту.';
+      const ground=context.booking_product && context.booking_product!=='avia';
+      $('recoveryConsentText').textContent=ground?'Поддержка Туту подтвердила, что нет активной корзины, заказа или удерживаемого места. Понимаю риск повторного оформления.':'Я проверил в Туту (в личном кабинете или у поддержки), что прежний заказ на этот билет не создан. Понимаю риск дубля, если ошибся.';
+      $('recoveryText').textContent=ground?(state==='UNKNOWN'?'Результат предыдущего оформления неизвестен. Только после подтверждения поддержки Туту об отсутствии активной корзины, удерживаемого места или заказа можно начать заново.':state==='SUCCEEDED'?'Предыдущая корзина уже подготовлена. Проверьте её в Туту.':'Предыдущий запрос ещё обрабатывается.'):(state==='UNKNOWN'?'Ранее результат бронирования не был подтверждён. Если Туту подтвердит отсутствие заказа, можно начать новое оформление.':state==='SUCCEEDED'?'Предыдущая бронь создана. Проверьте заказ в Туту, не создавайте дубль.':'Предыдущий запрос ещё обрабатывается. Проверьте заказ в Туту.');
       setStatus('bookingStatus','Найдена предыдущая попытка оформления.','error');
       return;
     }
@@ -294,7 +296,7 @@
       renderPassenger(null);
       $('bookingConsent').disabled=true;
       $('recoveryBox').classList.remove('hidden');
-      $('recoveryText').textContent='Проверьте заказ в Туту. Если заказ не создан, вернитесь к результатам поиска и откройте новую форму для восстановления.';
+      $('recoveryText').textContent=context.booking_product && context.booking_product!=='avia'?'Уточните у поддержки Туту, не создана ли корзина и не удерживается ли место. Затем вернитесь к поиску и откройте новую форму.':'Проверьте заказ в Туту. Если заказ не создан, вернитесь к результатам поиска и откройте новую форму для восстановления.';
       setStatus('bookingStatus','Результат запроса к Туту не определён. Повтор заблокирован до проверки заказа.','error');
       return;
     }
@@ -330,7 +332,7 @@
     if (profileBusy || bookingInFlight || context?.booking_state!=='PREVIOUS_ATTEMPT' || context.previous_attempt.state!=='UNKNOWN' || !$('recoveryConsent').checked) return;
     profileBusy=true; $('recoverBtn').disabled=true;
     try {
-      await api('api/booking/recover',{method:'POST',body:JSON.stringify({previous_id:context.previous_attempt.id,provider_confirmed_no_order:true})});
+      await api('api/booking/recover',{method:'POST',body:JSON.stringify({previous_id:context.previous_attempt.id,provider_confirmed_no_order:true,provider_confirmed_no_active_cart:context.booking_product==='bus'||context.booking_product==='rail'})});
       await loadContext();
     } catch(err) { setStatus('bookingStatus',err.message,'error'); }
     finally { profileBusy=false; $('recoverBtn').disabled=!$('recoveryConsent').checked; }

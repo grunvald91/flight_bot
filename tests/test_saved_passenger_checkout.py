@@ -802,3 +802,61 @@ def test_ground_checkout_uses_cyrillic_and_exact_ref(mode):
     if mode=="bus": ref["passengers"]=2
     else: ref["seat_numbers"]=[6]
     with pytest.raises(HTTPException): web._booking_snapshot(profile,payload)
+
+
+@pytest.mark.parametrize("mode",["bus","rail"])
+def test_ground_profile_review_and_confirmation_provider_payload(monkeypatch,mode):
+    profile=saved_profile(document_type="RUSSIAN_PASSPORT",document_number="1234567890",expires_at=None)
+    dep="2090-10-01T10:00:00+03:00"
+    summary={"from":"А","to":"Б","departure_at":dep,"arrival_at":"2090-10-01T12:00:00+03:00","price_amount":100,"segments":[{"from":"А","to":"Б","departure_at":dep,"flight":"TEST","carrier":"Тест"}]}
+    if mode=="bus":
+        ref={"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":dep,"passengers":1,"passengers_adult":1,"passengers_child":0}
+    else:
+        ref={"offer_hash":"synthetic","segment_hash":"segment","train_number":"001","departure_at":dep,"departure_geo_point_id":1,"arrival_geo_point_id":2,"departure_station_code":"100","arrival_station_code":"200","car_number":"2","seat_numbers":[5],"fare_type":"REFUNDABLE"}
+        summary.update(car_number="2",seat_number=5,fare_type="REFUNDABLE")
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":{"booking_product":mode,"checkout_ref":ref,"offer_summary":summary}}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(profile,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"x"*32))
+    monkeypatch.setattr(web,"_rate_limit",lambda *args:None)
+    prepared={}
+    async def prepare(launch,owner,fingerprint,version,token_hash):
+        prepared.update(fingerprint=fingerprint,version=version,token_hash=token_hash)
+        return True
+    async def begin(launch,owner,token,fingerprint,version):
+        return prepared["fingerprint"]==fingerprint and prepared["version"]==version and prepared["token_hash"]==web.hashlib_sha256(token)
+    monkeypatch.setattr(web,"prepare_booking",prepare)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    monkeypatch.setattr(web,"finish_booking",AsyncMock())
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            response=await client.post("/api/booking/prepare",json={"profile_id":"primary","review_full":True,"expected_version":1})
+            assert response.status_code==200,response.text
+            assert response.json()["review"]["first_name"]=="ТЕСТ"
+            provider.assert_not_awaited()
+            payload={"confirmed":True,"reviewed_full":True,"profile_id":"primary","confirmation_token":response.json()["confirmation_token"]}
+            assert (await client.post("/api/booking/confirm",json={**payload,"confirmed":False})).status_code==422
+            provider.assert_not_awaited()
+            response=await client.post("/api/booking/confirm",json=payload)
+            assert response.status_code==200,response.text
+            provider.assert_awaited_once_with(passengers=[{**profile["passenger"],"voyager_type":"ADULT"}],customer=profile["customer"],**{mode+"_offer":ref})
+            assert "1234567890" not in response.text
+    asyncio.run(run())
+
+
+def test_ground_recovery_requires_no_active_cart(monkeypatch):
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":{"booking_product":"rail"}}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_rate_limit",lambda *args:None)
+    release=AsyncMock(return_value=True)
+    monkeypatch.setattr(web,"acknowledge_no_previous_booking",release)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            payload={"previous_id":111,"provider_confirmed_no_order":True}
+            assert (await client.post("/api/booking/recover",json=payload)).status_code==409
+            release.assert_not_awaited()
+            assert (await client.post("/api/booking/recover",json={**payload,"provider_confirmed_no_active_cart":True})).status_code==200
+            release.assert_awaited_once_with(123,456,111,ground_cart_cleared=True)
+    asyncio.run(run())

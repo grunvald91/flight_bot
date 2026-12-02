@@ -111,6 +111,7 @@ class DeleteProfiles(BaseModel):
 class BookingRecovery(BaseModel):
     previous_id: int
     provider_confirmed_no_order: bool = False
+    provider_confirmed_no_active_cart: bool = False
 
 
 class BookingPrepare(ProfileSelection):
@@ -732,7 +733,11 @@ async def api_recover_booking(data: BookingRecovery, request: Request):
     if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"} or not data.provider_confirmed_no_order:
         raise HTTPException(409, "Подтвердите отсутствие предыдущего заказа в Туту.")
     _rate_limit(f"recover-user:{session['telegram_id']}", 4)
-    if not await acknowledge_no_previous_booking(session["telegram_id"], session["launch_id"], data.previous_id):
+    ground = session["payload"].get("booking_product", "avia") in {"bus", "rail"}
+    if ground and not data.provider_confirmed_no_active_cart:
+        raise HTTPException(409, "Уточните у поддержки Туту, что нет активной корзины, удерживаемого места или заказа.")
+    recovery_kwargs = {"ground_cart_cleared": True} if ground else {}
+    if not await acknowledge_no_previous_booking(session["telegram_id"], session["launch_id"], data.previous_id, **recovery_kwargs):
         raise HTTPException(409, "Предыдущая бронь ещё не может быть разблокирована. Проверьте её состояние в Туту. После неопределённой попытки должно пройти не менее трёх минут.")
     return {"ok": True}
 

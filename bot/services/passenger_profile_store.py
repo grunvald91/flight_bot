@@ -48,7 +48,7 @@ def _checkout_hash(payload: dict | None) -> str | None:
     )
     mode = payload.get("booking_product", "avia")
     if mode in {"bus", "rail"}:
-        fields = ("offer_hash", "departure_at", "departure_id", "arrival_id", "passengers", "passengers_adult", "passengers_child") if mode == "bus" else ("offer_hash", "segment_hash", "train_number", "departure_at", "departure_station_code", "arrival_station_code", "car_number", "seat_numbers", "fare_type", "gender_type")
+        fields = ("offer_hash", "departure_at", "departure_id", "arrival_id", "passengers", "passengers_adult", "passengers_child") if mode == "bus" else ("offer_hash", "segment_hash", "train_number", "departure_at", "departure_station_code", "arrival_station_code", "car_number", "seat_numbers")
         normalized = {"product": mode, **{key: ref[key] for key in fields if key in ref}}
         return _hash(json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
     normalized = {key: ref[key] for key in stable if key in ref}
@@ -186,7 +186,7 @@ async def previous_booking_attempt(telegram_id: int, checkout_hash: str, launch_
         return {"id": row.id, "state": row.checkout_state}
 
 
-async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, previous_id: int) -> bool:
+async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, previous_id: int, *, ground_cart_cleared: bool = False) -> bool:
     """Owner explicitly verified absence with provider; never retry the write here."""
     async with async_session_maker() as session:
         await _lock_owner(session, telegram_id)
@@ -201,6 +201,8 @@ async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, prev
             PassengerWebLaunch.expires_at > now,
         ).with_for_update())
         if launch is None or not launch.checkout_hash or previous_id == launch_id:
+            return False
+        if (launch.payload_json or {}).get("booking_product", "avia") in {"bus", "rail"} and not ground_cart_cleared:
             return False
         result = await session.execute(update(PassengerWebLaunch).where(
             PassengerWebLaunch.id == previous_id,
