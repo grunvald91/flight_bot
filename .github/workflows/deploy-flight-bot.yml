@@ -12,6 +12,7 @@ on:
       - "database/database.py"
       - "database/models.py"
       - "bot/handlers/search.py"
+      - "tests/test_compact_search.py"
       - "bot/handlers/tutu.py"
       - "bot/handlers/travel.py"
       - "bot/handlers/discover.py"
@@ -67,7 +68,7 @@ jobs:
           ADMIN_IDS: ""
         run: |
           python -m compileall -q bot database tests
-          pytest -q tests/test_channel_publisher.py tests/test_price_watch_flexible.py tests/test_management_buttons.py tests/test_aviasales_api.py
+          pytest -q tests/test_compact_search.py tests/test_channel_publisher.py tests/test_price_watch_flexible.py tests/test_management_buttons.py tests/test_aviasales_api.py
 
   deploy:
     needs: test

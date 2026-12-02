@@ -391,7 +391,7 @@ class AviasalesAPI:
             price = t.get("price") or t.get("value", 0)
             dep = (t.get("departure_at") or t.get("depart_date", ""))[:16]
             airline = t.get("airline", "")
-            key = (price, dep, airline)
+            key = (price, dep, airline, str(t.get("flight_number") or ""), t.get("transfers"))
             if key not in seen:
                 seen.add(key)
                 t.setdefault("origin", origin)
@@ -401,18 +401,16 @@ class AviasalesAPI:
                 t.setdefault("price", t.get("value", 0))
                 unique.append(t)
 
-        # Фильтруем по дате если указана
+        # A requested date is strict: never silently return other dates.
         if depart_date:
-            filtered = [t for t in unique
-                        if (t.get("departure_at") or t.get("depart_date", "")).startswith(depart_date)]
-            if filtered:
-                unique = filtered
+            unique = [t for t in unique
+                      if (t.get("departure_at") or t.get("depart_date") or "").startswith(depart_date)]
 
         # Сортировка: сначала прямые рейсы, потом по времени вылета
         def sort_key(t):
             transfers = t.get("transfers", 99)
             dep = t.get("departure_at") or t.get("depart_date", "")
-            return (transfers, dep)
+            return (transfers if type(transfers) is int and transfers >= 0 else 10**6, dep)
         unique.sort(key=sort_key)
 
         return unique
@@ -518,7 +516,7 @@ class AviasalesAPI:
         seen = set()
         unique = []
         for t in all_tickets:
-            key = (t.get("price", 0), t.get("departure_at", "")[:16], t.get("airline", ""))
+            key = (t.get("price", 0), (t.get("departure_at") or "")[:16], t.get("airline", ""), str(t.get("flight_number") or ""))
             if key not in seen:
                 seen.add(key)
                 unique.append(t)
