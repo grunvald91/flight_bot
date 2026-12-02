@@ -3,7 +3,7 @@ import json
 import secrets
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, exists, or_, select, text, update
+from sqlalchemy import case, delete, exists, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from database.database import async_session_maker, engine
@@ -208,18 +208,48 @@ async def has_passenger_profile(telegram_id: int) -> bool:
     return await get_profile_envelope(telegram_id) is not None
 
 
-async def save_profile_envelope(telegram_id: int, envelope: bytes, *, expected_version: int | None = None) -> int:
+async def _lock_owner(session, telegram_id: int):
+    # All profile mutations and booking invocation take the same owner lock.
+    # A savepoint handles concurrent first-time user creation without losing
+    # the outer transaction.
+    user = await session.scalar(select(User).where(User.telegram_id == telegram_id).with_for_update())
+    if user is None:
+        try:
+            async with session.begin_nested():
+                session.add(User(telegram_id=telegram_id))
+                await session.flush()
+        except IntegrityError:
+            pass
+        user = await session.scalar(select(User).where(User.telegram_id == telegram_id).with_for_update())
+    if user is None:
+        raise ValueError("Owner unavailable")
+    return user
+
+
+async def _require_active_launch(session, telegram_id: int, launch_id: int | None) -> None:
+    if launch_id is None:
+        return
+    launch = await session.scalar(
+        select(PassengerWebLaunch.id).where(
+            PassengerWebLaunch.id == launch_id,
+            PassengerWebLaunch.telegram_id == telegram_id,
+            PassengerWebLaunch.session_hash.is_not(None),
+            PassengerWebLaunch.session_expires_at > datetime.utcnow(),
+        ).with_for_update()
+    )
+    if launch is None:
+        raise ValueError("Session revoked or expired")
+
+
+async def save_profile_envelope(telegram_id: int, envelope: bytes, *, expected_version: int | None = None,
+                                launch_id: int | None = None) -> int:
     metadata = ProfileCrypto.metadata(envelope)
     if metadata["purpose"] != "passenger-profile":
         raise ValueError("Not a passenger profile envelope")
     now = datetime.utcnow()
     async with async_session_maker() as session:
-        result = await session.execute(select(User).where(User.telegram_id == telegram_id).with_for_update())
-        user = result.scalar_one_or_none()
-        if not user:
-            user = User(telegram_id=telegram_id)
-            session.add(user)
-            await session.flush()
+        user = await _lock_owner(session, telegram_id)
+        await _require_active_launch(session, telegram_id, launch_id)
         result = await session.execute(
             select(PassengerProfile).where(PassengerProfile.user_id == user.id).with_for_update()
         )
@@ -278,13 +308,17 @@ async def rotate_profile_kek(telegram_id: int, crypto: ProfileCrypto) -> bool:
         return True
 
 
-async def delete_passenger_profile(telegram_id: int) -> bool:
+async def delete_passenger_profile(telegram_id: int, *, expected_version: int | None = None,
+                                   launch_id: int | None = None) -> bool:
     async with async_session_maker() as session:
-        user_id = await session.scalar(select(User.id).where(User.telegram_id == telegram_id))
-        deleted = False
-        if user_id is not None:
-            result = await session.execute(delete(PassengerProfile).where(PassengerProfile.user_id == user_id))
-            deleted = bool(result.rowcount)
+        user = await _lock_owner(session, telegram_id)
+        await _require_active_launch(session, telegram_id, launch_id)
+        profile = await session.scalar(select(PassengerProfile).where(PassengerProfile.user_id == user.id).with_for_update())
+        if expected_version is not None and expected_version != (profile.profile_version if profile else 0):
+            raise ValueError("Profile changed concurrently")
+        deleted = profile is not None
+        if profile is not None:
+            await session.delete(profile)
         await session.execute(
             update(PassengerWebLaunch)
             .where(PassengerWebLaunch.telegram_id == telegram_id)
@@ -313,6 +347,8 @@ async def prepare_booking(
                 PassengerWebLaunch.purpose == "booking",
                 PassengerWebLaunch.expires_at > now,
                 PassengerWebLaunch.checkout_state.in_(["DRAFT", "READY"]),
+                PassengerWebLaunch.session_hash.is_not(None),
+                PassengerWebLaunch.session_expires_at > now,
             )
             .values(
                 checkout_state="READY",
@@ -335,12 +371,15 @@ async def begin_booking_invocation(
     now = datetime.utcnow()
     try:
         async with async_session_maker() as session:
+            await _lock_owner(session, telegram_id)
             result = await session.execute(
                 update(PassengerWebLaunch)
                 .where(
                     PassengerWebLaunch.id == launch_id,
                     PassengerWebLaunch.telegram_id == telegram_id,
                     PassengerWebLaunch.purpose == "booking",
+                    PassengerWebLaunch.session_hash.is_not(None),
+                    PassengerWebLaunch.session_expires_at > now,
                     PassengerWebLaunch.expires_at > now,
                     PassengerWebLaunch.checkout_state == "READY",
                     PassengerWebLaunch.confirmation_hash == _hash(confirmation_token),
@@ -377,7 +416,7 @@ async def finish_booking(launch_id: int, state: str, result_encrypted: bytes | N
             .values(
                 checkout_state=state,
                 booking_status=state.lower(),
-                result_encrypted=result_encrypted,
+                result_encrypted=case((PassengerWebLaunch.session_hash.is_not(None), result_encrypted), else_=None),
             )
         )
         await session.commit()
