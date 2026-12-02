@@ -212,10 +212,10 @@ async def test_find_tickets_starts_chat_search_not_inline():
     from bot.states.search import SearchStates
 
     for via_callback in (False, True):
-        message = SimpleNamespace(answer=AsyncMock())
+        message = SimpleNamespace(answer=AsyncMock(), from_user=SimpleNamespace(id=42), chat=SimpleNamespace(type="group", id=-100))
         state = SimpleNamespace(clear=AsyncMock(), set_state=AsyncMock())
         if via_callback:
-            callback = SimpleNamespace(message=message, answer=AsyncMock())
+            callback = SimpleNamespace(message=message, from_user=SimpleNamespace(id=42), answer=AsyncMock())
             await cb_search_from_menu(callback, state)
             callback.answer.assert_awaited_once()
         else:
@@ -267,7 +267,7 @@ async def test_back_keeps_entered_data():
     from bot.handlers.common import persistent_back
     from bot.states.search import SearchStates
     state = SimpleNamespace(get_state=AsyncMock(return_value=SearchStates.choosing_date.state),
-        set_state=AsyncMock(), clear=AsyncMock())
+        get_data=AsyncMock(return_value={}), set_state=AsyncMock(), clear=AsyncMock())
     message = SimpleNamespace(answer=AsyncMock())
     await persistent_back(message, state)
     state.set_state.assert_awaited_once_with(SearchStates.choosing_destination)

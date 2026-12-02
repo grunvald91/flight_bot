@@ -349,7 +349,7 @@ async def save_air_route_search(telegram_id: int, origin: str, destination: str,
         logger.warning("Could not save route search history; details suppressed")
 
 
-async def get_search_history(telegram_id: int, limit: int = 10) -> list[SearchHistory]:
+async def get_search_history(telegram_id: int, limit: int = 10, *, offset: int = 0) -> list[SearchHistory]:
     async with async_session_maker() as session:
         user = await _get_user(session, telegram_id)
         if not user:
@@ -358,8 +358,9 @@ async def get_search_history(telegram_id: int, limit: int = 10) -> list[SearchHi
         result = await session.execute(
             select(SearchHistory)
             .where(SearchHistory.user_id == user.id)
-            .order_by(SearchHistory.created_at.desc())
-            .limit(limit)
+            .order_by(SearchHistory.created_at.desc(), SearchHistory.id.desc())
+            .offset(max(0, offset))
+            .limit(max(1, min(limit, 100)))
         )
         return list(result.scalars().all())
 

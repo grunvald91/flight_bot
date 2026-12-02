@@ -78,7 +78,7 @@ async def cmd_search(message: Message, state: FSMContext, *, owner_id: int | Non
                 callback_data=f"recentroute:{nonce}:{index}")]
                 for index, (origin, destination) in enumerate(routes)]
             rows.append([InlineKeyboardButton(text="➕ Новый маршрут", callback_data=f"recentroute:{nonce}:new")])
-            await message.answer("<b>Поиск авиабилетов</b>\n\nВыберите недавний маршрут или введите новый город вылета:",
+            await message.answer("<b>Поиск авиабилетов</b>\n\nВыберите недавний маршрут или введите новый город вылета.\n\n<i>Остальные поиски — в «☰ Ещё» → «📜 История». Там можно повторить поиск.</i>",
                                  reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
             return
     await message.answer(_origin_prompt(), reply_markup=search_input_keyboard())

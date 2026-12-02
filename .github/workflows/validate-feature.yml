@@ -12,6 +12,7 @@ on:
       - "bot/keyboards/common_kb.py"
       - "bot/handlers/common.py"
       - "bot/handlers/search.py"
+      - "bot/handlers/history.py"
       - "tests/test_compact_search.py"
       - "bot/handlers/calendar.py"
       - "database/database.py"

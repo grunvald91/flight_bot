@@ -254,3 +254,45 @@ def test_archive_recent_routes_scoped_to_private_owner(tmp_path):
     archive.put("abcdefghim",{"meta":{"kind":"tutu","owner_id":42,"chat_id":-100,"origin":"LED","destination":"AER"},"offers":[]})
     assert archive.recent_air_routes(42)==[("MOW","AER"),("AER","MOW")]
     assert archive.recent_air_routes(99)==[("LED","MOW")]
+
+
+@pytest.mark.asyncio
+async def test_recent_picker_hard_limit_and_history_hint(monkeypatch):
+    from aiogram.fsm.context import FSMContext
+    from aiogram.fsm.storage.memory import MemoryStorage
+    from aiogram.fsm.storage.base import StorageKey
+    state=FSMContext(storage=MemoryStorage(),key=StorageKey(bot_id=1,chat_id=42,user_id=42))
+    routes=[("AER", "A"+chr(65+i//26)+chr(65+i%26)) for i in range(100)]
+    monkeypatch.setattr(search,"get_recent_air_routes",AsyncMock(return_value=routes))
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),from_user=SimpleNamespace(id=42),answer=AsyncMock())
+    await search.cmd_search(message,state)
+    markup=message.answer.call_args.kwargs["reply_markup"]
+    assert len(markup.inline_keyboard)==6
+    assert (await state.get_data())["recent_routes"]==[list(r) for r in routes[:5]]
+    assert "📜 История" in message.answer.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_history_pages_are_compact_and_keep_repeat_buttons(monkeypatch):
+    from datetime import datetime
+    from bot.handlers import history
+    entries=[SimpleNamespace(origin="AER",destination="MOW",search_type="route",depart_date=date.today(),created_at=datetime.now(),results_count=i) for i in range(6)]
+    load=AsyncMock(return_value=entries)
+    monkeypatch.setattr(history,"get_search_history",load)
+    message=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),answer=AsyncMock(),edit_text=AsyncMock())
+    await history._show_history(message)
+    load.assert_awaited_once_with(42,limit=6,offset=0)
+    message.answer.assert_awaited_once()
+    rows=message.answer.call_args.kwargs["reply_markup"].inline_keyboard
+    assert len(rows)==7
+    assert all(row[0].switch_inline_query_current_chat.startswith("AER-MOW") for row in rows[:5])
+    callback=SimpleNamespace(data="history:page:1",message=message,from_user=SimpleNamespace(id=99),answer=AsyncMock())
+    state=SimpleNamespace(clear=AsyncMock())
+    await history.cb_history_page(callback,state)
+    message.edit_text.assert_not_awaited()
+    callback.from_user.id=42
+    load.return_value=entries[:1]
+    await history.cb_history_page(callback,state)
+    load.assert_awaited_with(42,limit=6,offset=5)
+    message.edit_text.assert_awaited_once()
+    assert "Страница 2" in message.edit_text.call_args.args[0]
