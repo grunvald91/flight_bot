@@ -1,4 +1,5 @@
 import logging
+import secrets
 import html
 import re
 from zoneinfo import ZoneInfo
@@ -14,6 +15,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot.config import MIN_PRICE_DROP, TIMEZONE
 from bot.keyboards.calendar_kb import calendar_keyboard
 from bot.keyboards.common_kb import (
+    search_input_keyboard,
     subscription_delete_confirm_keyboard,
     subscription_keyboard,
     subscriptions_list_keyboard,
@@ -50,6 +52,7 @@ class ManageSubscriptionsStates(StatesGroup):
 
 
 class NewAlertStates(StatesGroup):
+    mode = State()
     origin = State()
     destination = State()
     departure = State()
@@ -1003,12 +1006,12 @@ async def process_sub_min_drop(message: Message, state: FSMContext):
 TARGET_PRESETS = (5000, 10000, 15000, 25000, 50000)
 
 
-def _target_price(text: str) -> int | None:
+def _target_price(text: str, minimum: int = 100) -> int | None:
     raw = text.strip().replace(" ", "").replace("\u00a0", "")
     if not re.fullmatch(r"[0-9]{1,8}", raw):
         return None
     value = int(raw)
-    return value if 100 <= value <= 10_000_000 else None
+    return value if minimum <= value <= 10_000_000 else None
 
 
 def _alert_buttons(*pairs):
@@ -1017,9 +1020,10 @@ def _alert_buttons(*pairs):
     ])
 
 
-def _target_keyboard(prefix: str, back: str):
-    return _alert_buttons(*[(format_price(v), f"{prefix}:{v}") for v in TARGET_PRESETS],
-                          ("Без целевой цены", f"{prefix}:none"), ("Назад", back))
+def _target_keyboard(prefix: str, back: str, mode: str = "avia"):
+    presets = (100, 300, 500, 1000, 2000) if mode in GROUND_LABELS else TARGET_PRESETS
+    return _alert_buttons(*[(format_price(v), f"{prefix}:{v}") for v in presets],
+                          ("Без целевой цены", f"{prefix}:none"), ("Отмена", back))
 
 
 def _alert_today():
@@ -1039,34 +1043,68 @@ async def alert_new_start(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     await _ensure_user(callback.from_user)
     await state.clear()
+    await _choose_alert_mode(callback.message, state)
+
+
+async def _choose_alert_mode(message: Message, state: FSMContext):
+    await state.set_state(NewAlertStates.mode)
+    await message.answer("🔔 <b>Новое оповещение</b>\nВыберите вид транспорта:",
+        reply_markup=_alert_buttons(("✈️ Самолёт", "alertnew:mode:avia"),
+            *[(label, f"alertnew:mode:{mode}") for mode, label in GROUND_LABELS.items()],
+            ("Отмена", "sublist:open")))
+
+
+@router.callback_query(NewAlertStates.mode, F.data.startswith("alertnew:mode:"))
+async def alert_select_mode(callback: CallbackQuery, state: FSMContext):
+    mode = (callback.data or "").rsplit(":", 1)[-1]
+    if mode not in {"avia", *GROUND_LABELS}:
+        await callback.answer("Неизвестный вид транспорта", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    await state.update_data(alert_transport=mode, alert_manual=True)
     await state.set_state(NewAlertStates.origin)
-    await callback.message.answer("🔔 <b>Новое оповещение</b>\nОткуда летите? Введите город.",
-        reply_markup=_alert_buttons(("Отмена", "sublist:open")))
+    await callback.message.answer("Введите город или станцию отправления:" if mode in GROUND_LABELS else "Введите город вылета:",
+        reply_markup=search_input_keyboard())
+
+
+def _alert_place(text: str, mode: str) -> str | None:
+    if mode in GROUND_LABELS:
+        value = " ".join(text.split())
+        return value if 1 <= len(value) <= 120 else None
+    return _resolve_alert_city(text)
+
+
+async def _alert_date_prompt(message: Message, state: FSMContext):
+    mode = (await state.get_data()).get("alert_transport", "avia")
+    await state.set_state(NewAlertStates.departure)
+    await message.answer("Выберите дату поездки." if mode in GROUND_LABELS else "Выберите дату вылета или ближайшие 30 дней.",
+        reply_markup=calendar_keyboard("alertground" if mode in GROUND_LABELS else "alertdep"))
 
 
 @router.message(NewAlertStates.origin, F.text)
 async def alert_origin(message: Message, state: FSMContext):
-    origin = _resolve_alert_city(message.text)
+    mode = (await state.get_data()).get("alert_transport", "avia")
+    origin = _alert_place(message.text, mode)
     if not origin:
         await message.answer("Город не найден. Введите другое название.")
         return
     await state.update_data(alert_origin=origin)
     await state.set_state(NewAlertStates.destination)
-    await message.answer("Куда летите? Введите город назначения.",
-        reply_markup=_alert_buttons(("Отмена", "sublist:open")))
+    await message.answer("Введите город или станцию назначения:" if mode in GROUND_LABELS else "Введите город назначения:",
+        reply_markup=search_input_keyboard())
 
 
 @router.message(NewAlertStates.destination, F.text)
 async def alert_destination(message: Message, state: FSMContext):
-    destination = _resolve_alert_city(message.text)
-    origin = (await state.get_data()).get("alert_origin")
-    if not destination or destination == origin:
+    data = await state.get_data()
+    destination = _alert_place(message.text, data.get("alert_transport", "avia"))
+    origin = data.get("alert_origin")
+    if not destination or not origin or destination.casefold() == origin.casefold():
         await message.answer("Укажите другой город назначения.")
         return
     await state.update_data(alert_destination=destination)
-    await state.set_state(NewAlertStates.departure)
-    markup = calendar_keyboard("alertdep")
-    await message.answer("Выберите дату вылета или ближайшие 30 дней.", reply_markup=markup)
+    await _alert_date_prompt(message, state)
 
 
 @router.callback_query(F.data.startswith("watch:"))
@@ -1100,7 +1138,7 @@ async def alert_from_ticket(callback: CallbackQuery, state: FSMContext):
     period = departure.strftime("%d.%m.%Y") if departure else "ближайшие 30 дней"
     if return_day:
         period += f" — {return_day:%d.%m.%Y}"
-    await callback.message.answer(f"🔔 <b>Следить за ценой</b>\n{route} · {period}\nПроверяем цены этого маршрута в Aviasales.")
+    await callback.message.answer(f"🔔 <b>Следить за ценой</b>\n{route} · {period}\nПроверяем цены этого маршрута в Aviasales.", reply_markup=search_input_keyboard())
     await _ask_target(callback.message, state)
 
 
@@ -1145,7 +1183,7 @@ async def alert_from_ground(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer(
         f"🔔 <b>Следить за ценой: {GROUND_LABELS[mode]}</b>\n"
         f"{html.escape(origin)} → {html.escape(destination)} · {departure:%d.%m.%Y}\n"
-        "Проверяем минимальную цену этого вида транспорта в Туту, для одного взрослого.")
+        "Проверяем минимальную цену этого вида транспорта в Туту, для одного взрослого.", reply_markup=search_input_keyboard())
     await _ask_target(callback.message, state)
 
 
@@ -1169,18 +1207,24 @@ async def search_subscribed_transport(callback: CallbackQuery, state: FSMContext
 
 async def _ask_target(message: Message, state: FSMContext):
     await state.set_state(NewAlertStates.target)
+    token = secrets.token_urlsafe(6)
+    await state.update_data(alert_target_token=token)
+    mode = (await state.get_data()).get("alert_transport", "avia")
     await message.answer("🎯 Целевая цена за билет (₽). Выберите сумму, введите свою или пропустите.",
-        reply_markup=_target_keyboard("alertnew:target", "sublist:open"))
+        reply_markup=_target_keyboard(f"alertnew:target:{token}", "sublist:open", mode))
 
 
 @router.callback_query(NewAlertStates.departure, F.data == "alertnew:anydate")
 async def alert_any_date(callback: CallbackQuery, state: FSMContext):
+    if (await state.get_data()).get("alert_transport") in GROUND_LABELS:
+        await callback.answer("Для этого транспорта выберите конкретную дату", show_alert=True)
+        return
     await callback.answer()
     await state.update_data(alert_departure=None, alert_return=None)
     await _ask_target(callback.message, state)
 
 
-@router.callback_query(NewAlertStates.departure, F.data.startswith("caldate:alertdep:"))
+@router.callback_query(NewAlertStates.departure, F.data.startswith("caldate:alertdep:") | F.data.startswith("caldate:alertground:"))
 async def alert_departure(callback: CallbackQuery, state: FSMContext):
     try:
         selected = date.fromisoformat(callback.data.rsplit(":", 1)[-1])
@@ -1191,7 +1235,10 @@ async def alert_departure(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Дата уже прошла", show_alert=True)
         return
     await callback.answer()
-    await state.update_data(alert_departure=selected.isoformat())
+    await state.update_data(alert_departure=selected.isoformat(), alert_return=None)
+    if (await state.get_data()).get("alert_transport") in GROUND_LABELS:
+        await _ask_target(callback.message, state)
+        return
     await state.set_state(NewAlertStates.return_day)
     markup = calendar_keyboard("alertret", selected.year, selected.month)
     await callback.message.answer("Выберите дату возвращения или билет в одну сторону.", reply_markup=markup)
@@ -1233,8 +1280,12 @@ async def _save_new_alert(message: Message, state: FSMContext, user, target):
         await state.clear()
         await message.answer("Дата уже прошла.", reply_markup=_subscriptions_header_keyboard())
         return
-    await _ensure_user(user)
     mode = data.get("alert_transport", "avia")
+    if mode in GROUND_LABELS and (not departure or return_day):
+        await state.clear()
+        await message.answer("Для наземного транспорта нужна дата поездки в одну сторону.", reply_markup=_subscriptions_header_keyboard())
+        return
+    await _ensure_user(user)
     extra = {"transport": mode} if mode in GROUND_LABELS else {}
     added = await add_subscription(user.id, origin, destination, max_price=target,
                                    depart_date=departure, return_date=return_day, **extra)
@@ -1263,10 +1314,44 @@ async def _save_new_alert(message: Message, state: FSMContext, user, target):
     await _show_subscriptions_list(message, user.id, edit=False)
 
 
+async def back_new_alert(message: Message, state: FSMContext, current: str | None) -> bool:
+    if current not in {step.state for step in (NewAlertStates.mode, NewAlertStates.origin,
+            NewAlertStates.destination, NewAlertStates.departure, NewAlertStates.return_day, NewAlertStates.target)}:
+        return False
+    data = await state.get_data()
+    mode = data.get("alert_transport", "avia")
+    if current == NewAlertStates.origin.state:
+        await _choose_alert_mode(message, state)
+    elif current == NewAlertStates.destination.state:
+        await state.set_state(NewAlertStates.origin)
+        await message.answer("Введите место отправления:", reply_markup=search_input_keyboard())
+    elif current == NewAlertStates.departure.state:
+        await state.set_state(NewAlertStates.destination)
+        await message.answer("Введите место назначения:", reply_markup=search_input_keyboard())
+    elif current == NewAlertStates.return_day.state:
+        await _alert_date_prompt(message, state)
+    elif current == NewAlertStates.target.state and data.get("alert_manual"):
+        if mode not in GROUND_LABELS and data.get("alert_departure"):
+            departure = date.fromisoformat(data["alert_departure"])
+            await state.set_state(NewAlertStates.return_day)
+            await message.answer("Выберите дату возвращения или билет в одну сторону.",
+                reply_markup=calendar_keyboard("alertret", departure.year, departure.month))
+        else:
+            await _alert_date_prompt(message, state)
+    else:
+        await cmd_subscriptions(message, state)
+    return True
+
+
 @router.callback_query(NewAlertStates.target, F.data.startswith("alertnew:target:"))
 async def alert_target_button(callback: CallbackQuery, state: FSMContext):
-    raw = callback.data.rsplit(":", 1)[-1]
-    target = None if raw == "none" else _target_price(raw)
+    data = await state.get_data()
+    parts = (callback.data or "").split(":")
+    if len(parts) != 4 or parts[2] != data.get("alert_target_token"):
+        await callback.answer("Эта кнопка устарела. Выберите цену в последнем сообщении.", show_alert=True)
+        return
+    raw = parts[3]
+    target = None if raw == "none" else _target_price(raw, 1 if data.get("alert_transport") in GROUND_LABELS else 100)
     if raw != "none" and target is None:
         await callback.answer("Некорректная сумма", show_alert=True)
         return
@@ -1276,9 +1361,10 @@ async def alert_target_button(callback: CallbackQuery, state: FSMContext):
 
 @router.message(NewAlertStates.target, F.text)
 async def alert_target_text(message: Message, state: FSMContext):
-    target = _target_price(message.text)
+    minimum = 1 if (await state.get_data()).get("alert_transport") in GROUND_LABELS else 100
+    target = _target_price(message.text, minimum)
     if target is None:
-        await message.answer("Введите сумму от 100 до 10 000 000 ₽.")
+        await message.answer(f"Введите сумму от {minimum} до 10 000 000 ₽.")
         return
     await _save_new_alert(message, state, message.from_user, target)
 
@@ -1286,15 +1372,17 @@ async def alert_target_text(message: Message, state: FSMContext):
 @router.callback_query(F.data.regexp(r"^alertlimit:[0-9]+$"))
 async def alert_edit_limit(callback: CallbackQuery, state: FSMContext):
     sub_id = int(callback.data.split(":")[1])
-    if not await get_subscription(sub_id, callback.from_user.id):
+    sub = await get_subscription(sub_id, callback.from_user.id)
+    if not sub:
         await callback.answer("Оповещение не найдено", show_alert=True)
         return
+    mode = getattr(sub, "transport", "avia")
     await state.clear()
     await state.set_state(ManageSubscriptionsStates.waiting_max_price)
-    await state.update_data(alert_sub_id=sub_id)
+    await state.update_data(alert_sub_id=sub_id, alert_transport=mode)
     await callback.answer()
     await callback.message.answer("🎯 Выберите целевую цену или введите сумму в рублях.",
-        reply_markup=_target_keyboard(f"alertlimitset:{sub_id}", f"subcard:{sub_id}"))
+        reply_markup=_target_keyboard(f"alertlimitset:{sub_id}", f"subcard:{sub_id}", mode))
 
 
 @router.callback_query(ManageSubscriptionsStates.waiting_max_price, F.data.startswith("alertlimitset:"))
@@ -1308,7 +1396,8 @@ async def alert_set_limit_button(callback: CallbackQuery, state: FSMContext):
         await callback.answer("Откройте настройки заново", show_alert=True)
         return
     raw = parts[2]
-    target = None if raw == "none" else _target_price(raw)
+    minimum = 1 if (await state.get_data()).get("alert_transport") in GROUND_LABELS else 100
+    target = None if raw == "none" else _target_price(raw, minimum)
     if raw != "none" and target is None:
         await callback.answer("Некорректная сумма", show_alert=True)
         return
@@ -1321,9 +1410,10 @@ async def alert_set_limit_button(callback: CallbackQuery, state: FSMContext):
 
 @router.message(ManageSubscriptionsStates.waiting_max_price, F.text)
 async def alert_set_limit_text(message: Message, state: FSMContext):
-    target = _target_price(message.text)
+    minimum = 1 if (await state.get_data()).get("alert_transport") in GROUND_LABELS else 100
+    target = _target_price(message.text, minimum)
     if target is None:
-        await message.answer("Введите сумму от 100 до 10 000 000 ₽.")
+        await message.answer(f"Введите сумму от {minimum} до 10 000 000 ₽.")
         return
     sub_id = (await state.get_data()).get("alert_sub_id")
     await state.clear()

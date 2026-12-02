@@ -118,6 +118,9 @@ async def test_new_alert_button_flow(monkeypatch):
     add = AsyncMock(return_value=True)
     monkeypatch.setattr(handler, "add_subscription", add)
     await handler.alert_new_start(callback,state)
+    assert state.current == handler.NewAlertStates.mode
+    callback.data = "alertnew:mode:avia"
+    await handler.alert_select_mode(callback,state)
     message.text="Москва"
     await handler.alert_origin(message,state)
     message.text="Стамбул"
@@ -126,7 +129,7 @@ async def test_new_alert_button_flow(monkeypatch):
     await handler.alert_departure(callback,state)
     callback.data="caldate:alertret:2026-12-06"
     await handler.alert_return_date(callback,state)
-    callback.data="alertnew:target:15000"
+    callback.data=f"alertnew:target:{state.data['alert_target_token']}:15000"
     await handler.alert_target_button(callback,state)
     add.assert_awaited_once_with(42,"MOW","IST",max_price=15000,depart_date=date(2026,12,1),return_date=date(2026,12,6))
     assert state.current is None
@@ -156,7 +159,7 @@ async def test_alert_from_ticket_preserves_route_and_dates(monkeypatch):
     monkeypatch.setattr(handler, "add_subscription", add)
     await handler.alert_from_ticket(callback,state)
     assert state.current == handler.NewAlertStates.target
-    callback.data = "alertnew:target:15000"
+    callback.data = f"alertnew:target:{state.data['alert_target_token']}:15000"
     await handler.alert_target_button(callback,state)
     add.assert_awaited_once_with(42,"MOW","IST",max_price=15000,depart_date=date(2026,12,10),return_date=date(2026,12,15))
     markup = message.bot.edit_message_reply_markup.call_args.kwargs["reply_markup"]
@@ -210,7 +213,7 @@ async def test_ground_alert_from_comparison_is_owner_scoped(monkeypatch):
     monkeypatch.setattr(handler, "_show_subscriptions_list", AsyncMock())
     add = AsyncMock(return_value=True)
     monkeypatch.setattr(handler, "add_subscription", add)
-    callback.data = "alertnew:target:500"
+    callback.data = f"alertnew:target:{state.data['alert_target_token']}:500"
     await handler.alert_target_button(callback,state)
     add.assert_awaited_once_with(42,"Москва","Тверь",max_price=500,depart_date=date(2026,12,10),return_date=None,transport="railway")
 
@@ -235,3 +238,101 @@ async def test_ground_notification_uses_tutu_and_route(monkeypatch):
     kw = bot.send_message.call_args.kwargs
     assert "Автобус" in kw["text"] and "Aviasales" not in kw["text"]
     assert kw["reply_markup"].inline_keyboard[0][0].url == "https://bus.tutu.ru/"
+
+
+@pytest.mark.asyncio
+async def test_manual_ground_alert_and_stale_target(monkeypatch):
+    from bot.handlers import subscriptions as handler
+    from bot.handlers.calendar import _calendar_active
+    class State:
+        def __init__(self): self.data = {}; self.current = None
+        async def clear(self): self.data.clear(); self.current = None
+        async def set_state(self, value): self.current = value
+        async def get_state(self): return self.current.state if self.current else None
+        async def update_data(self, **kwargs): self.data.update(kwargs)
+        async def get_data(self): return self.data.copy()
+    state = State()
+    user = SimpleNamespace(id=42, username="test", first_name="Test")
+    message = SimpleNamespace(chat=SimpleNamespace(type="private"), from_user=user, text="", answer=AsyncMock())
+    callback = SimpleNamespace(message=message, from_user=user, answer=AsyncMock(), data="")
+    monkeypatch.setattr(handler, "_ensure_user", AsyncMock())
+    monkeypatch.setattr(handler, "_alert_today", lambda: date(2026,12,2))
+    monkeypatch.setattr(handler, "get_user_settings", AsyncMock(return_value=None))
+    monkeypatch.setattr(handler, "_show_subscriptions_list", AsyncMock())
+    add = AsyncMock(return_value=True)
+    monkeypatch.setattr(handler, "add_subscription", add)
+    await handler.alert_new_start(callback,state)
+    callback.data = "alertnew:mode:etrain"
+    await handler.alert_select_mode(callback,state)
+    message.text = "Москва"
+    await handler.alert_origin(message,state)
+    message.text = "Тверь"
+    await handler.alert_destination(message,state)
+    assert await _calendar_active("alertground", state)
+    assert not await _calendar_active("alertdep", state)
+    await handler.alert_any_date(callback,state)
+    assert state.current == handler.NewAlertStates.departure
+    callback.data = "caldate:alertground:2026-12-10"
+    await handler.alert_departure(callback,state)
+    assert state.current == handler.NewAlertStates.target
+    callback.data = "alertnew:target:old:50"
+    await handler.alert_target_button(callback,state)
+    add.assert_not_awaited()
+    callback.data = f"alertnew:target:{state.data['alert_target_token']}:50"
+    await handler.alert_target_button(callback,state)
+    add.assert_awaited_once_with(42,"Москва","Тверь",max_price=50,depart_date=date(2026,12,10),return_date=None,transport="etrain")
+
+
+@pytest.mark.asyncio
+async def test_shared_ground_quote_per_batch(monkeypatch):
+    item = sub(id=1,transport="bus",depart_date=date(2099,12,10),is_paused=False,last_checked_at=None,min_price_drop=None,notify_enabled=True)
+    monkeypatch.setattr(scheduler, "get_subscription", AsyncMock(return_value=item))
+    monkeypatch.setattr(scheduler, "get_user_settings", AsyncMock(return_value=None))
+    quotes = AsyncMock(return_value=[{"price":1000}])
+    monkeypatch.setattr(scheduler, "_subscription_tickets", quotes)
+    monkeypatch.setattr(scheduler, "update_subscription_price", AsyncMock())
+    cache = {}
+    assert await scheduler.check_subscription(None,1,42,quote_cache=cache) == "ok"
+    assert await scheduler.check_subscription(None,2,43,quote_cache=cache) == "ok"
+    quotes.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_legacy_subscription_schema_migrates_without_losing_rows():
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from database.database import _ensure_price_subscriptions_columns
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE TABLE price_subscriptions (id INTEGER PRIMARY KEY, origin VARCHAR(10), destination VARCHAR(10))"))
+            await conn.execute(text("INSERT INTO price_subscriptions VALUES (1, 'MOW', 'IST')"))
+            await _ensure_price_subscriptions_columns(conn)
+            await _ensure_price_subscriptions_columns(conn)
+            row = (await conn.execute(text("SELECT origin, destination, transport FROM price_subscriptions"))).one()
+            assert tuple(row) == ("MOW", "IST", "avia")
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_subscription_crud_distinguishes_modes(monkeypatch):
+    from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+    from database.models import Base, User
+    from database import crud
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        monkeypatch.setattr(crud,"async_session_maker",maker)
+        async with maker() as session:
+            session.add(User(telegram_id=42))
+            await session.commit()
+        for mode in ("avia","railway","bus","etrain"):
+            assert await crud.add_subscription(42,"MOW","LED",depart_date=date(2099,12,10),transport=mode)
+            assert not await crud.add_subscription(42,"MOW","LED",depart_date=date(2099,12,10),transport=mode)
+        rows = await crud.get_subscriptions(42)
+        assert {r.transport for r in rows} == {"avia","railway","bus","etrain"}
+    finally:
+        await engine.dispose()

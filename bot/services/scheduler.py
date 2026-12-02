@@ -113,7 +113,7 @@ async def _ground_subscription_tickets(sub, today: date, mode: str) -> list[dict
     if not isinstance(payload, dict):
         return []
     meta = payload.get("meta") or {}
-    if meta.get("complete") is False:
+    if not isinstance(meta, dict) or meta.get("complete") is False:
         return []
     rows = []
     for item in payload.get("variants") or []:
@@ -191,7 +191,7 @@ def _should_notify(sub, current_price: int, threshold: int) -> bool:
     return bool(drop or crossed)
 
 
-async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=False) -> str:
+async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=False, quote_cache=None) -> str:
     # Serialize checks so manual and scheduled jobs never notify from the same baseline.
     if manual and _price_check_lock.locked():
         return "busy"
@@ -210,7 +210,13 @@ async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=
         settings = await get_user_settings(telegram_id)
         aviation = getattr(sub, "transport", "avia") == "avia"
         direct = aviation and bool(settings and settings.direct_flights_only)
-        tickets = await _subscription_tickets(sub, today, direct)
+        if quote_cache is not None and not aviation:
+            key = (getattr(sub, "transport", ""), sub.origin, sub.destination, sub.depart_date)
+            if key not in quote_cache:
+                quote_cache[key] = await _subscription_tickets(sub, today, direct)
+            tickets = quote_cache[key]
+        else:
+            tickets = await _subscription_tickets(sub, today, direct)
         if not tickets:
             return "no_data"
         cheapest = min(tickets, key=lambda t: t["price"])
@@ -219,6 +225,9 @@ async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=
         sub = await get_subscription(sub_id, telegram_id)
         if not sub or sub.is_paused:
             return "missing" if not sub else "paused"
+        if sub.depart_date and sub.depart_date < datetime.now(ZoneInfo(TIMEZONE)).date():
+            await deactivate_subscription(sub.id)
+            return "expired"
         settings = await get_user_settings(telegram_id)
         if aviation and bool(settings and settings.direct_flights_only) != direct:
             return "settings_changed"
@@ -236,9 +245,10 @@ async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=
 async def check_price_subscriptions(bot: Bot):
     logger.info("Checking price subscriptions...")
     subs = await get_all_active_subscriptions()
+    quote_cache = {}
     for sub, telegram_id in subs:
         try:
-            status = await check_subscription(bot, sub.id, telegram_id)
+            status = await check_subscription(bot, sub.id, telegram_id, quote_cache=quote_cache)
             if status == "delivery_failed":
                 logger.warning("Delivery failed for subscription %d", sub.id)
         except Exception as exc:

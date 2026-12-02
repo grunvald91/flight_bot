@@ -327,7 +327,7 @@ async def _run_compare(
         await status.edit_text("На эту дату варианты транспорта не найдены.")
         return
 
-    meta = payloads[0].get("meta") or {}
+    meta = _compare_meta(payloads, variants)
     key = tutu_search_cache.put({
         "offers": variants,
         "meta": {
@@ -509,11 +509,39 @@ def _merge_variants(payloads: list[dict]) -> list[dict]:
         for item in payload.get("variants") or []:
             if not isinstance(item, dict) or _price(item) is None:
                 continue
-            key = str(item.get("offer_id") or (
-                item.get("transport"), item.get("departure_at"), _price(item)
-            ))
+            mode = "railway" if item.get("transport") == "rail" else item.get("transport")
+            key = (mode, str(item.get("offer_id") or (item.get("departure_at"), _price(item))))
             merged[key] = item
     return sorted(merged.values(), key=lambda v: (_price(v), _duration_value(v)))
+
+
+def _compare_meta(payloads: list[dict], variants: list[dict]) -> dict:
+    summary = {}
+    unavailable = []
+    for payload in payloads:
+        meta = payload.get("meta") or {}
+        for mode, info in (meta.get("modes_summary") or {}).items():
+            if not isinstance(info, dict):
+                continue
+            mode = "railway" if mode == "rail" else mode
+            target = summary.setdefault(mode, {"count": 0})
+            count = info.get("count")
+            if isinstance(count, int) and not isinstance(count, bool):
+                target["count"] = max(target["count"], count)
+            for field in ("min_price", "min_duration_min"):
+                value = info.get(field)
+                if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+                    target[field] = min(target.get(field, value), value)
+        if meta.get("unavailable") or meta.get("complete") is False:
+            unavailable.append(True)
+    for item in variants:
+        mode = "railway" if item.get("transport") == "rail" else item.get("transport")
+        target = summary.setdefault(mode, {"count": 0})
+        target["count"] = max(target["count"], 1)
+        for field, value in (("min_price", _price(item)), ("min_duration_min", item.get("duration_min"))):
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+                target[field] = min(target.get(field, value), value)
+    return {"modes_summary": summary, "unavailable": unavailable}
 
 
 def _format_compare(origin: str, destination: str, date_value: str, variants: list[dict], meta: dict) -> str:
@@ -703,9 +731,12 @@ def _price(item: dict) -> float | None:
         info = item.get("price") or {}
         if info.get("currency") not in (None, "RUB"):
             return None
-        value = float(info.get("amount"))
+        raw = info.get("amount")
+        if isinstance(raw, bool):
+            return None
+        value = float(raw)
         return value if math.isfinite(value) and value > 0 else None
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError, OverflowError):
         return None
 
 

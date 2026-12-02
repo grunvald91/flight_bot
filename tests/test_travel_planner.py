@@ -280,3 +280,29 @@ def test_section_keyboards_are_compact():
     assert len(trip_menu_keyboard().keyboard) == 2
     assert len(more_menu_keyboard().keyboard) == 4
     assert len(search_input_keyboard().keyboard) == 1
+
+
+def test_compare_merges_summary_from_both_searches():
+    rail = {"transport":"railway","offer_id":"same","price":{"amount":100,"currency":"RUB"},"duration_min":60}
+    bus = {"transport":"bus","offer_id":"same","price":{"amount":80,"currency":"RUB"},"duration_min":90}
+    first = {"variants":[rail],"meta":{"modes_summary":{"railway":{"count":1,"min_price":100}}}}
+    second = {"variants":[bus],"meta":{"modes_summary":{"bus":{"count":1,"min_price":80},"etrain":{"count":1,"min_price":50}}}}
+    variants = travel._merge_variants([first,second])
+    assert len(variants) == 2
+    summary = travel._compare_meta([first,second], variants)["modes_summary"]
+    assert summary["bus"]["min_price"] == 80 and summary["railway"]["min_price"] == 100
+    assert summary["etrain"]["min_price"] == 50
+
+
+@pytest.mark.asyncio
+async def test_stale_calendar_cannot_change_search():
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    from bot.handlers.calendar import StaleCalendarFilter, calendar_cancel
+    from bot.states.search import SearchStates
+    state = SimpleNamespace(get_state=AsyncMock(return_value=SearchStates.choosing_destination.state), clear=AsyncMock())
+    callback = SimpleNamespace(data="caldate:search:2099-12-10", answer=AsyncMock())
+    assert await StaleCalendarFilter()(callback,state)
+    callback.data = "calcancel:search"
+    await calendar_cancel(callback,state)
+    state.clear.assert_not_awaited()
