@@ -93,3 +93,54 @@ class TutuMCPTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_registration_preflight_never_calls_write_on_invalid_schema():
+    import asyncio
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    import pytest
+    from bot.services import tutu_mcp as module
+
+    @asynccontextmanager
+    async def transport(_url):
+        yield None, None, None
+
+    for tools in ([], [SimpleNamespace(name="register_checkout_passengers",
+                                        inputSchema={"type":"object", "required":["missing"]})]):
+        session = SimpleNamespace(initialize=AsyncMock(), list_tools=AsyncMock(return_value=SimpleNamespace(tools=tools)),
+                                  call_tool=AsyncMock())
+        @asynccontextmanager
+        async def client(*args):
+            yield session
+        with patch.object(module, "streamable_http_client", transport), patch.object(module, "ClientSession", client):
+            with pytest.raises(module.CheckoutNotSent):
+                asyncio.run(module.TutuMCPClient().register_checkout_passengers(
+                    passengers=[], customer={}, avia_offer={}))
+        session.call_tool.assert_not_awaited()
+
+
+def test_registration_post_invocation_error_is_not_definite():
+    import asyncio
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+    import pytest
+    from bot.services import tutu_mcp as module
+
+    @asynccontextmanager
+    async def transport(_url):
+        yield None, None, None
+
+    session = SimpleNamespace(initialize=AsyncMock(),
+                              list_tools=AsyncMock(return_value=SimpleNamespace(tools=[
+                                  SimpleNamespace(name="register_checkout_passengers", inputSchema={"type":"object"})])),
+                              call_tool=AsyncMock(side_effect=RuntimeError("synthetic transport failure")))
+    @asynccontextmanager
+    async def client(*args):
+        yield session
+    with patch.object(module, "streamable_http_client", transport), patch.object(module, "ClientSession", client):
+        with pytest.raises(RuntimeError) as error:
+            asyncio.run(module.TutuMCPClient().register_checkout_passengers(
+                passengers=[], customer={}, avia_offer={}))
+        assert not isinstance(error.value, module.CheckoutNotSent)
+    session.call_tool.assert_awaited_once()
