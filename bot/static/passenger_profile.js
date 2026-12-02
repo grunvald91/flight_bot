@@ -4,6 +4,8 @@
   let context = null;
   let confirmationToken = '';
   let paymentUrl = '';
+  let bookingInFlight = false;
+  let profileBusy = false;
   const tg = window.Telegram && window.Telegram.WebApp;
   const $ = id => document.getElementById(id);
   const setStatus = (id, text, kind='') => { const el=$(id); el.textContent=text; el.className='status '+kind; };
@@ -80,13 +82,22 @@
     setStatus('bookingStatus','Бронь создана. Ссылка оплаты готова.','ok');
   }
 
+  function invalidateConfirmation() {
+    confirmationToken='';
+    $('bookingConsent').checked=false;
+    $('bookingConsent').disabled=true;
+    $('bookingBtn').disabled=true;
+  }
+
   async function loadContext() {
+    invalidateConfirmation();
     csrf=(await api('api/session/csrf',{method:'POST',body:'{}'})).csrf;
     context=await api('api/context',{method:'GET'});
     renderMasked(context.profile_masked);
     $('loading').classList.add('hidden');
     $('profileCard').classList.remove('hidden');
     if (context.purpose !== 'booking') return;
+    if (context.booking_state === 'SUCCEEDED' || context.booking_state === 'UNKNOWN') $('profileCard').classList.add('hidden');
     $('bookingCard').classList.remove('hidden');
     renderTrip(context.offer_summary || {});
     if (context.booking_state === 'SUCCEEDED') { showPayment(context.booking_result); return; }
@@ -106,6 +117,7 @@
     renderPassenger(context.profile_masked);
     $('bookingConsent').disabled=false;
     $('bookingBtn').disabled=true;
+    setStatus('bookingStatus','Сохранённые данные готовы к использованию. Повторный ввод не нужен.');
   }
 
   async function start() {
@@ -127,42 +139,49 @@
   }
 
   $('profileForm').addEventListener('submit', async e => {
-    e.preventDefault(); $('saveBtn').disabled=true; setStatus('profileStatus','Шифрую и сохраняю…');
+    e.preventDefault();
+    if (bookingInFlight || profileBusy) return;
+    profileBusy=true; invalidateConfirmation(); $('saveBtn').disabled=true; setStatus('profileStatus','Шифрую и сохраняю…');
     try {
       await api('api/profile',{method:'POST',body:JSON.stringify(formData())});
       e.target.reset();
       setStatus('profileStatus','Профиль сохранён и зашифрован.','ok');
       await loadContext();
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
-    finally { $('saveBtn').disabled=false; }
+    finally { profileBusy=false; $('saveBtn').disabled=false; }
   });
 
   $('deleteBtn').addEventListener('click', async () => {
+    if (bookingInFlight || profileBusy) return;
     if (!confirm('Удалить профиль из рабочей базы? Восстановить его из интерфейса будет невозможно.')) return;
+    profileBusy=true; invalidateConfirmation();
     try {
       const result=await api('api/profile',{method:'DELETE',body:'{}'});
       $('profileForm').reset(); $('existingCard').classList.add('hidden'); $('deleteBtn').classList.add('hidden');
+      $('bookingCard').classList.add('hidden');
       setStatus('profileStatus','Профиль удалён. '+result.backup_notice,'ok');
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
+    finally { profileBusy=false; }
   });
 
-  $('bookingConsent').addEventListener('change', e => { $('bookingBtn').disabled=!e.target.checked || !confirmationToken; });
+  $('bookingConsent').addEventListener('change', e => { $('bookingBtn').disabled=!e.target.checked || !confirmationToken || bookingInFlight || profileBusy; });
   $('bookingBtn').addEventListener('click', async () => {
-    $('bookingBtn').disabled=true; setStatus('bookingStatus','Проверяю полные данные и создаю одну неоплаченную бронь на Туту…');
+    if (bookingInFlight || profileBusy || !$('bookingConsent').checked || !confirmationToken) return;
+    bookingInFlight=true;
+    const token=confirmationToken;
+    invalidateConfirmation();
+    $('saveBtn').disabled=true;
+    $('deleteBtn').disabled=true;
+    setStatus('bookingStatus','Использую сохранённый профиль и создаю одну неоплаченную бронь на Туту…');
     try {
-      const form=$('profileForm');
-      for (const field of form.querySelectorAll('[required]')) {
-        if (field.name !== 'storage_consent' && !field.checkValidity()) {
-          field.reportValidity(); throw new Error('Повторно заполните все паспортные и контактные поля в форме выше.');
-        }
-      }
-      const reviewedProfile={...formData(),storage_consent:true};
       const result=await api('api/booking/confirm',{method:'POST',body:JSON.stringify({
-        confirmed:true,confirmation_token:confirmationToken,reviewed_profile:reviewedProfile
+        confirmed:true,confirmation_token:token
       })});
-      form.reset();
+      $('profileForm').reset();
+      $('profileCard').classList.add('hidden');
       showPayment(result);
-    } catch(err) { setStatus('bookingStatus',err.message,'error'); }
+    } catch(err) { setStatus('bookingStatus',err.message+' Откройте оформление заново, чтобы проверить состояние брони.','error'); }
+    finally { bookingInFlight=false; $('saveBtn').disabled=false; $('deleteBtn').disabled=false; }
   });
 
   $('payLink').addEventListener('click', e => {
