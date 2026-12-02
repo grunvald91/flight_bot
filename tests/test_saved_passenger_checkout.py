@@ -125,14 +125,15 @@ def test_russian_document_without_expiration():
 def test_profile_collection_crud_and_version_check(monkeypatch):
     primary = saved_profile()
     state = {"collection": primary, "version": 1}
-    monkeypatch.setattr(web, "_session", AsyncMock(return_value={"telegram_id": 101, "purpose": "profile"}))
+    monkeypatch.setattr(web, "_session", AsyncMock(return_value={"telegram_id": 101, "purpose": "profile", "launch_id": 55}))
     async def load(owner):
         assert owner == 101
         return state["collection"], state["version"]
     crypto = ProfileCrypto(b"t" * 32)
     monkeypatch.setattr(web, "crypto", crypto)
     monkeypatch.setattr(web, "_load_profile", load)
-    async def save(owner, envelope, *, expected_version):
+    async def save(owner, envelope, *, expected_version, launch_id):
+        assert launch_id == 55
         assert owner == 101
         if expected_version != state["version"]:
             raise ValueError("Version conflict")
@@ -166,4 +167,40 @@ def test_profile_collection_crud_and_version_check(monkeypatch):
                 "profile_id":key, "expected_version":3})
             assert deleted.status_code == 200
             assert web._profiles(state["collection"]) == {"primary":primary}
+    asyncio.run(run())
+
+
+def test_passport_valid_for_entire_trip():
+    profile = saved_profile(expires_at="2099-01-01")
+    payload = {"checkout_ref": {"departure_at":"2098-12-30T12:00:00+03:00",
+                                 "return_departure_at":"2099-01-02T12:00:00+03:00"}}
+    with pytest.raises(HTTPException) as error:
+        web._validate_air_passenger(profile, payload)
+    assert error.value.status_code == 409
+    payload["checkout_ref"].pop("return_departure_at")
+    web._validate_air_passenger(profile, payload)
+    payload["offer_summary"] = {"segments":[{"departure_at":"2098-12-30",
+                                             "arrival_at":"2099-01-01"}]}
+    with pytest.raises(HTTPException):
+        web._validate_air_passenger(profile, payload)
+
+
+def test_delete_all_requires_current_version_and_active_launch(monkeypatch):
+    monkeypatch.setattr(web, "_session", AsyncMock(return_value={
+        "telegram_id":101, "launch_id":55, "purpose":"profile"}))
+    monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+    delete = AsyncMock(side_effect=[ValueError("Stale"), True])
+    monkeypatch.setattr(web, "delete_passenger_profile", delete)
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                     base_url=web.EXPECTED_ORIGIN,
+                                     headers={"Origin":web.EXPECTED_ORIGIN}) as client:
+            response = await client.request("DELETE", "/api/profile", json={})
+            assert response.status_code == 422
+            delete.assert_not_awaited()
+            response = await client.request("DELETE", "/api/profile", json={"expected_version":1})
+            assert response.status_code == 409
+            response = await client.request("DELETE", "/api/profile", json={"expected_version":2})
+            assert response.status_code == 200
+            delete.assert_awaited_with(101, expected_version=2, launch_id=55)
     asyncio.run(run())
