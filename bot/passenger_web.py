@@ -217,19 +217,23 @@ def _clean_text(value: str | None, *, min_len: int = 0, max_len: int = 100) -> s
 def _validated_profile(data: ProfileInput) -> dict:
     if not data.storage_consent:
         raise HTTPException(422, "Нужно подтвердить сохранение данных в зашифрованном профиле")
-    first_name = _clean_text(data.first_name, min_len=2, max_len=60).upper()
-    last_name = _clean_text(data.last_name, min_len=2, max_len=60).upper()
-    middle_name = _clean_text(data.middle_name, max_len=60).upper() or None
-    name_re = re.compile(r"^[A-Z][A-Z '\-]{1,59}$")
-    for value in (first_name, last_name):
-        if not name_re.fullmatch(value):
-            raise HTTPException(422, "Имя и фамилия должны быть латиницей в написании для авиабилета")
-    if middle_name and not name_re.fullmatch(middle_name):
-        raise HTTPException(422, "Отчество должно быть латиницей или оставлено пустым")
-    if data.sex not in {"MALE", "FEMALE"}:
-        raise HTTPException(422, "Выберите пол пассажира")
     if data.document_type not in {"FOREIGN_PASSPORT", "RUSSIAN_PASSPORT"}:
         raise HTTPException(422, "Выберите загранпаспорт или внутренний паспорт РФ")
+    russian = data.document_type == "RUSSIAN_PASSPORT"
+    letters = "А-Яа-яЁё" if russian else "A-Za-z"
+    name_re = re.compile(rf"[{letters}]+(?:[ '\-][{letters}]+)*")
+    alphabet = "русскими буквами (как в паспорте РФ)" if russian else "латиницей (как в загранпаспорте)"
+    first_name = _clean_text(data.first_name, min_len=2, max_len=60)
+    last_name = _clean_text(data.last_name, min_len=2, max_len=60)
+    middle_name = _clean_text(data.middle_name, max_len=60) or None
+    if not all(name_re.fullmatch(value) for value in (first_name, last_name)):
+        raise HTTPException(422, f"Имя и фамилия должны быть {alphabet}")
+    if middle_name and not name_re.fullmatch(middle_name):
+        raise HTTPException(422, f"Отчество должно быть {alphabet} или оставлено пустым")
+    first_name, last_name = first_name.upper(), last_name.upper()
+    middle_name = middle_name.upper() if middle_name else None
+    if data.sex not in {"MALE", "FEMALE"}:
+        raise HTTPException(422, "Выберите пол пассажира")
     try:
         birthday = date.fromisoformat(data.birthday)
         expires_at = date.fromisoformat(data.expires_at or "") if data.document_type == "FOREIGN_PASSPORT" else None

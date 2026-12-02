@@ -17,6 +17,8 @@ def saved_profile(**overrides):
                 sex="MALE", document_type="FOREIGN_PASSPORT",
                 document_number="TEST1234", expires_at="2099-01-01",
                 email="synthetic@example.invalid", phone="+79990001122", storage_consent=True)
+    if overrides.get("document_type") == "RUSSIAN_PASSPORT":
+        data.update(first_name="ТЕСТ", last_name="ПАССАЖИР", middle_name="ТЕСТОВИЧ")
     data.update(overrides)
     return web._validated_profile(web.ProfileInput(**data))
 
@@ -24,7 +26,8 @@ def saved_profile(**overrides):
 @pytest.mark.parametrize('document_type', ['FOREIGN_PASSPORT', 'RUSSIAN_PASSPORT'])
 def test_saved_profile_checkout_without_reentering_data(monkeypatch, document_type):
     profile = saved_profile()
-    second = saved_profile(first_name="SECOND", **({'document_type': document_type, 'document_number': '0' * 10, 'expires_at': None} if document_type == 'RUSSIAN_PASSPORT' else {}))
+    second = saved_profile(**({"document_type": document_type, "document_number": "0" * 10, "expires_at": None,
+                               "first_name": "ВТОРОЙ"} if document_type == "RUSSIAN_PASSPORT" else {"first_name": "SECOND"}))
     collection = web._pack_profiles({"primary": profile, "secondary": second})
     ref = dict(offer_hash="synthetic", departure_geo_city_id=1, arrival_geo_city_id=2,
                departure_at="2090-10-01T10:00:00+03:00")
@@ -57,7 +60,7 @@ def test_saved_profile_checkout_without_reentering_data(monkeypatch, document_ty
             response = await client.post("/api/booking/prepare", json={"profile_id":"secondary","review_full":True,"expected_version":1})
             assert response.status_code == 200, response.text
             assert response.json()["review"]["document_number"] == second["passenger"]["document"]["number"]
-            assert response.json()["review"]["first_name"] == "SECOND"
+            assert response.json()["review"]["first_name"] == second["passenger"]["first_name"]
             token = response.json()["confirmation_token"]
             provider.assert_not_awaited()
             payload = {"confirmed":True,"reviewed_full":True,"profile_id":"secondary","confirmation_token":token}
@@ -336,3 +339,47 @@ def test_primary_dated_search_uses_bookable_results(monkeypatch):
     provider.assert_awaited_once()
     assert provider.call_args.kwargs["owner_id"] == 42
     fallback.assert_not_awaited()
+
+
+def test_russian_passport_cyrillic_names_roundtrip():
+    profile = saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0" * 10,
+                            expires_at=None, first_name="Артём", last_name="Семёнов-Иванов",
+                            middle_name="Петрович")
+    for record in (profile["passenger"], profile["customer"]):
+        assert record["first_name"] == "АРТЁМ"
+        assert record["last_name"] == "СЕМЁНОВ-ИВАНОВ"
+        assert record["middle_name"] == "ПЕТРОВИЧ"
+    web._validate_saved_profile(profile)
+    flat = web._flatten_profile(profile)
+    assert flat["first_name"] == "АРТЁМ"
+    assert flat["middle_name"] == "ПЕТРОВИЧ"
+    assert saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0" * 10,
+                         expires_at=None, middle_name=None)["passenger"]["middle_name"] is None
+
+
+@pytest.mark.parametrize("field,value", [
+    ("first_name", "IVAN"), ("last_name", "ИВАНOВ"), ("middle_name", "PETROVICH"),
+    ("first_name", "Иван1"), ("last_name", "Иванов-"),
+])
+def test_russian_passport_rejects_latin_mixed_and_invalid_names(field, value):
+    with pytest.raises(HTTPException) as error:
+        saved_profile(document_type="RUSSIAN_PASSPORT", document_number="0" * 10,
+                      expires_at=None, **{field: value})
+    assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize("field,value", [
+    ("first_name", "Иван"), ("last_name", "IVANОV"), ("middle_name", "Петрович"),
+])
+def test_foreign_passport_rejects_cyrillic(field, value):
+    with pytest.raises(HTTPException) as error:
+        saved_profile(**{field: value})
+    assert error.value.status_code == 422
+
+
+def test_legacy_latin_russian_passport_requires_manual_correction():
+    profile = saved_profile()
+    profile["passenger"]["document"] = {"document_type": "RUSSIAN_PASSPORT", "number": "0" * 10}
+    with pytest.raises(HTTPException) as error:
+        web._validate_saved_profile(profile)
+    assert "русскими буквами" in error.value.detail

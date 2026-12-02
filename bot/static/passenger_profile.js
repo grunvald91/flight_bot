@@ -46,6 +46,17 @@
   function syncExpiry() {
     const field=$('profileForm').elements.expires_at;
     const foreign=$('profileForm').elements.document_type.value==='FOREIGN_PASSPORT';
+    const form=$('profileForm');
+    const alphabet=foreign?'латиницей':'на русском';
+    $('firstNameLabel').textContent='Имя '+alphabet;
+    $('lastNameLabel').textContent='Фамилия '+alphabet;
+    $('middleNameLabel').textContent='Отчество '+alphabet+', если есть';
+    const letters=foreign?'A-Za-z':'А-Яа-яЁё';
+    for (const key of ['first_name','last_name','middle_name']) {
+      const input=form.elements[key];
+      input.pattern="["+letters+"]+(?:[ '\\-]["+letters+"]+)*";
+      input.title='Укажите '+alphabet+' точно как в выбранном паспорте';
+    }
     field.required=foreign; field.disabled=!foreign;
     $('documentLabel').textContent=foreign?'Номер загранпаспорта':'Серия и номер паспорта РФ (10 цифр)';
     const number=$('profileForm').elements.document_number;
@@ -285,13 +296,13 @@
       resetEditor();
       const form=$('profileForm');
       for (const [key,value] of Object.entries(result.profile)) {
-        if (form.elements[key] && !['document_type','document_number','expires_at'].includes(key)) form.elements[key].value=value ?? '';
+        if (form.elements[key] && !['document_type','document_number','expires_at','first_name','last_name','middle_name'].includes(key)) form.elements[key].value=value ?? '';
       }
       form.elements.document_type.value=result.profile.document_type==='FOREIGN_PASSPORT'?'RUSSIAN_PASSPORT':'FOREIGN_PASSPORT';
       syncExpiry();
       $('profileHeading').textContent='Добавить другой паспорт';
-      setStatus('profileStatus','Проверьте написание имени для нового документа, введите его номер и сохраните.');
-      form.elements.document_number.focus();
+      setStatus('profileStatus','Введите ФИО точно как в новом паспорте и его номер. Остальные данные уже заполнены.');
+      form.elements.first_name.focus();
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
     finally { profileBusy=false; }
   });

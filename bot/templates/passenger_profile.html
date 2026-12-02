@@ -50,15 +50,15 @@
 
   <section id="profileCard" class="card hidden">
     <h2 id="profileHeading">Добавить пассажира</h2>
-    <p class="muted">До 9 профилей. Для одного человека можно сохранить внутренний паспорт РФ и загранпаспорт отдельными записями. Выбирайте документ, подходящий для маршрута. Имя для авиабилета — латиницей в написании, требуемом перевозчиком.</p>
+    <p class="muted">До 9 профилей. Для одного человека можно сохранить внутренний паспорт РФ и загранпаспорт отдельными записями. Выбирайте документ, подходящий для маршрута. ФИО указывайте точно как в выбранном паспорте: для паспорта РФ — русскими буквами, для загранпаспорта — латиницей.</p>
     <form id="profileForm" autocomplete="off">
       <div class="grid">
-        <label>Имя латиницей<input name="first_name" required maxlength="60" autocomplete="off"></label>
-        <label>Фамилия латиницей<input name="last_name" required maxlength="60" autocomplete="off"></label>
-        <label class="full">Отчество латиницей, если есть<input name="middle_name" maxlength="60" autocomplete="off"></label>
+        <label class="full">Документ<select name="document_type" required><option value="FOREIGN_PASSPORT">Загранпаспорт</option><option value="RUSSIAN_PASSPORT">Паспорт РФ</option></select></label>
+        <label><span id="firstNameLabel">Имя латиницей</span><input name="first_name" required minlength="2" maxlength="60" autocomplete="off"></label>
+        <label><span id="lastNameLabel">Фамилия латиницей</span><input name="last_name" required minlength="2" maxlength="60" autocomplete="off"></label>
+        <label class="full"><span id="middleNameLabel">Отчество латиницей, если есть</span><input name="middle_name" maxlength="60" autocomplete="off"></label>
         <label>Дата рождения<input name="birthday" type="date" required autocomplete="off"></label>
         <label>Пол<select name="sex" required><option value="">Выберите</option><option value="MALE">Мужской</option><option value="FEMALE">Женский</option></select></label>
-        <label>Документ<select name="document_type" required><option value="FOREIGN_PASSPORT">Загранпаспорт</option><option value="RUSSIAN_PASSPORT">Паспорт РФ</option></select></label>
         <label><span id="documentLabel">Номер документа</span><input name="document_number" required maxlength="30" autocomplete="off"></label>
         <label id="expiryField">Действует до<input name="expires_at" type="date" required autocomplete="off"></label>
         <label>Email для билета<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
