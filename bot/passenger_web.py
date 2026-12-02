@@ -708,6 +708,15 @@ async def api_save_profile(data: ProfileWrite, request: Request):
     key = data.profile_id
     if key is not None and key not in profiles:
         raise HTTPException(404, "Пассажир не найден")
+    # New duplicate documents must not turn one traveller into two. Allow
+    # editing an unchanged legacy document so old data can still be corrected.
+    def identity(item):
+        doc = item["passenger"]["document"]
+        return doc["document_type"], re.sub(r"[\s\-‐‑‒–—−]", "", doc["number"]).upper()
+    unchanged = key is not None and identity(profiles[key]) == identity(profile)
+    if not unchanged and any(other_key != key and identity(item) == identity(profile)
+                             for other_key, item in profiles.items()):
+        raise HTTPException(409, "Этот документ уже сохранён. Выберите существующего пассажира и документ.")
     if key is not None and profiles[key].get("avia_names") and data.document_type in {"RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}:
         if not {"avia_first_name", "avia_last_name", "avia_middle_name"}.issubset(data.model_fields_set):
             raise HTTPException(409, "Форма устарела. Закройте её и откройте заново, чтобы сохранить написание для авиабилетов.")

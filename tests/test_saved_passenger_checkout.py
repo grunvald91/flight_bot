@@ -167,6 +167,9 @@ def test_profile_collection_crud_and_version_check(monkeypatch):
             assert response.json()["profiles"][0]["id"] == "primary"
             payload = {**web._flatten_profile(primary), "first_name":"SECOND",
                        "storage_consent":True, "expected_version":1}
+            duplicate = await client.post("/api/profile", json=payload)
+            assert duplicate.status_code == 409
+            payload["document_number"] = "TEST5678"
             added = await client.post("/api/profile", json=payload)
             assert added.status_code == 200
             key = added.json()["id"]
@@ -665,6 +668,8 @@ def test_add_birth_certificate_and_link_passport_api(monkeypatch):
             assert "123456" not in str(ctx)
             duplicate=await client.post("/api/profile",json={**passport,"expected_version":2})
             assert duplicate.status_code==409
+            duplicate_person=await client.post("/api/profile",json={**passport,"document_for":None,"expected_version":2})
+            assert duplicate_person.status_code==409
             update=await client.post("/api/profile",json={**passport,"document_for":None,"profile_id":key,"expected_version":2})
             assert update.status_code==200
             assert web._profiles(current["collection"])[key]["person_id"]==profiles[key]["person_id"]
