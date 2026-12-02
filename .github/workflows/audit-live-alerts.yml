@@ -1,0 +1,85 @@
+name: Read-only live fare monitoring audit
+on:
+  push:
+    branches:
+      - audit/live-alerts-20261202
+    paths:
+      - ".github/workflows/audit-live-alerts.yml"
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify live service, scheduler and three Tutu transport modes
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          command_timeout: 3m
+          script: |
+            set -e
+            cd /opt/flight_bot
+            systemctl is-active flight-bot
+            echo "Scheduler events since latest service start (counts only):"
+            since=$(systemctl show flight-bot -p ActiveEnterTimestamp --value)
+            journalctl -u flight-bot --since "$since" --no-pager -o cat | awk '
+              /Scheduler started/{start++}
+              /Checking price subscriptions/{checks++}
+              /Price check complete:/{complete++; last=$0; sub(/^.*Price check complete: /,"",last)}
+              /Error checking subscription/{errors++}
+              /Delivery failed for subscription/{failed++}
+              /Price drop notification sent to/{sent++}
+              END {printf "scheduler_starts=%d checks=%d completed=%d check_errors=%d delivery_failures=%d logged_aviation_deliveries=%d last_batch=%s\n",start,checks,complete,errors,failed,sent,last}'
+            venv/bin/python - <<'PY'
+            import asyncio, logging
+            from datetime import datetime, timedelta
+            from zoneinfo import ZoneInfo
+            from types import SimpleNamespace
+            logging.disable(logging.CRITICAL)
+            from sqlalchemy import text
+            from database.database import engine
+            from bot.services.scheduler import _ground_subscription_tickets
+            from bot.services.tutu_mcp import tutu_mcp
+
+            async def main():
+                today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+                day = today + timedelta(days=2)
+                try:
+                    async with engine.connect() as conn:
+                        rows = (await conn.execute(text("SELECT transport, COUNT(*), SUM(CASE WHEN last_checked_at IS NOT NULL THEN 1 ELSE 0 END) FROM price_subscriptions WHERE is_active = TRUE AND is_paused = FALSE GROUP BY transport"))).all()
+                        print("database_schema=ok; active_subscriptions_and_ever_checked_by_mode:", [tuple(row) for row in rows])
+                except Exception as exc:
+                    print("database_schema=error", type(exc).__name__)
+                finally:
+                    await engine.dispose()
+                print("live_sample=Москва → Тверь; departure=",day.isoformat())
+                async def check(mode):
+                    sub = SimpleNamespace(origin="Москва",destination="Тверь",depart_date=day,return_date=None)
+                    # Inspect precisely the same payload the scheduler consumes.
+                    try:
+                        payload = await asyncio.wait_for(tutu_mcp.search_multitransport(sub.origin,sub.destination,day.isoformat(),modes=[mode],optimize_for="price",page_size=12),timeout=65)
+                        meta = payload.get("meta") or {}
+                        variants = payload.get("variants") or []
+                        matching = [v for v in variants if isinstance(v,dict) and v.get("transport") in ({"rail","railway"} if mode=="railway" else {mode})]
+                        # Reuse the read-only response for parser validation, without a second external call.
+                        from bot.services import scheduler
+                        from unittest.mock import patch, AsyncMock
+                        return mode, payload, len(variants), len(matching), meta.get("complete")
+                    except Exception as exc:
+                        print("mode",mode,"provider_error",type(exc).__name__)
+                        return None
+                results = await asyncio.gather(*(check(mode) for mode in ("railway","bus","etrain")))
+                from unittest.mock import patch, AsyncMock
+                for item in results:
+                    if item is None:
+                        continue
+                    mode,payload,total,matching,complete = item
+                    sub = SimpleNamespace(origin="Москва",destination="Тверь",depart_date=day,return_date=None)
+                    with patch.object(tutu_mcp,"search_multitransport",AsyncMock(return_value=payload)):
+                        rows = await _ground_subscription_tickets(sub,today,mode)
+                    print("mode",mode,"provider_rows",total,"matching_mode",matching,"complete",complete,"usable_rows",len(rows),"min_rub",min((x["price"] for x in rows),default=None))
+            asyncio.run(main())
+            PY
