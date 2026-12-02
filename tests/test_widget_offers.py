@@ -173,7 +173,7 @@ async def test_tutu_action_matches_price_sorted_callback_index(monkeypatch):
     await ow.send_offer_actions(FakeBot(), 42, "testkey", 0, "tutu")
     callbacks = [item.callback_data for row in sent[0].inline_keyboard for item in row]
     # Flight-A is 2nd among the valid offers sorted by price.
-    assert "tutulink:testkey:1:price" in callbacks
+    assert callbacks == ["tutubuychoice:testkey:1:price"]
 
 
 @pytest.mark.asyncio
