@@ -12,7 +12,7 @@
 <body>
 <main>
   <div class="badge">🔒 HTTPS · AES-256-GCM</div>
-  <h1>Пассажиры</h1>
+  <h1 id="pageTitle">Пассажиры</h1>
   <p id="pageLead" class="lead">Паспорт не отправляется сообщением в Telegram. Здесь нет аналитики, рекламных пикселей и сторонних форм. Данные передаются в Туту только при отдельном подтверждении неоплаченной брони; удаление профиля у нас не удаляет уже переданные данные у Туту.</p>
   <div id="loading" class="spinner"></div>
 
@@ -20,15 +20,17 @@
     <h2>Проверка перед созданием неоплаченной брони</h2>
     <div class="notice">Данные выбранного пассажира подставляются автоматически. Проверьте документ, контакты, маршрут и цену. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>
     <div id="tripSummary" class="summary"></div>
+    <div id="bookingDetails" class="booking-details">
     <h2>Пассажир и получатель билета</h2>
     <label id="bookingProfileField">Пассажир<select id="bookingProfile"></select></label>
-    <button id="reviewProfile" type="button">Показать данные для сверки</button>
-    <button id="editBookingProfile" type="button">Изменить или добавить пассажира</button>
+    <button id="reviewProfile" class="secondary" type="button">Показать данные для сверки</button>
+    <button id="editBookingProfile" class="secondary" type="button">Изменить или добавить пассажира</button>
     <div id="passengerSummary" class="summary"></div>
     <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Я сверил полные паспортные и контактные данные, маршрут, рейс, класс и цену. Разрешаю передать данные в Туту и создать одну неоплаченную бронь.</span></label>
     <button id="bookingBtn" class="primary" type="button" disabled>Подтвердить и создать бронь</button>
+    </div>
     <div id="bookingStatus" class="status" role="status"></div>
-    <button id="ordinaryCheckout" type="button">Оформить на сайте без подстановки</button>
+    <button id="ordinaryCheckout" class="secondary" type="button">Оформить на сайте без подстановки</button>
     <a id="ordinaryLink" class="pay hidden" rel="noreferrer noopener">Открыть оформление на Туту</a>
     <div id="paymentBox" class="hidden">
       <div class="notice">Ссылка одноразовая и обычно действует около часа. Не пересылайте её и открывайте только самостоятельно. Если ссылка истекла, не создавайте новую бронь без проверки статуса предыдущей.</div>
@@ -38,9 +40,9 @@
   <section id="existingCard" class="card hidden">
     <h2>Сохранённые пассажиры</h2>
     <label>Выберите профиль<select id="profileSelect"></select></label>
-    <button id="editProfile" type="button">Изменить выбранного</button>
-    <button id="addProfile" type="button">Добавить пассажира</button>
-    <button id="addDocument" type="button">Добавить другой паспорт выбранного пассажира</button>
+    <button id="editProfile" class="secondary" type="button">Изменить выбранного</button>
+    <button id="addProfile" class="secondary" type="button">Добавить пассажира</button>
+    <button id="addDocument" class="secondary" type="button">Добавить другой паспорт выбранного пассажира</button>
     <button id="removeProfile" type="button" class="danger">Удалить выбранного</button>
     <div id="maskedSummary" class="summary"></div>
     <p class="muted">Номера документов скрыты. Полные данные доступны только при редактировании или явной сверке перед оформлением.</p>
