@@ -18,6 +18,8 @@ from bot.config import BOT_TOKEN, PASSENGER_WEBAPP_URL
 from bot.services.passenger_crypto import ProfileCrypto
 from bot.services.passenger_profile_store import (
     authenticate_web_session,
+    acknowledge_no_previous_booking,
+    previous_booking_attempt,
     begin_booking_invocation,
     delete_passenger_profile,
     ensure_checkout_unique_index,
@@ -97,6 +99,11 @@ class ProfileRemoval(ProfileSelection):
 
 class DeleteProfiles(BaseModel):
     expected_version: int
+
+
+class BookingRecovery(BaseModel):
+    previous_id: int
+    provider_confirmed_no_order: bool = False
 
 
 class BookingPrepare(ProfileSelection):
@@ -523,6 +530,17 @@ async def api_exchange(data: SessionExchange, response: Response, request: Reque
     return {"ok": True, "csrf": raw_csrf}
 
 
+async def _previous_attempt(session: dict) -> dict | None:
+    if session.get("purpose") != "booking" or not session.get("checkout_hash"):
+        return None
+    return await previous_booking_attempt(session["telegram_id"], session["checkout_hash"], session["launch_id"])
+
+
+async def _require_no_previous_attempt(session: dict) -> None:
+    if await _previous_attempt(session):
+        raise HTTPException(409, "Сначала проверьте состояние предыдущей брони.")
+
+
 @app.get("/api/context")
 async def api_context(request: Request):
     session = await _session(request)
@@ -543,7 +561,13 @@ async def api_context(request: Request):
         )
         return {**base, "booking_state": state, "booking_result": result,
                 "offer_summary": session["payload"].get("offer_summary")}
-    if state in {"INVOKING", "UNKNOWN", "SUCCEEDED", "FAILED_DEFINITE"}:
+    if state in {"DRAFT", "READY"}:
+        previous = await _previous_attempt(session)
+        if previous:
+            return {**base, "booking_state": "PREVIOUS_ATTEMPT",
+                    "previous_attempt": previous,
+                    "offer_summary": session["payload"].get("offer_summary")}
+    if state in {"INVOKING", "UNKNOWN", "SUCCEEDED", "FAILED_DEFINITE", "USER_CLEARED"}:
         return {**base, "booking_state": "FAILED_DEFINITE" if state == "FAILED_DEFINITE" else "UNKNOWN",
                 "offer_summary": session["payload"].get("offer_summary")}
     if not loaded:
@@ -560,12 +584,24 @@ async def api_session_csrf(request: Request):
     return {"csrf": csrf}
 
 
+@app.post("/api/booking/recover")
+async def api_recover_booking(data: BookingRecovery, request: Request):
+    session = await _session(request, csrf=True, rate_limit=True)
+    if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"} or not data.provider_confirmed_no_order:
+        raise HTTPException(409, "Подтвердите отсутствие предыдущего заказа в Туту.")
+    _rate_limit(f"recover-user:{session['telegram_id']}", 4)
+    if not await acknowledge_no_previous_booking(session["telegram_id"], session["launch_id"], data.previous_id):
+        raise HTTPException(409, "Предыдущая бронь ещё не может быть разблокирована. Проверьте её состояние в Туту. После неопределённой попытки должно пройти не менее трёх минут.")
+    return {"ok": True}
+
+
 @app.post("/api/booking/site-link")
 async def api_booking_site_link(request: Request):
     """Ordinary checkout without passenger data. Never call the registration tool."""
     session = await _session(request, csrf=True, rate_limit=True)
     if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"}:
         raise HTTPException(409, "Оформление уже начато. Проверьте прежнюю бронь.")
+    await _require_no_previous_attempt(session)
     ref = session["payload"].get("checkout_ref") or {}
     _safe_avia_offer(ref)
     try:
@@ -581,6 +617,7 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
     if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"}:
         raise HTTPException(409, "Создание или повторное подтверждение брони недоступно")
+    await _require_no_previous_attempt(session)
     if not data.review_full:
         raise HTTPException(422, "Откройте полные данные для сверки перед подтверждением")
     loaded = await _load_profile(session["telegram_id"])
@@ -699,6 +736,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         raise HTTPException(409, {"code": "BOOKING_NOT_SENT", "message": "Предыдущий запрос не отправлен. Вернитесь к поиску и откройте новое оформление."})
     if session.get("checkout_state") not in {"DRAFT", "READY"}:
         raise HTTPException(409, "Повтор предыдущего запроса заблокирован; проверьте email и обратитесь в поддержку.")
+    await _require_no_previous_attempt(session)
     loaded = await _load_profile(session["telegram_id"])
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")

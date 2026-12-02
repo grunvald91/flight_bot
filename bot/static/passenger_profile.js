@@ -209,18 +209,30 @@
     $('profileCard').classList.toggle('hidden',context.has_profile && !editorOpen);
     $('existingCard').classList.toggle('hidden',!context.has_profile || !editorOpen);
     $('editBookingProfile').classList.toggle('hidden',!context.has_profile);
+    $('recoveryBox').classList.add('hidden');
+    $('recoveryAction').classList.add('hidden');
+    $('recoveryConsent').checked=false;
+    $('recoverBtn').disabled=true;
     $('ordinaryCheckout').disabled=false;
     $('ordinaryCheckout').classList.remove('hidden');
     $('reviewProfile').disabled=false;
     $('bookingProfile').disabled=false;
-    if (['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state)) {
+    if (['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state)) {
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
       $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
       $('editBookingProfile').classList.add('hidden'); $('ordinaryCheckout').classList.add('hidden');
     }
     $('bookingCard').classList.remove('hidden');
-    $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state));
+    $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state));
     renderTrip(context.offer_summary || {});
+    if (context.booking_state === 'PREVIOUS_ATTEMPT') {
+      const state=context.previous_attempt.state;
+      $('recoveryBox').classList.remove('hidden');
+      $('recoveryAction').classList.toggle('hidden',state!=='UNKNOWN');
+      $('recoveryText').textContent=state==='UNKNOWN'?'Ранее результат бронирования не был подтверждён. Если Туту подтвердит отсутствие заказа, можно начать новое оформление.':state==='SUCCEEDED'?'Предыдущая бронь создана. Проверьте заказ в Туту, не создавайте дубль.':'Предыдущий запрос ещё обрабатывается. Проверьте заказ в Туту.';
+      setStatus('bookingStatus','Найдена предыдущая попытка оформления.','error');
+      return;
+    }
     if (context.booking_state === 'SUCCEEDED') { showPayment(context.booking_result); return; }
     if (context.booking_state === 'FAILED_DEFINITE') {
       renderPassenger(null);
@@ -231,7 +243,9 @@
     if (context.booking_state === 'UNKNOWN') {
       renderPassenger(null);
       $('bookingConsent').disabled=true;
-      setStatus('bookingStatus','Результат запроса к Туту не определён. Повтор заблокирован, чтобы не создать дубль. Проверьте email и обратитесь в поддержку.','error');
+      $('recoveryBox').classList.remove('hidden');
+      $('recoveryText').textContent='Проверьте заказ в Туту. Если заказ не создан, вернитесь к результатам поиска и откройте новую форму для восстановления.';
+      setStatus('bookingStatus','Результат запроса к Туту не определён. Повтор заблокирован до проверки заказа.','error');
       return;
     }
     if (context.booking_state === 'NEEDS_PROFILE') {
@@ -244,7 +258,7 @@
   }
 
   async function prepareReview() {
-    if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state) || document.visibilityState==='hidden') return;
+    if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state) || document.visibilityState==='hidden') return;
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const selected=(context.profiles || []).find(p=>p.id===id);
@@ -261,6 +275,16 @@
     } catch(err) { setStatus('bookingStatus',err.message,'error'); }
     finally { profileBusy=wasBusy; $('reviewProfile').disabled=false; $('bookingProfile').disabled=false; }
   }
+  $('recoveryConsent').addEventListener('change',e=>{ $('recoverBtn').disabled=!e.target.checked || profileBusy || bookingInFlight; });
+  $('recoverBtn').addEventListener('click',async()=>{
+    if (profileBusy || bookingInFlight || context?.booking_state!=='PREVIOUS_ATTEMPT' || context.previous_attempt.state!=='UNKNOWN' || !$('recoveryConsent').checked) return;
+    profileBusy=true; $('recoverBtn').disabled=true;
+    try {
+      await api('api/booking/recover',{method:'POST',body:JSON.stringify({previous_id:context.previous_attempt.id,provider_confirmed_no_order:true})});
+      await loadContext();
+    } catch(err) { setStatus('bookingStatus',err.message,'error'); }
+    finally { profileBusy=false; $('recoverBtn').disabled=!$('recoveryConsent').checked; }
+  });
   $('reviewProfile').addEventListener('click', () => { if (!profileBusy) prepareReview(); });
   $('bookingProfile').addEventListener('change', () => {
     invalidateConfirmation();
@@ -288,7 +312,7 @@
     else prepareReview();
   });
   $('ordinaryCheckout').addEventListener('click', async () => {
-    if (bookingInFlight || profileBusy || !context || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE'].includes(context.booking_state)) return;
+    if (bookingInFlight || profileBusy || !context || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state)) return;
     profileBusy=true; invalidateConfirmation(); $('ordinaryCheckout').disabled=true;
     try {
       const result=await api('api/booking/site-link',{method:'POST',body:'{}'});

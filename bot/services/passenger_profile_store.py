@@ -68,16 +68,8 @@ async def create_web_launch(
     now = datetime.utcnow()
     checkout_hash = _checkout_hash(payload)
     async with async_session_maker() as session:
-        if checkout_hash:
-            unresolved = await session.scalar(
-                select(PassengerWebLaunch.id).where(
-                    PassengerWebLaunch.telegram_id == telegram_id,
-                    PassengerWebLaunch.checkout_hash == checkout_hash,
-                    PassengerWebLaunch.checkout_state.in_(["INVOKING", "UNKNOWN", "SUCCEEDED"]),
-                ).limit(1)
-            )
-            if unresolved:
-                raise RuntimeError("Previous booking outcome is unresolved")
+        # Opening a form is read-only with respect to the provider. Keep the
+        # unique invocation lock, but let the owner inspect or resolve it.
         session.add(PassengerWebLaunch(
             token_hash=_hash(raw_token),
             telegram_id=telegram_id,
@@ -166,8 +158,58 @@ async def authenticate_web_session(raw_session_id: str, raw_csrf: str | None = N
             "purpose": launch.purpose,
             "payload": launch.payload_json or {},
             "checkout_state": launch.checkout_state,
+            "checkout_hash": launch.checkout_hash,
             "result_encrypted": bytes(launch.result_encrypted) if launch.result_encrypted else None,
         }
+
+
+async def previous_booking_attempt(telegram_id: int, checkout_hash: str, launch_id: int) -> dict | None:
+    async with async_session_maker() as session:
+        row = await session.scalar(select(PassengerWebLaunch).where(
+            PassengerWebLaunch.telegram_id == telegram_id,
+            PassengerWebLaunch.checkout_hash == checkout_hash,
+            PassengerWebLaunch.id != launch_id,
+            PassengerWebLaunch.checkout_state.in_(["INVOKING", "UNKNOWN", "SUCCEEDED"]),
+        ).limit(1))
+        if row is None:
+            return None
+        return {"id": row.id, "state": row.checkout_state}
+
+
+async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, previous_id: int) -> bool:
+    """Owner explicitly verified absence with provider; never retry the write here."""
+    async with async_session_maker() as session:
+        await _lock_owner(session, telegram_id)
+        now = datetime.utcnow()
+        launch = await session.scalar(select(PassengerWebLaunch).where(
+            PassengerWebLaunch.id == launch_id,
+            PassengerWebLaunch.telegram_id == telegram_id,
+            PassengerWebLaunch.purpose == "booking",
+            PassengerWebLaunch.checkout_state.in_(["DRAFT", "READY"]),
+            PassengerWebLaunch.session_hash.is_not(None),
+            PassengerWebLaunch.session_expires_at > now,
+            PassengerWebLaunch.expires_at > now,
+        ).with_for_update())
+        if launch is None or not launch.checkout_hash or previous_id == launch_id:
+            return False
+        result = await session.execute(update(PassengerWebLaunch).where(
+            PassengerWebLaunch.id == previous_id,
+            PassengerWebLaunch.telegram_id == telegram_id,
+            PassengerWebLaunch.checkout_hash == launch.checkout_hash,
+            PassengerWebLaunch.checkout_state == "UNKNOWN",
+            PassengerWebLaunch.booking_attempted_at <= now - timedelta(minutes=3),
+        ).values(checkout_state="USER_CLEARED", booking_status="user_cleared",
+                 confirmation_hash=None, result_encrypted=None))
+        if result.rowcount != 1:
+            await session.rollback()
+            return False
+        # Require a fresh review after explicit recovery; retain old attempt for audit.
+        launch.checkout_state = "DRAFT"
+        launch.confirmation_hash = None
+        launch.snapshot_hash = None
+        launch.confirmed_profile_version = None
+        await session.commit()
+        return True
 
 
 async def rotate_session_csrf(raw_session_id: str, raw_csrf: str) -> bool:
