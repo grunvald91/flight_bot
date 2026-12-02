@@ -1,0 +1,158 @@
+name: Validate and deploy passenger profile
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/passenger-profile.yml'
+      - 'bot/passenger_web.py'
+      - 'bot/handlers/profile.py'
+      - 'bot/handlers/tutu.py'
+      - 'bot/services/passenger*.py'
+      - 'bot/services/telegram_web_auth.py'
+      - 'bot/services/tutu_mcp.py'
+      - 'bot/services/privacy.py'
+      - 'bot/static/**'
+      - 'bot/templates/passenger_profile.html'
+      - 'database/**'
+      - 'tests/test_*profile*.py'
+      - 'tests/test_saved_passenger_checkout.py'
+      - 'tests/test_web_security.py'
+      - 'tests/test_tutu_mcp.py'
+      - 'requirements.txt'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/passenger-profile.yml'
+      - 'bot/passenger_web.py'
+      - 'bot/handlers/profile.py'
+      - 'bot/services/passenger*.py'
+      - 'bot/services/telegram_web_auth.py'
+      - 'bot/services/privacy.py'
+      - 'bot/static/**'
+      - 'bot/templates/passenger_profile.html'
+
+permissions:
+  contents: read
+
+env:
+  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-asyncio aiosqlite greenlet httpx
+      - name: Offline passenger security and checkout tests
+        env:
+          BOT_TOKEN: "123456:test-token"
+          DB_TYPE: sqlite
+          DB_NAME: test_flight_bot
+          PYTHONPATH: .
+        run: |
+          python -m compileall -q bot database tests
+          node --check bot/static/passenger_profile.js
+          pytest -q tests/test_passenger_profile.py tests/test_profile_callback.py tests/test_profile_crypto_v3.py tests/test_web_security.py tests/test_tutu_mcp.py tests/test_saved_passenger_checkout.py
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: deploy-flight-bot
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Identify running profile service and back up application files
+        id: backup
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          script: |
+            set -eu
+            cd /opt/flight_bot
+            backup="/opt/flight_bot/.deploy_backups/passenger-${{ github.sha }}"
+            mkdir -p "$backup/files"
+            units=""
+            for unit in $(systemctl list-units --type=service --state=running --no-legend --plain | awk '{print $1}'); do
+              if systemctl show "$unit" -p ExecStart --value | grep -q 'bot\.passenger_web'; then
+                units="$units $unit"
+              fi
+            done
+            set -- $units
+            if [ "$#" -ne 1 ]; then
+              echo "Cannot uniquely identify the active passenger web unit; no application files changed"
+              exit 1
+            fi
+            printf '%s\n' "$1" > "$backup/unit"
+            : > "$backup/new_files.txt"
+            for f in $(echo "${{ env.PROFILE_FILES }}" | tr ',' ' '); do
+              if [ -f "$f" ]; then
+                mkdir -p "$backup/files/$(dirname "$f")"
+                cp -p "$f" "$backup/files/$f"
+              else
+                echo "$f" >> "$backup/new_files.txt"
+              fi
+            done
+            curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8790/health >/dev/null
+            echo "Profile unit identified and baseline health verified"
+      - name: Upload profile files
+        id: upload
+        uses: appleboy/scp-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          source: ${{ env.PROFILE_FILES }}
+          target: /opt/flight_bot
+          overwrite: true
+      - name: Restart profile and bot, verify served files, roll back on failure
+        if: always() && !cancelled() && steps.backup.outcome == 'success'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          script: |
+            set -eu
+            cd /opt/flight_bot
+            backup="/opt/flight_bot/.deploy_backups/passenger-${{ github.sha }}"
+            # No completed backup means that the preflight prevented any upload.
+            [ -s "$backup/unit" ] && [ -f "$backup/new_files.txt" ] || exit 1
+            unit=$(cat "$backup/unit")
+            rollback() {
+              echo "Profile deployment verification failed; restoring previous files"
+              cp -rp "$backup/files/." /opt/flight_bot/
+              while IFS= read -r f; do [ -z "$f" ] || rm -f "/opt/flight_bot/$f"; done < "$backup/new_files.txt"
+              systemctl restart "$unit" || true
+              systemctl restart flight-bot || true
+              exit 1
+            }
+            if [ "${{ steps.upload.outcome }}" != "success" ]; then rollback; fi
+            venv/bin/python -m compileall -q bot database || rollback
+            venv/bin/python -c 'import bot.passenger_web; import bot.main' || rollback
+            systemctl restart "$unit" || rollback
+            started_at=$(date +%s)
+            systemctl restart flight-bot || rollback
+            ready=0
+            for i in $(seq 1 30); do
+              if curl --fail --silent --max-time 3 http://127.0.0.1:8790/health >/dev/null && systemctl is-active --quiet "$unit" && systemctl is-active --quiet flight-bot && journalctl -u flight-bot --since "@$started_at" --no-pager | grep -q "Bot started"; then ready=1; break; fi
+              sleep 2
+            done
+            [ "$ready" = 1 ] || rollback
+            curl --fail --silent --max-time 10 http://127.0.0.1:8790/assets/app.js | cmp -s - bot/static/passenger_profile.js || rollback
+            curl --fail --silent --max-time 10 http://127.0.0.1:8790/ | cmp -s - bot/templates/passenger_profile.html || rollback
+            echo "Passenger web and bot are active; served assets match repository files"
+      - name: Public HTTPS health and asset check
+        run: |
+          curl --fail --silent --show-error --retry 2 --max-time 15 https://flight-profile.bandbook.site/health | python -c 'import json,sys; assert json.load(sys.stdin)["status"] == "ok"'
+          curl --fail --silent --show-error --max-time 15 https://flight-profile.bandbook.site/assets/app.js | cmp -s - bot/static/passenger_profile.js
