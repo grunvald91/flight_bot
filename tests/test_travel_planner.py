@@ -552,3 +552,11 @@ async def test_register_ground_passengers_sends_exactly_one_source(monkeypatch):
         ref={"offer_hash":"synthetic"}
         await client.register_checkout_passengers(passengers=[{}],customer={},**{mode+"_offer":ref})
         call.assert_awaited_with("register_checkout_passengers",{"passengers":[{}],"customer":{},mode+"_offer":ref})
+
+
+def test_checkout_party_validates_priced_group():
+    from bot.services.tutu_mcp import checkout_party
+    assert checkout_party({"passengers_full":2,"passengers_child":1,"passengers_infant":1},"avia")=={"adults":2,"children":1,"infants":1}
+    assert checkout_party({"passengers":3,"passengers_adult":2,"passengers_child":1},"bus")=={"adults":2,"children":1,"infants":0}
+    with pytest.raises(ValueError): checkout_party({"passengers":2,"passengers_adult":2,"passengers_child":1},"bus")
+    with pytest.raises(ValueError): checkout_party({"passengers_full":1,"passengers_infant":2},"avia")

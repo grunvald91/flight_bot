@@ -371,8 +371,8 @@ def _supports_saved_checkout(offer: dict) -> bool:
             return False
         if ref.get("is_multi_pnr") or ref.get("checkout_parts"):
             return False
-        if int(ref.get("passengers_full", 1)) != 1 or int(ref.get("passengers_child", 0)) or int(ref.get("passengers_infant", 0)):
-            return False
+        from bot.services.tutu_mcp import checkout_party
+        checkout_party(ref,"avia")
         if not all(ref.get(key) for key in ("offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at")):
             return False
         if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None or summary.get("departure_at") != ref["departure_at"]:

@@ -33,7 +33,7 @@ from bot.services.passenger_profile_store import (
     save_party_counts,
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
-from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
+from bot.services.tutu_mcp import CheckoutNotSent, checkout_party, tutu_mcp
 from database.database import init_db
 
 logger = logging.getLogger("passenger_web")
@@ -115,11 +115,15 @@ class BookingRecovery(BaseModel):
 
 
 class BookingPrepare(ProfileSelection):
+    profile_ids: list[str] | None = None  # ordered by fare slots
+    customer_profile_id: str | None = None
     review_full: bool = False
     expected_version: int
 
 
 class BookingConfirmation(ProfileSelection):
+    profile_ids: list[str] | None = None
+    customer_profile_id: str | None = None
     confirmed: bool
     reviewed_full: bool = False
     confirmation_token: str
@@ -469,10 +473,7 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int, l
         raise HTTPException(409, "Список изменился. Откройте форму заново.") from None
 
 
-def _validate_air_passenger(profile: dict, payload: dict) -> None:
-    _validate_saved_profile(profile)
-    if _document_type(profile) == "BIRTH_CERTIFICATE":
-        raise HTTPException(409, "Свидетельство сохранено. Для ребёнка используйте групповое оформление, когда оно станет доступно, или сайт Туту. Текущий режим одного взрослого не поддерживает этот документ.")
+def _travel_dates(payload: dict) -> tuple[date,list[date]]:
     try:
         ref = payload["checkout_ref"]
         departure = date.fromisoformat(ref["departure_at"][:10])
@@ -487,13 +488,24 @@ def _validate_air_passenger(profile: dict, payload: dict) -> None:
         raise HTTPException(409, "Не удалось определить даты поездки. Повторите поиск.") from None
     if departure < date.today():
         raise HTTPException(409,"Дата поездки прошла. Повторите поиск.")
-    birthday = date.fromisoformat(profile["passenger"]["birthday"])
-    age = _age_on(birthday, departure)
-    if age < 18:
-        raise HTTPException(409, "Для несовершеннолетнего используйте оформление на сайте Туту. Групповое оформление с отдельным взрослым получателем пока не подключено.")
+    return departure,travel_dates
+
+
+def _validate_travel_document(profile: dict, travel_dates: list[date]) -> None:
+    _validate_saved_profile(profile)
     expires = profile["passenger"]["document"].get("expires_at")
     if expires and date.fromisoformat(expires) <= max(travel_dates):
         raise HTTPException(409, "Документ истекает до завершения поездки. Обновите профиль.")
+
+
+def _validate_air_passenger(profile: dict, payload: dict) -> None:
+    _validate_saved_profile(profile)
+    if _document_type(profile) == "BIRTH_CERTIFICATE":
+        raise HTTPException(409, "Свидетельство сохранено. Для ребёнка используйте групповое оформление или сайт Туту. Режим одного взрослого не поддерживает этот документ.")
+    departure,travel_dates=_travel_dates(payload)
+    if _age_on(date.fromisoformat(profile["passenger"]["birthday"]),departure)<18:
+        raise HTTPException(409,"Для несовершеннолетнего используйте групповое оформление со взрослым сопровождающим или сайт Туту.")
+    _validate_travel_document(profile,travel_dates)
 
 
 def _safe_avia_offer(checkout_ref: dict) -> dict:
@@ -508,8 +520,7 @@ def _safe_avia_offer(checkout_ref: dict) -> dict:
     required = {"offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at"}
     if not required.issubset(clean):
         raise HTTPException(409, "Предложение не содержит данных для безопасного оформления")
-    if int(clean.get("passengers_full", 1)) != 1 or int(clean.get("passengers_child", 0)) or int(clean.get("passengers_infant", 0)):
-        raise HTTPException(409, "Автооформление сейчас поддерживает одного взрослого пассажира")
+    _priced_party(clean,"avia")
     return clean
 
 
@@ -520,8 +531,7 @@ def _safe_ground_offer(ref: dict, mode: str) -> dict:
     if mode == "bus":
         required |= {"departure_id", "arrival_id", "passengers", "passengers_adult", "passengers_child"}
         allowed = required
-        if (ref.get("passengers"), ref.get("passengers_adult"), ref.get("passengers_child")) != (1,1,0):
-            raise HTTPException(409, "Пока поддерживается один взрослый. Для группы откройте сайт Туту.")
+        _priced_party(ref,"bus")
     elif mode == "rail":
         required |= {"segment_hash","train_number","departure_geo_point_id","arrival_geo_point_id","departure_station_code","arrival_station_code","car_number","seat_numbers","fare_type"}
         allowed = required | {"gender_type","departure_geo_city_id","arrival_geo_city_id","search_id","result_id","card_id"}
@@ -533,6 +543,13 @@ def _safe_ground_offer(ref: dict, mode: str) -> dict:
     if not required.issubset(ref) or any(ref[k] is None or ref[k]=="" for k in required):
         raise HTTPException(409,"Туту не вернул все данные оформления. Откройте сайт.")
     return {k:v for k,v in ref.items() if k in allowed and v is not None}
+
+
+def _priced_party(ref: dict,mode: str) -> dict:
+    try:
+        return checkout_party(ref,mode)
+    except (ValueError,TypeError,AttributeError):
+        raise HTTPException(409,"Не удалось подтвердить состав пассажиров. Повторите поиск.") from None
 
 
 def _booking_offer(payload: dict) -> dict:
@@ -559,7 +576,7 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
         raise HTTPException(409, "Время выбранного предложения изменилось. Повторите поиск.")
     passenger = {**profile["passenger"], "voyager_type": "ADULT"}
     customer = dict(profile["customer"])
-    if mode=="avia" and (passenger.get("document") or {}).get("document_type") == "RUSSIAN_PASSPORT":
+    if mode=="avia" and (passenger.get("document") or {}).get("document_type") in {"RUSSIAN_PASSPORT","BIRTH_CERTIFICATE"}:
         names = profile.get("avia_names") or {}
         if not names.get("first_name") or not names.get("last_name"):
             raise HTTPException(422, "Туту требует латиницу для авиабилетов. Откройте «Изменить или добавить пассажира», выберите паспорт РФ и сохраните написание для авиабилетов либо оформите на сайте.")
@@ -568,6 +585,74 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
         passenger.update(names)
         customer.update(names)
     return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary, **({"product":mode} if mode!="avia" else {})}
+
+
+def _group_booking(collection: dict,payload: dict,data) -> tuple[dict,dict,list[dict]]:
+    mode=payload.get("booking_product","avia")
+    party=_priced_party(_booking_offer(payload),mode)
+    slots=["ADULT"]*party["adults"]+["CHILD"]*party["children"]+["INFANT"]*party["infants"]
+    ids=data.profile_ids
+    if mode not in {"avia","bus"} or len(slots)<2 or not ids or len(ids)!=len(slots) or not data.customer_profile_id:
+        raise HTTPException(422,"Выберите документ каждого пассажира и взрослого получателя билетов.")
+    profiles=_profiles(collection)
+    if any(i not in profiles for i in [*ids,data.customer_profile_id]):
+        raise HTTPException(409,"Профили изменились. Откройте форму заново.")
+    chosen=[profiles[i] for i in ids]
+    if len({_person_key(i,p) for i,p in zip(ids,chosen)})!=len(ids):
+        raise HTTPException(422,"Один человек не может занимать два места, даже с разными документами.")
+    departure,dates=_travel_dates(payload)
+    age=lambda p,d: _age_on(date.fromisoformat(p["passenger"]["birthday"]),d)
+    buyer=profiles[data.customer_profile_id]
+    _validate_saved_profile(buyer)
+    if age(buyer,date.today())<18 or not any(age(p,departure)>=18 for p in chosen):
+        raise HTTPException(422,"Нужен взрослый получатель и хотя бы один сопровождающий от 18 лет.")
+    passengers=[]; reviews=[]
+    for p,slot in zip(chosen,slots):
+        _validate_travel_document(p,dates)
+        years=age(p,departure)
+        if years<0: raise HTTPException(422,"Проверьте дату рождения.")
+        if mode=="avia":
+            category=lambda n: "INFANT" if n<2 else "CHILD" if n<12 else "ADULT"
+            if any(category(age(p,d))!=slot for d in dates):
+                raise HTTPException(422,"Возрастная категория не совпадает с тарифом или меняется в поездке. Уточните тариф на Туту.")
+        elif slot=="CHILD" and years>=18:
+            raise HTTPException(422,"Детский тариф нельзя назначить взрослому. Уточните возрастные правила перевозчика.")
+        if _document_type(p)=="BIRTH_CERTIFICATE" and years>=14:
+            raise HTTPException(422,"Для этого пассажира выберите подходящий паспорт или оформите на Туту.")
+        snap=_booking_snapshot(p,payload)
+        passenger={**snap["passenger"],"voyager_type":slot}
+        passengers.append(passenger)
+        review=_flatten_profile(p)
+        for key in ("first_name","last_name","middle_name"):
+            review[f"document_{key}"]=review[key]
+            review[key]=passenger.get(key) or ""
+        review["voyager_type"]=slot
+        # The buyer's contacts are reviewed once, not repeated for each child.
+        review.pop("email",None); review.pop("phone",None)
+        reviews.append(review)
+    customer=dict(buyer["customer"])
+    if mode=="avia" and _document_type(buyer)!="FOREIGN_PASSPORT":
+        names=buyer.get("avia_names") or {}
+        if not names.get("first_name") or not names.get("last_name"):
+            raise HTTPException(422,"Для получателя авиабилетов укажите латинское написание имени.")
+        customer.update({key:names.get(key) for key in ("first_name","last_name","middle_name")})
+    snapshot={"passengers":passengers,"customer":customer,"offer":_booking_offer(payload),"summary":payload["offer_summary"],"product":mode}
+    identity={"selected_profile_ids":ids,"customer_profile_id":data.customer_profile_id}
+    return snapshot,identity,reviews
+
+
+def _booking_selection(collection: dict,payload: dict,data):
+    party=_priced_party(_booking_offer(payload),payload.get("booking_product","avia"))
+    if sum(party.values())>1:
+        if getattr(data,"reviewed_profile",None) is not None:
+            raise HTTPException(422,"Для группы требуется сверка всех пассажиров.")
+        snapshot,identity,reviews=_group_booking(collection,payload,data)
+        return snapshot,identity,reviews,None
+    if data.profile_ids is not None or data.customer_profile_id is not None:
+        raise HTTPException(422,"Выберите один профиль.")
+    profile=_selected_profile(collection,data.profile_id)
+    _validate_air_passenger(profile,payload)
+    return _booking_snapshot(profile,payload),{"selected_profile_id":data.profile_id},None,profile
 
 
 def _validate_payment_url(value: str) -> str:
@@ -679,6 +764,10 @@ async def api_context(request: Request):
     if session["purpose"] != "booking":
         return base
     base["booking_product"]=session["payload"].get("booking_product","avia")
+    try:
+        base["booking_party"]=_priced_party(session["payload"].get("checkout_ref") or {},base["booking_product"])
+    except HTTPException:
+        base["booking_party"]=None
     state = session.get("checkout_state") or "DRAFT"
     if state == "SUCCEEDED" and session.get("result_encrypted"):
         result = _profile_crypto().decrypt(
@@ -773,10 +862,8 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     collection, profile_version = loaded
     if data.expected_version != profile_version:
         raise HTTPException(409, "Список изменился. Откройте форму заново.")
-    profile = _selected_profile(collection, data.profile_id)
-    _validate_air_passenger(profile, session["payload"])
-    snapshot = _booking_snapshot(profile, session["payload"])
-    snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    snapshot,identity,reviews,profile=_booking_selection(collection,session["payload"],data)
+    snapshot_hash = _profile_crypto().fingerprint({**snapshot, **identity}, owner_id=session["telegram_id"], purpose="booking-snapshot")
     confirmation_token = secrets.token_urlsafe(32)
     prepared = await prepare_booking(
         session["launch_id"], session["telegram_id"], snapshot_hash, profile_version,
@@ -784,6 +871,9 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     )
     if not prepared:
         raise HTTPException(409, "Состояние оформления изменилось. Откройте форму заново.")
+    if reviews is not None:
+        return {"booking_state":"READY","offer_summary":session["payload"].get("offer_summary"),"confirmation_token":confirmation_token,
+                "group_review":reviews,"customer_review":snapshot["customer"]}
     review = _flatten_profile(profile)
     # Even an older Mini App reads first_name/last_name/middle_name.
     # Those fields MUST reflect the actual confirmed provider payload.
@@ -932,14 +1022,12 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
     collection, profile_version = loaded
-    profile = _selected_profile(collection, data.profile_id)
-    _validate_air_passenger(profile, session["payload"])
+    snapshot,identity,reviews,profile=_booking_selection(collection,session["payload"],data)
     if data.reviewed_profile is not None:
         reviewed = _validated_profile(data.reviewed_profile)
         if _flatten_profile(reviewed) != _flatten_profile(profile):
             raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
-    snapshot = _booking_snapshot(profile, session["payload"])
-    snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    snapshot_hash = _profile_crypto().fingerprint({**snapshot, **identity}, owner_id=session["telegram_id"], purpose="booking-snapshot")
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
@@ -949,7 +1037,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     phase = "provider_call"
     try:
         result = await tutu_mcp.register_checkout_passengers(
-            passengers=[snapshot["passenger"]],
+            passengers=snapshot["passengers"] if "passengers" in snapshot else [snapshot["passenger"]],
             customer=snapshot["customer"],
             **{snapshot.get("product","avia")+"_offer":snapshot["offer"]},
         )

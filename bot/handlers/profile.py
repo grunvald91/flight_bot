@@ -71,8 +71,11 @@ async def _book_with_profile(callback: CallbackQuery, bundle: dict):
     if product != "avia":
         await callback.answer("Автооформление пока доступно только для авиабилетов.", show_alert=True)
         return
-    if int(checkout_ref.get("passengers_full") or 1) != 1 or int(checkout_ref.get("passengers_child") or 0) or int(checkout_ref.get("passengers_infant") or 0):
-        await callback.answer("Сохранённый профиль пока поддерживает оформление одного взрослого.", show_alert=True)
+    from bot.services.tutu_mcp import checkout_party
+    try:
+        checkout_party(checkout_ref,"avia")
+    except (ValueError,TypeError,AttributeError):
+        await callback.answer("Не удалось подтвердить состав пассажиров. Повторите поиск.",show_alert=True)
         return
 
     try:

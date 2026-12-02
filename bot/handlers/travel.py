@@ -1178,7 +1178,7 @@ async def ground_buy(callback: CallbackQuery):
     item=data["offers"][int(parts[2])]
     mode=data["meta"]["mode"]
     party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
-    if mode in {"bus","railway"} and party=={"adults":1,"children":0,"infants":0}:
+    if mode=="bus" or (mode=="railway" and party=={"adults":1,"children":0,"infants":0}):
         if await _ground_checkout_start(callback,data,item):
             return
     await callback.answer()
@@ -1426,7 +1426,12 @@ async def _ground_checkout_start(callback,data,item):
     if not isinstance(ref,dict) or not summary:
         return False
     if mode=="bus":
-        if not all(ref.get(k) is not None and ref[k]!="" for k in ("offer_hash","departure_id","arrival_id","departure_at")) or (ref.get("passengers"),ref.get("passengers_adult"),ref.get("passengers_child"))!=(1,1,0):
+        from bot.services.tutu_mcp import checkout_party
+        try:
+            expected=checkout_party(ref,"bus")
+        except (ValueError,TypeError,AttributeError):
+            return False
+        if not all(ref.get(k) is not None and ref[k]!="" for k in ("offer_hash","departure_id","arrival_id","departure_at")) or expected!=(data["meta"].get("party") or {"adults":1,"children":0,"infants":0}):
             return False
         await callback.answer()
         try:

@@ -9,6 +9,7 @@
   let editingId = null;
   let documentFor = null;
   let confirmedProfileId = null;
+  let confirmedGroup = null;
   let editorRequest = 0;
   let reviewRequest = 0;
   let ordinaryUrl = '';
@@ -170,6 +171,54 @@
     addLine(box,'Телефон',profile.phone);
   }
 
+  const isGroup=()=>context?.booking_party && Object.values(context.booking_party).reduce((a,b)=>a+b,0)>1;
+  const groupSelection=()=>({profile_ids:Array.from($('groupSlots').querySelectorAll('select'),el=>el.value),customer_profile_id:$('groupCustomer').value});
+  const groupKey=()=>JSON.stringify(groupSelection());
+  function renderGroupFields() {
+    $('groupFields').classList.toggle('hidden',!isGroup());
+    if (!isGroup()) return;
+    $('passengerHeading').textContent='Пассажиры и получатель билетов';
+    $('bookingProfileField').classList.add('hidden');
+    const slots=$('groupSlots'); slots.textContent='';
+    const profiles=context.profiles || [];
+    const fill=(select)=> {
+      const blank=document.createElement('option'); blank.value=''; blank.textContent='Выберите документ'; select.appendChild(blank);
+      for (const p of profiles) {
+        const option=document.createElement('option'); option.value=p.id;
+        option.textContent=p.name+' · '+documentLabel(p.document_type)+' · '+p.document;
+        select.appendChild(option);
+      }
+      select.addEventListener('change',invalidateConfirmation);
+    };
+    for (const [kind,label] of [['adults','Взрослый тариф'],['children','Детский тариф'],['infants','Младенец без места']]) {
+      for(let i=0;i<context.booking_party[kind];i++) {
+        const row=document.createElement('label'); row.textContent=label+' '+(i+1);
+        const select=document.createElement('select'); fill(select); row.appendChild(select); slots.appendChild(row);
+      }
+    }
+    const buyer=$('groupCustomer'); buyer.textContent=''; fill(buyer);
+    $('groupNote').textContent=context.booking_product==='bus'?'Выберите документы по тарифам из поиска. Возрастные правила детского тарифа и допустимость документов уточняйте у перевозчика; конкретное место не выбирается.':'Выберите один документ на каждого человека. Возраст проверяется на даты поездки. Уточните правила сопровождения и допустимость документа у перевозчика.';
+    $('reviewProfile').classList.remove('hidden');
+    $('editBookingProfile').textContent='Изменить или добавить пассажира';
+    $('bookingConsentText').textContent='Я сверил все документы, возрастные категории, получателя, маршрут, тарифы и цену. Разрешаю передать данные в Туту и подготовить оплату.';
+  }
+
+  function renderGroupReview(review) {
+    const box=$('passengerSummary'); box.textContent='';
+    for (const [i,p] of review.group_review.entries()) {
+      const heading=document.createElement('h3'); heading.textContent='Пассажир '+(i+1); box.appendChild(heading);
+      addLine(box,'Тип тарифа',({ADULT:'Взрослый',CHILD:'Детский',INFANT:'Младенец без места'})[p.voyager_type]);
+      addLine(box,'ФИО в документе',[p.document_last_name,p.document_first_name,p.document_middle_name].filter(Boolean).join(' '));
+      addLine(box,'ФИО для билета',[p.last_name,p.first_name,p.middle_name].filter(Boolean).join(' '));
+      addLine(box,'Дата рождения',p.birthday); addLine(box,'Пол',p.sex==='MALE'?'Мужской':'Женский');
+      addLine(box,'Документ',documentLabel(p.document_type)); addLine(box,'Номер документа',p.document_number);
+      if (p.expires_at) addLine(box,'Действует до',p.expires_at);
+    }
+    const c=review.customer_review;
+    addLine(box,'Получатель билетов',[c.last_name,c.first_name,c.middle_name].filter(Boolean).join(' '));
+    addLine(box,'Email',c.email); addLine(box,'Телефон',c.phone);
+  }
+
   function renderFullReview(profile) {
     const box=$('passengerSummary'); box.textContent='';
     const russian=profile.document_type==='RUSSIAN_PASSPORT' && (context.booking_product || 'avia')==='avia';
@@ -200,7 +249,7 @@
   }
 
   function invalidateConfirmation() {
-    reviewRequest++; confirmationToken=''; confirmedProfileId=null;
+    reviewRequest++; confirmationToken=''; confirmedProfileId=null; confirmedGroup=null;
     $('passengerSummary').textContent='';
     $('bookingConsent').checked=false;
     $('bookingConsent').disabled=true;
@@ -275,6 +324,7 @@
     $('bookingCard').classList.remove('hidden');
     $('bookingDetails').classList.toggle('hidden',!context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state));
     renderTrip(context.offer_summary || {});
+    renderGroupFields();
     if (context.booking_state === 'PREVIOUS_ATTEMPT') {
       const state=context.previous_attempt.state;
       $('recoveryBox').classList.remove('hidden');
@@ -305,22 +355,30 @@
       setStatus('bookingStatus','Сохраните профиль пассажира в форме ниже или оформите на сайте.');
       return;
     }
+    if (isGroup()) { setStatus('bookingStatus','Выберите документы всех пассажиров и получателя, затем нажмите «Показать данные для сверки».'); return; }
     renderPassenger((context.profiles || []).find(p=>p.id===$('bookingProfile').value));
     if (document.visibilityState==='visible') await prepareReview();
   }
 
   async function prepareReview() {
     if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state) || document.visibilityState==='hidden') return;
+    const group=isGroup();
+    const selection=group?groupSelection():null;
+    const key=group?groupKey():null;
+    if (group && (!selection.customer_profile_id || selection.profile_ids.some(id=>!id))) { setStatus('bookingStatus','Выберите документ каждого пассажира и получателя.','error'); return; }
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const selected=(context.profiles || []).find(p=>p.id===id);
     $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':(context.booking_product || 'avia')==='avia' && selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
-      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
-      if (requestId!==reviewRequest || $('bookingProfile').value!==id) return;
-      confirmationToken=review.confirmation_token; confirmedProfileId=id;
-      renderFullReview(review.review);
+      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({...(group?selection:{profile_id:id}),review_full:true,expected_version:context.profile_version})});
+      if (requestId!==reviewRequest || (group?groupKey()!==key:$('bookingProfile').value!==id)) return;
+      if (group) {
+        if (!review.group_review || !review.customer_review) throw new Error('Не удалось получить полную сверку группы.');
+        renderGroupReview(review); confirmedGroup=key;
+      } else { renderFullReview(review.review); confirmedProfileId=id; }
+      confirmationToken=review.confirmation_token;
       $('bookingConsent').disabled=false;
       $('reviewProfile').classList.add('hidden');
       setStatus('bookingStatus','Сверьте полные данные и подтвердите оформление.');
@@ -500,15 +558,18 @@
     bookingInFlight=true;
     const token=confirmationToken;
     const id=confirmedProfileId;
+    const group=isGroup();
+    const selection=group?groupSelection():null;
+    const groupConfirmed=confirmedGroup;
     ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
-    if (!id || id!==$('bookingProfile').value) { invalidateConfirmation(); bookingInFlight=false; return; }
+    if (group?(!groupConfirmed || groupKey()!==groupConfirmed):(!id || id!==$('bookingProfile').value)) { invalidateConfirmation(); bookingInFlight=false; return; }
     invalidateConfirmation();
     $('saveBtn').disabled=true;
     $('deleteBtn').disabled=true;
     setStatus('bookingStatus','Использую сохранённый профиль и подготавливаю оплату на Туту…');
     try {
       const result=await api('api/booking/confirm',{method:'POST',body:JSON.stringify({
-        confirmed:true,reviewed_full:true,profile_id:id,confirmation_token:token
+        confirmed:true,reviewed_full:true,...(group?selection:{profile_id:id}),confirmation_token:token
       })});
       $('profileForm').reset();
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
