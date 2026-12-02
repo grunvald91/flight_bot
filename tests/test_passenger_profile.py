@@ -125,7 +125,8 @@ def test_booking_summary_and_callback_are_safe_and_bounded():
     assert summary["from"] == "Москва" and summary["to"] == "Стамбул"
     markup = _carousel_keyboard("searchkey", [offer], 0, "price")
     callbacks = [b.callback_data for row in markup.inline_keyboard for b in row if b.callback_data]
-    assert any(value.startswith("tutuprofile:") for value in callbacks)
+    assert any(value.startswith("tutubuychoice:") for value in callbacks)
+    assert not any(value.startswith("tutulink:") for value in callbacks)
     assert all(len(value.encode()) <= 64 for value in callbacks)
 
 
