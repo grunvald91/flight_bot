@@ -42,6 +42,14 @@ def _checkout_hash(payload: dict | None) -> str | None:
     # result_id/card_id are search-session handles and can change for the same flight.
     # The provider attempt lock must survive repeated searches and fresh launch links.
     ref = payload["checkout_ref"]
+    product = payload.get("product")
+    if product in ("rail", "bus"):
+        from bot.services.ground_booking import checked_ground_payload
+        ref = checked_ground_payload(payload)
+        # Block duplicate attempts for the same service even if the seat or fare changes.
+        keys = ("train_number","departure_at","departure_station_code","arrival_station_code") if product == "rail" else ("offer_hash","departure_at","departure_id","arrival_id")
+        canonical = json.dumps({"product":product, **{k:str(ref[k]) for k in keys}},sort_keys=True,separators=(",",":"),ensure_ascii=False)
+        return _hash(canonical)
     stable = (
         "offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at",
         "return_departure_at", "service_class", "passengers_full", "passengers_child", "passengers_infant",
