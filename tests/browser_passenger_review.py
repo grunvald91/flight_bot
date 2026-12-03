@@ -96,6 +96,45 @@ def main():
             assert confirm[0]["confirmation_token"]=="synthetic-token"
             assert not errors,errors
             print("PASS: actual Mini App infant selection, document persistence, local time and confirmation payload")
+            summary.clear()
+            summary.update({"product":"avia","from":"Москва (SVO)","to":"Сочи, AER",
+                "departure_at":DEPARTURE,"arrival_at":ARRIVAL,
+                "return_departure_at":"2027-01-17T10:00:00+03:00",
+                "return_arrival_at":"2027-01-17T13:00:00+03:00",
+                "self_transfer":True,"domestic_ru":True,"passenger_count":2,
+                "passengers_full":1,"passengers_child":1,"passengers_infant":0,
+                "service_class":"Y","price_amount":"7000","price_currency":"RUB",
+                "segments":[{"from":"Москва (SVO)","to":"Сочи, AER","flight":"TEST-1",
+                    "departure_at":DEPARTURE,"arrival_at":ARRIVAL},
+                    {"from":"Сочи, AER","to":"Москва (SVO)","flight":"TEST-2",
+                    "departure_at":"2027-01-17T10:00:00+03:00","arrival_at":"2027-01-17T13:00:00+03:00"}]})
+            page.reload()
+            expect(page.locator("#birthCitizenshipField")).to_be_visible()
+            expect(page.locator("#tripSummary")).to_contain_text("Самостоятельная пересадка")
+            expect(page.locator("#tripSummary")).to_contain_text("TEST-2")
+            expect(page.locator("#tripSummary")).to_contain_text("17.01.2027 13:00 UTC+03:00")
+            selectors=page.locator("#groupPassengers select")
+            expect(selectors).to_have_count(2)
+            selectors.nth(0).select_option("primary")
+            selectors.nth(1).select_option("baby")
+            page.locator("#birthCitizenship").check()
+            page.locator("#reviewProfile").click()
+            expect(page.locator("#bookingConsent")).to_be_enabled()
+            page.locator("#birthCitizenship").uncheck()
+            expect(page.locator("#bookingBtn")).to_be_disabled()
+            page.locator("#birthCitizenship").check()
+            page.locator("#reviewProfile").click()
+            expect(page.locator("#bookingConsent")).to_be_enabled()
+            page.locator("#bookingConsent").check()
+            page.locator("#bookingBtn").click()
+            expect(page.locator("#payLink")).to_be_visible()
+            prepare=[b for kind,b in requests if kind=="prepare"][-1]
+            confirm=[b for kind,b in requests if kind=="confirm"][-1]
+            assert prepare["birth_citizenship_confirmed"] is True and confirm["birth_citizenship_confirmed"] is True
+            assert prepare["profile_ids"]==confirm["profile_ids"]==["primary","baby"]
+            assert not confirm["rail_infant"]
+            assert not errors,errors
+            print("PASS: aviation family document confirmation, return and self-transfer review")
         finally:
             browser.close()
 
