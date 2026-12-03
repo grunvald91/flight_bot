@@ -393,11 +393,13 @@ def _supports_saved_checkout(offer: dict) -> bool:
     try:
         if (ref.get("product_type") or ref.get("transport") or "avia") != "avia":
             return False
-        if ref.get("is_multi_pnr") or ref.get("checkout_parts"):
-            return False
         from bot.services.tutu_mcp import avia_party_counts
         counts=avia_party_counts(ref)
-        if sum(counts)>1 and (ref.get("is_round_trip") or ref.get("return_departure_at")):
+        if ref.get("is_round_trip") and not ref.get("return_departure_at"):
+            return False
+        if (ref.get("is_multi_pnr") or ref.get("checkout_parts")) and not summary.get("self_transfer"):
+            return False
+        if ref.get("return_departure_at") and summary.get("return_departure_at")!=ref["return_departure_at"]:
             return False
         if sum(counts)>1 and (summary.get("price_currency")!="RUB" or not math.isfinite(float(summary.get("price_amount"))) or not 0<float(summary["price_amount"])<=10_000_000 or isinstance(summary.get("price_amount"),bool)):
             return False
@@ -687,18 +689,27 @@ def _booking_summary(offer: dict) -> dict:
                 "arrival_at": segment.get("arrival_at"),
                 "flight": segment.get("voyage_no") or segment.get("flight_number"),
                 "carrier": segment.get("carrier") or segment.get("airline"),
+                "from_geo_point_id":segment.get("from_geo_point_id"),
+                "to_geo_point_id":segment.get("to_geo_point_id"),
             })
     first_leg = legs[0] if legs else {}
     last_leg = legs[-1] if legs else {}
+    checkout_ref = offer.get("checkout_ref") or {}
+    round_trip=bool(checkout_ref.get("return_departure_at"))
+    outbound=first_leg if round_trip else last_leg
     price = offer.get("price") or {}
     checkout_ref = offer.get("checkout_ref") or {}
     variants = offer.get("variants") or []
     conditions = (variants[0].get("conditions") or {}) if variants else {}
     return {
         "from": _plain_location(first_leg.get("from")),
-        "to": _plain_location(last_leg.get("to")),
+        "to": _plain_location(outbound.get("to")),
         "departure_at": offer.get("departure_at"),
         "arrival_at": offer.get("arrival_at"),
+        "return_departure_at":checkout_ref.get("return_departure_at"),
+        "return_arrival_at":last_leg.get("arrival_at") if round_trip else None,
+        "self_transfer":bool(checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or offer.get("has_self_transfer")),
+        "fare_conditions": _stable_fare_conditions(conditions),
         "price_amount": price.get("amount"),
         "price_currency": price.get("currency") or "RUB",
         "service_class": checkout_ref.get("service_class") or "Y",
@@ -909,7 +920,12 @@ def _visual_caption(meta, index, total):
 def _with_avia_party(summary,ref):
     from bot.services.tutu_mcp import avia_party_counts
     a,c,i=avia_party_counts(ref)
-    if a+c+i==1:
+    if a+c+i==1 and not (summary.get("self_transfer") or summary.get("return_departure_at")):
         return summary
     return {**summary,"product":"avia","passenger_count":a+c+i,
             "passengers_full":a,"passengers_child":c,"passengers_infant":i}
+
+
+def _stable_fare_conditions(conditions):
+    # Store only fare attributes, not provider tokens or arbitrary payloads.
+    return {k:conditions.get(k) for k in ("fare_family","refundable","changeable","baggage","cabin_baggage") if k in conditions}
