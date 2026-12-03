@@ -441,8 +441,8 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
     dest_name = city_resolver.get_city_name(destination)
     header = f"🔎 Ищу билеты {_safe(origin_name)} → {_safe(dest_name)}…"
     if replace:
-        status = message
-        await status.edit_text(header, reply_markup=None)
+        from bot.services.ticket_presentation import replace_text
+        status = await replace_text(message, header, reply_markup=None)
     else:
         status = await message.answer(header)
     group=party is not None and sum(party.values())>1
