@@ -125,8 +125,14 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
     result["legs"] = [{
         "from": _flight_value(leg.get("from")),
         "to": _flight_value(leg.get("to")),
-        "segments": [{"voyage_no": segment.get("voyage_no")}
-                     for segment in (leg.get("segments") or []) if isinstance(segment, dict)],
+        # Preserve empty/malformed positions as empty dicts: the transfer-count
+        # validator must reach the same result before and after a restart.
+        "segments": [({"voyage_no": _scalar(segment.get("voyage_no")),
+                       "departure_at": _scalar(segment.get("departure_at")),
+                       "arrival_at": _scalar(segment.get("arrival_at"))}
+                      if isinstance(segment, dict) and segment else {})
+                     for segment in (leg.get("segments") or [])]
+                     if isinstance(leg.get("segments"), list) else [],
     } for leg in (offer.get("legs") or []) if isinstance(leg, dict)]
     result["variants"] = []
     for variant in (offer.get("variants") or []):
