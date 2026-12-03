@@ -11,6 +11,9 @@ on:
       - 'tests/test_price_calendar.py'
       - 'tests/test_results_controller.py'
       - 'tests/test_unified_review.py'
+      - 'tests/test_ticket_card.py'
+      - 'bot/services/ticket_*.py'
+      - 'requirements.txt'
       - 'bot/services/discovery_archive.py'
       - '.github/workflows/deploy-flight-bot.yml'
       - 'bot/services/results_controller.py'
@@ -71,3 +74,40 @@ jobs:
                                   break
           asyncio.run(main())
           PY
+  png-render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'playwright>=1.51,<2' 'jinja2>=3.1,<4'
+      - run: python -m playwright install --with-deps chromium
+      - name: Render four original ticket cards
+        run: |
+          mkdir -p rendered-cards
+          python - <<'PY'
+          import asyncio, struct, time
+          from pathlib import Path
+          from bot.services.ticket_card import EXAMPLES
+          from bot.services.ticket_images import ticket_images
+          async def main():
+              try:
+                  for mode, card in EXAMPLES.items():
+                      start = time.monotonic()
+                      png = await ticket_images.render(card)
+                      assert png and png[:8] == b"\x89PNG\r\n\x1a\n"
+                      width, height = struct.unpack(">II", png[16:24])
+                      assert width == 1200 and 300 < height < 2400
+                      Path(f"rendered-cards/{mode}.png").write_bytes(png)
+                      print(mode, width, height, len(png), round((time.monotonic()-start)*1000), "ms")
+                      assert await ticket_images.render(card) == png
+              finally:
+                  await ticket_images.close()
+          asyncio.run(main())
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: original-ticket-card-previews
+          path: rendered-cards/
