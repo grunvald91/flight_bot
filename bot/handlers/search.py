@@ -250,6 +250,8 @@ _KEY = re.compile(r"[A-Za-z0-9_-]{8,24}")
 
 
 def _fare(row):
+    if str(row.get("currency") or "RUB").upper() != "RUB" or row.get("return_at") or row.get("return_date"):
+        return None
     raw = row.get("price", row.get("value"))
     if isinstance(raw, bool):
         return None
@@ -478,7 +480,10 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
         text, markup = _list_card(key,payload)
         await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
         if getattr(message.chat, "type", None) == "private" and message.chat.id == owner_id:
-            await save_air_route_search(owner_id, origin, destination, depart_date, len(tickets))
+            try:
+                await save_air_route_search(owner_id, origin, destination, depart_date, len(tickets))
+            except Exception:
+                logger.warning("Could not save search history; results retained")
     except Exception:
         logger.exception("Flight search failed")
         await status.edit_text("Не удалось получить билеты. Попробуйте снова.",
