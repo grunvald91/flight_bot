@@ -338,17 +338,17 @@ class TutuMCPClient:
         *,
         passengers: list[dict],
         customer: dict,
-        avia_offer: dict,
+        avia_offer: dict | None = None,
+        rail_offer: dict | None = None,
+        bus_offer: dict | None = None,
     ) -> dict:
-        """Create one unpaid avia booking after a separate explicit confirmation."""
-        return await self._call(
-            "register_checkout_passengers",
-            {
-                "passengers": passengers,
-                "customer": customer,
-                "avia_offer": avia_offer,
-            },
-        )
+        """Invoke exactly one explicitly confirmed offer; never automatically retry."""
+        sources = {k:v for k,v in (("avia_offer",avia_offer),("rail_offer",rail_offer),("bus_offer",bus_offer)) if v is not None}
+        if len(sources) != 1 or not all(isinstance(v,dict) and v for v in sources.values()):
+            raise CheckoutNotSent("invalid_offer_source")
+        return await self._call("register_checkout_passengers", {
+            "passengers": passengers, "customer": customer, **sources,
+        })
 
 
 class CheckoutRefCache:
