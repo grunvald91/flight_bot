@@ -236,14 +236,17 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         await message.answer(heading)
         return True
     booking_url = await _direct_booking_url(ordered[0], scope["owner_id"], message.chat)
-    await publish(
-        heading + "\n\n" + _date_context_text(payload["meta"]) + _format_carousel_card(ordered[0], 0, len(ordered), "stops")
-        + ("\n⚠️ Не удалось сохранить результат; кнопка может перестать работать после перезапуска."
-           if not archive_saved else ""),
-        disable_web_page_preview=True,
-        reply_markup=_carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url,
-                                        compare_fares=compare_url, nearby=_nearby_rows(payload["meta"])),
-    )
+    text = heading + "\n\n" + _date_context_text(payload["meta"]) + _format_carousel_card(ordered[0], 0, len(ordered), "stops")
+    if not archive_saved:
+        text += "\n⚠️ Не удалось сохранить результат; кнопка может перестать работать после перезапуска."
+    keyboard = _carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url,
+                                  compare_fares=compare_url, nearby=_nearby_rows(payload["meta"]))
+    from bot.services.ticket_presentation import show_ticket
+    await show_ticket(progress_message if progress_message is not None else message,
+                      row=ordered[0], ctx=ctx, index=0, text=text,
+                      caption=_visual_caption(payload["meta"], 0, len(ordered)), keyboard=keyboard,
+                      edit=progress_message is not None)
+
     return True
 
 
@@ -326,13 +329,20 @@ async def _show_carousel_page(
     if cached is None:
         card += "\nСохранённый результат; кнопка ссылки остаётся доступной."
     booking_url = await _direct_booking_url(offers[index], callback.from_user.id, callback.message.chat)
-    await callback.message.edit_text(
-        card,
-        disable_web_page_preview=True,
-        reply_markup=_carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url,
-                                        compare_fares=bool((payload.get("meta") or {}).get("compare_fares")),
-                                        nearby=_nearby_rows(payload.get("meta") or {})),
-    )
+    meta = payload.get("meta") or {}
+    keyboard = _carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url,
+                                  compare_fares=bool(meta.get("compare_fares")), nearby=_nearby_rows(meta))
+    from bot.services.ticket_presentation import show_ticket, replace_text
+    from bot.services.search_orchestrator import ticket_context
+    try:
+        ctx = ticket_context(meta["owner_id"], meta["chat_id"], "avia", meta["origin"], meta["destination"],
+                             meta["departure_date"], party)
+    except (ValueError, KeyError, TypeError):
+        await replace_text(callback.message, card, reply_markup=keyboard, disable_web_page_preview=True)
+    else:
+        await show_ticket(callback.message, row=offers[index], ctx=ctx, index=index,
+                          text=card, caption=_visual_caption(meta, index, len(offers)), keyboard=keyboard)
+
     await callback.answer()
 
 
@@ -875,7 +885,17 @@ async def cb_tutu_list(callback: CallbackQuery):
     await callback.answer()
     from aiogram.exceptions import TelegramBadRequest
     try:
-        await message.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
+        from bot.services.ticket_presentation import replace_text
+        await replace_text(message,text,reply_markup=markup,disable_web_page_preview=True)
     except TelegramBadRequest as exc:
         if "message is not modified" not in str(exc):
             raise
+
+
+def _visual_caption(meta, index, total):
+    text = _date_context_text(meta) + f"<b>Вариант {index+1} из {total}</b>"
+    party = meta.get("party")
+    if party:
+        text += f" · {sum(party.values())} пасс."
+    text += "\nЦена на момент поиска; проверьте наличие и итог перед оплатой."
+    return text
