@@ -51,6 +51,17 @@ const flightQuotes = document.getElementById("flight-quotes");
 const flightButton = document.getElementById("search-flights");
 const ticketMode = document.getElementById("ticket-mode");
 const railSeat = document.getElementById("rail-seat");
+const RECEIPT_INTERVAL_MS = 5000;
+const RECEIPT_WATCH_MS = 10 * 60 * 1000;
+let receiptWatch;
+
+function stopReceiptWatch() {
+    if (!receiptWatch) return;
+    clearTimeout(receiptWatch.timer);
+    receiptWatch.controller?.abort();
+    receiptWatch.check.disabled = false;
+    receiptWatch = undefined;
+}
 ticketMode.addEventListener("change", () => {
     railSeat.hidden = ticketMode.value !== "rail";
     railSeat.disabled = railSeat.hidden;
@@ -58,6 +69,7 @@ ticketMode.addEventListener("change", () => {
 flightForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     flightButton.disabled = true;
+    stopReceiptWatch();
     flightQuotes.replaceChildren();
     flightStatus.textContent = "Ищу рейсы на Туту…";
     try {
@@ -122,33 +134,97 @@ async function prepareReview(quoteId, row, button) {
         link.rel = "noopener noreferrer";
         const check = document.createElement("button");
         check.type = "button";
-        check.textContent = "Проверить оплату";
+        check.textContent = "Обновить статус";
         const output = document.createElement("span");
         output.setAttribute("role", "status");
-        check.addEventListener("click", async () => {
-            check.disabled = true;
-            output.replaceChildren();
-            try {
-                const state = await quoteRequest("/api/assistant/receipt", quoteId);
-                if (state.state === "ready") {
-                    const pay = document.createElement("a");
-                    pay.href = state.pay_url;
-                    pay.textContent = "Оплатить на Туту";
-                    pay.rel = "noopener noreferrer";
-                    output.append(pay);
-                } else {
-                    output.textContent = {unknown: "Итог не подтверждён. Не бронируйте повторно.",
-                        failed: "Бронь не отправлена.", waiting: "Ожидается личное подтверждение."}[state.state];
-                }
-            } catch {
-                output.textContent = "Не удалось получить статус.";
-            } finally {
-                check.disabled = false;
-            }
-        });
+        output.textContent = "Ожидается личное подтверждение.";
+        const monitor = {quoteId, row, check, output};
+        check.addEventListener("click", () => startReceiptWatch(monitor));
         row.append(" ", link, " ", check, " ", output);
+        startReceiptWatch(monitor);
     } catch {
         flightStatus.textContent = "Не удалось подготовить сверку. Проверьте подключение и актуальность рейса.";
         button.disabled = false;
+    }
+}
+
+
+function startReceiptWatch(monitor) {
+    if (receiptWatch && receiptWatch !== monitor) stopReceiptWatch();
+    if (monitor.controller || !monitor.row.isConnected) return;
+    receiptWatch = monitor;
+    clearTimeout(monitor.timer);
+    monitor.deadline = Date.now() + RECEIPT_WATCH_MS;
+    void readReceipt(monitor);
+}
+
+async function readReceipt(monitor) {
+    if (receiptWatch !== monitor || !monitor.row.isConnected) return;
+    if (Date.now() >= monitor.deadline) {
+        monitor.output.textContent = "Автопроверка завершена. Статус можно обновить вручную.";
+        stopReceiptWatch();
+        return;
+    }
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    monitor.controller = controller;
+    monitor.check.disabled = true;
+    let delay = RECEIPT_INTERVAL_MS;
+    let terminal = false;
+    try {
+        const res = await fetch("/api/assistant/receipt", {
+            method: "POST", cache: "no-store", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({quote_id: monitor.quoteId}), signal: controller.signal,
+        });
+        if (receiptWatch !== monitor || !monitor.row.isConnected) return;
+        if (res.status === 401 || res.status === 404) {
+            terminal = true;
+            monitor.output.textContent = res.status === 401 ? "Доступ истёк. Подключите браузер заново." :
+                "Предложение истекло или недоступно.";
+            return;
+        }
+        if (res.status === 429) {
+            delay = 60000;
+            return;
+        }
+        if (!res.ok) throw new Error();
+        const state = await res.json();
+        if (receiptWatch !== monitor || !monitor.row.isConnected) return;
+        if (state.state === "ready") {
+            terminal = true;
+            const url = new URL(state.pay_url);
+            if (url.protocol !== "https:" || url.username || url.password) throw new Error();
+            const pay = document.createElement("a");
+            pay.href = url.href;
+            pay.textContent = "Оплатить на Туту";
+            pay.rel = "noopener noreferrer";
+            monitor.output.replaceChildren(pay);
+        } else if (state.state === "unknown" || state.state === "failed" || state.state === "expired") {
+            terminal = true;
+            monitor.output.textContent = state.state === "unknown" ?
+                 "Итог не подтверждён. Не бронируйте повторно." :
+                state.state === "expired" ? "Срок ссылки на оплату истёк." : "Бронь не отправлена.";
+        } else if (state.state === "waiting") {
+            const waiting = "Ожидается личное подтверждение.";
+            if (monitor.output.textContent !== waiting) monitor.output.textContent = waiting;
+        } else {
+            throw new Error();
+        }
+    } catch {
+        if (receiptWatch !== monitor) return;
+        delay = 15000;
+        monitor.output.textContent = "Не удалось получить статус.";
+    } finally {
+        clearTimeout(timeout);
+        monitor.controller = undefined;
+        if (receiptWatch === monitor) {
+            if (terminal) {
+                stopReceiptWatch();
+                monitor.check.hidden = true;
+            } else {
+                monitor.check.disabled = false;
+                monitor.timer = setTimeout(() => void readReceipt(monitor), delay);
+            }
+        }
     }
 }

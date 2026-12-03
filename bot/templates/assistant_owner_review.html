@@ -3,26 +3,73 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Личное подтверждение билета</title>
+  <title>Сверка билета | Билеты</title>
+  <link rel="stylesheet" href="/assets/assistant-owner-review.css">
   <script defer src="/assets/assistant-owner-review.js"></script>
 </head>
 <body>
-  <main>
-    <h1>Личное подтверждение билета</h1>
-    <p id="owner-status" role="status">Проверяю подключение…</p>
-    <section id="owner-quote" hidden>
-      <h2>Проверка рейса</h2>
-      <p id="owner-trip"></p>
-      <ul id="owner-legs"></ul>
-      <label>Документ пассажира <select id="owner-document"></select></label>
-      <button id="owner-prepare" type="button">Показать данные для сверки</button>
-      <section id="owner-private" hidden>
-        <h2>Перед отправкой в Туту</h2>
-        <dl id="owner-fields"></dl>
-        <label><input id="owner-confirmed" type="checkbox"> Я сверил рейс, цену и данные пассажира</label>
-        <button id="owner-send" type="button" disabled>Создать неоплаченную бронь</button>
+  <main class="review">
+    <header class="masthead">
+      <div class="brand"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 1 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 1 0 0-4V8Z"/><path d="M14 6v2m0 3v2m0 3v2"/></svg>Билеты</div>
+      <span class="private-badge"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>Личная страница</span>
+    </header>
+    <div class="intro">
+      <p class="eyebrow">Перед оплатой</p>
+      <h1>Проверьте билет</h1>
+      <p>Сверьте маршрут, цену и данные пассажира. Эта страница деньги не списывает.</p>
+    </div>
+    <p id="owner-status" class="notice" role="status" tabindex="-1">Проверяю подключение…</p>
+    <div id="owner-quote" class="checkout" hidden>
+      <section class="trip card" aria-labelledby="owner-trip">
+        <p id="owner-mode" class="eyebrow"></p>
+        <h2 id="owner-trip"></h2>
+        <div class="trip-details">
+          <ul id="owner-legs" class="timeline" aria-label="Маршрут"></ul>
+          <div class="fare">
+            <p class="price-label" id="owner-price-label">Цена билета</p>
+            <p class="price" id="owner-price"></p>
+            <p id="owner-price-note" class="fare-note"></p>
+            <ul id="owner-facts" class="facts" aria-label="Детали билета"></ul>
+            <p id="owner-bedding" class="fare-note" hidden></p>
+          </div>
+        </div>
       </section>
-    </section>
+      <section class="card passenger" aria-labelledby="owner-passenger-title">
+        <div>
+          <h2 id="owner-passenger-title">Пассажир</h2>
+          <p>Выберите сохранённый документ. Полные данные появятся здесь только для сверки.</p>
+        </div>
+        <div class="profile-picker">
+          <div>
+            <label for="owner-document">Сохранённый документ</label>
+            <select id="owner-document" disabled></select>
+          </div>
+          <button id="owner-prepare" type="button" class="secondary" disabled aria-controls="owner-private">Показать данные</button>
+        </div>
+      </section>
+      <section id="owner-private" class="card review-data" aria-labelledby="owner-private-title" hidden>
+        <h2 id="owner-private-title" tabindex="-1">Данные для Туту</h2>
+        <p>Проверьте, чтобы имя и реквизиты совпадали с документом для поездки.</p>
+        <dl id="owner-fields"></dl>
+        <div class="confirm">
+          <label class="check">
+            <input id="owner-confirmed" type="checkbox">
+            <span>Я сверил поездку, цену и данные пассажира</span>
+          </label>
+          <div class="action-row">
+            <p id="payment-note">Подтверждение создаст неоплаченную бронь. Оплатите её отдельно в Туту.</p>
+            <button id="owner-send" type="button" disabled aria-describedby="payment-note">Подтвердить и получить ссылку</button>
+          </div>
+        </div>
+      </section>
+      <section id="owner-ready" class="card ready" aria-labelledby="owner-ready-title" hidden>
+        <p class="eyebrow">Следующий шаг</p>
+        <h2 id="owner-ready-title" tabindex="-1">Бронь готова к оплате</h2>
+        <p>Проверьте итоговую сумму в Туту перед оплатой.</p>
+        <a id="owner-pay" class="pay-link" rel="noreferrer noopener">Оплатить на Туту</a>
+      </section>
+    </div>
+    <noscript><p class="notice">Чтобы проверить билет, включите JavaScript в браузере.</p></noscript>
   </main>
 </body>
 </html>

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from bot import passenger_web as web
@@ -12,11 +13,12 @@ from bot.services.assistant_booking import AssistantBooking
 from bot.services.assistant_pairing import AssistantPairing
 from bot.services.assistant_quotes import AssistantQuotes
 from bot.services.passenger_crypto import ProfileCrypto
-from database.models import Base, PassengerProfile
+from database.models import AssistantFlightQuote, Base, PassengerProfile
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("confirm_action", ["success", "rotated_reference", "price_changed", "profile_changed", "revoked"])
+@pytest.mark.parametrize("confirm_action", ["success", "rotated_reference", "price_changed", "profile_changed", "revoked",
+                                          "revoked_during_provider_call", "untrusted_link", "expired_link"])
 async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, monkeypatch, confirm_action):
     monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
     day = (datetime.now(timezone.utc).date() + timedelta(days=5)).isoformat()
@@ -99,20 +101,61 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
             if confirm_action == "price_changed":
                 offer["price"]["amount"] += 1
             if confirm_action == "profile_changed":
-                from sqlalchemy import update
                 async with sessions.begin() as db:
                     await db.execute(update(PassengerProfile).values(profile_version=2))
             if confirm_action == "revoked":
                 await pairing.revoke_owner(101)
+            if confirm_action == "revoked_during_provider_call":
+                async def revoke_and_return(**_):
+                    await pairing.revoke_owner(101)
+                    return provider.return_value
+                provider.side_effect = revoke_and_return
+            if confirm_action == "untrusted_link":
+                provider.return_value["pay_url"] = "https://checkout.tutu.ru.example.invalid/checkout"
+            if confirm_action == "expired_link":
+                provider.return_value["pay_url_expires_at"] = "2001-01-01T10:00:00+03:00"
             denied = await dot.post("/api/assistant/owner/confirm", json=confirm)
             assert denied.status_code == 403
+            assert (await intruder.post("/api/assistant/owner/confirm", json=confirm)).status_code == 409
             done = await owner.post("/api/assistant/owner/confirm", json=confirm)
+            if confirm_action == "revoked_during_provider_call":
+                assert done.status_code == 401 and payment_link not in done.text
+                assert (await owner.post("/api/assistant/owner/quote", json=ref)).status_code == 401
+                provider.assert_awaited_once()
+                return
+            if confirm_action == "untrusted_link":
+                assert done.status_code == 502 and "pay_url" not in done.text
+                assert (await owner.post("/api/assistant/owner/quote", json=ref)).json()["state"] == "UNKNOWN"
+                provider.assert_awaited_once()
+                return
+            if confirm_action == "expired_link":
+                assert done.status_code == 200 and done.json()["state"] == "unavailable"
+                assert "pay_url" not in done.text
+                assert "pay_url" not in (await owner.post("/api/assistant/owner/quote", json=ref)).json()
+                receipt = await dot.post("/api/assistant/receipt", json=ref)
+                assert receipt.json() == {"state": "expired", "expires_at": "2001-01-01T10:00:00+03:00"}
+                provider.assert_awaited_once()
+                return
             if confirm_action not in {"success", "rotated_reference"}:
                 assert done.status_code == (401 if confirm_action == "revoked" else 409), done.text
                 provider.assert_not_awaited()
                 return
-            assert done.json() == {"ok": True}, done.text
-            assert "TEST1234" not in done.text
+            expected = {"state": "ready", "pay_url": payment_link, "expires_at": end}
+            assert done.json() == {"ok": True, **expected}, done.text
+            assert "no-store" in done.headers["Cache-Control"]
+            assert "TEST1234" not in done.text and "test@example.invalid" not in done.text
+            # Reopening an approved quote can recover the same receipt after draft expiry.
+            async with sessions.begin() as db:
+                await db.execute(update(AssistantFlightQuote).where(
+                    AssistantFlightQuote.id == ref["quote_id"]
+                ).values(expires_at=datetime(2001, 1, 1)))
+            recovered = await owner.post("/api/assistant/owner/quote", json=ref)
+            assert recovered.status_code == 200
+            assert recovered.json()["state"] == "SUCCEEDED"
+            assert recovered.json()["profiles"] == []
+            assert recovered.json()["pay_url"] == payment_link
+            assert (await intruder.post("/api/assistant/owner/quote", json=ref)).status_code == 409
+            assert (await dot.post("/api/assistant/owner/quote", json=ref)).status_code == 403
             provider.assert_awaited_once()
             if confirm_action == "rotated_reference":
                 assert provider.await_args.kwargs["avia_offer"]["offer_hash"] == "rotated-synthetic"
@@ -122,6 +165,12 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
             receipt = await dot.post("/api/assistant/receipt", json=ref)
             assert receipt.json() == {"state": "ready", "pay_url": payment_link, "expires_at": end}
             assert (await intruder.post("/api/assistant/receipt", json=ref)).status_code == 401
+            async with sessions.begin() as db:
+                await db.execute(update(AssistantFlightQuote).where(
+                    AssistantFlightQuote.id == ref["quote_id"]
+                ).values(receipt_expires_at=datetime(2001, 1, 1)))
+            expired_receipt = await owner.post("/api/assistant/owner/quote", json=ref)
+            assert expired_receipt.status_code == 409 and payment_link not in expired_receipt.text
     finally:
         await engine.dispose()
 
@@ -201,7 +250,9 @@ async def test_exact_rail_seat_private_review_and_single_pay_link(tmp_path, monk
             # The carrier may rotate the offer ID, never the explicit seat or fare.
             rail["checkout_ref"]["offer_hash"] = "fresh-rail-reference"
             done = await owner.post("/api/assistant/owner/confirm", json=confirm)
-            assert done.status_code == 200 and done.json() == {"ok": True}, done.text
+            assert done.status_code == 200 and done.json() == {
+                "ok": True, "state": "ready", "pay_url": pay, "expires_at": end,
+            }, done.text
             assert (await owner.post("/api/assistant/owner/confirm", json=confirm)).status_code == 409
             provider.assert_awaited_once()
             kwargs = provider.await_args.kwargs
