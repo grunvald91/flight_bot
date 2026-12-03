@@ -25,11 +25,15 @@ jobs:
               client=TutuMCPClient()
               day=(date.today()+timedelta(days=7)).isoformat()
               for mode in ('bus','rail'):
-                  raw=await (client.search_bus('Москва','Санкт-Петербург',day,adults=2,page_size=5) if mode=='bus' else client.search_rail('Москва','Санкт-Петербург',day,passengers=2,page_size=5))
+                  raw=await (client.search_bus('Москва','Санкт-Петербург',day,adults=1,children=1,page_size=5) if mode=='bus' else client.search_rail('Москва','Санкт-Петербург',day,passengers=2,page_size=5))
                   rows=raw.get('offers',[])
                   print(mode,'offer count',len(rows))
                   if not rows:
                       raise RuntimeError('No sample offers')
+                  if mode=='bus':
+                      for row in rows[:3]:
+                          detail=await client._call('get_offer_details',{'product_type':'bus','details_ref':row['details_ref']})
+                          print('BUS CHILD DETAIL',json.dumps(detail,ensure_ascii=False))
                   for row in rows[:2]:
                       print(mode,'OFFER',json.dumps({k:v for k,v in row.items() if k in ('price','departure_at','arrival_at','carrier','carriers','number','legs','checkout_ref','details_ref')},ensure_ascii=False,default=str))
           asyncio.run(main())
