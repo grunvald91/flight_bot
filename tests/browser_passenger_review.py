@@ -40,6 +40,9 @@ def main():
             data={"csrf":"synthetic"}
         elif path=="/api/context":
             data=ctx
+        elif path=="/api/booking/site-link":
+            data={"self_transfer":True,"parts":[{"url":"https://www.tutu.ru/synthetic-1","label":"Билет 1 из 2"},
+                {"url":"https://www.tutu.ru/synthetic-2","label":"Билет 2 из 2"}]}
         elif path=="/api/booking/prepare":
             body=route.request.post_data_json
             requests.append(("prepare",body))
@@ -113,6 +116,11 @@ def main():
             expect(page.locator("#tripSummary")).to_contain_text("Самостоятельная пересадка")
             expect(page.locator("#tripSummary")).to_contain_text("TEST-2")
             expect(page.locator("#tripSummary")).to_contain_text("17.01.2027 13:00 UTC+03:00")
+            page.locator("#ordinaryCheckout").click()
+            expect(page.locator("#ordinaryParts a")).to_have_count(2)
+            expect(page.locator("#ordinaryLink")).to_be_hidden()
+            expect(page.locator("#bookingStatus")).to_contain_text("Стыковка не защищена")
+
             selectors=page.locator("#groupPassengers select")
             expect(selectors).to_have_count(2)
             selectors.nth(0).select_option("primary")
