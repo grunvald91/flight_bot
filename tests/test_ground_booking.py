@@ -88,9 +88,9 @@ async def test_prepare_confirm_ground_keeps_document_spelling(monkeypatch,mode):
     provider.assert_awaited_once_with(passengers=[{**profile["passenger"],"voyager_type":"ADULT"}],customer=profile["customer"],**{mode+"_offer":p["checkout_ref"]})
 
 
-def adult(name):
+def adult(name, number="0000000000"):
     return web._validated_profile(web.ProfileInput(first_name=name,last_name="ПАССАЖИР",birthday="1990-01-01",
-        sex="MALE",document_type="RUSSIAN_PASSPORT",document_number="0000000000",
+        sex="MALE",document_type="RUSSIAN_PASSPORT",document_number=number,
         email="synthetic@example.invalid",phone="+79990001122",storage_consent=True))
 
 
@@ -109,7 +109,7 @@ def group_payload(mode):
 @pytest.mark.parametrize("mode",["rail","bus"])
 def test_group_selection_order_and_repeated_person(mode):
     p=group_payload(mode)
-    a,b=adult("ПЕРВЫЙ"),adult("ВТОРОЙ")
+    a,b=adult("ПЕРВЫЙ"),adult("ВТОРОЙ","0000000001")
     a["person_id"]="person1"
     b["person_id"]="person2"
     collection=web._pack_profiles({"primary":a,"second":b,"other_doc":dict(a)})
@@ -127,7 +127,7 @@ def test_group_selection_order_and_repeated_person(mode):
 
 @pytest.mark.asyncio
 async def test_group_review_token_cannot_swap_seat_assignments(monkeypatch):
-    a,b=adult("ПЕРВЫЙ"),adult("ВТОРОЙ")
+    a,b=adult("ПЕРВЫЙ"),adult("ВТОРОЙ","0000000001")
     collection=web._pack_profiles({"primary":a,"second":b})
     p=group_payload("rail")
     session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":p}
@@ -158,3 +158,11 @@ async def test_group_review_token_cannot_swap_seat_assignments(monkeypatch):
     provider.assert_awaited_once()
     assert [x["first_name"] for x in provider.await_args.kwargs["passengers"]]==["ПЕРВЫЙ","ВТОРОЙ"]
     assert provider.await_args.kwargs["rail_offer"]["seat_numbers"]==["12","13"]
+
+
+@pytest.mark.parametrize("mode",["rail","bus"])
+def test_group_rejects_duplicate_document_across_unlinked_profiles(mode):
+    a,b=adult("ПЕРВЫЙ"),adult("ВТОРОЙ")
+    collection=web._pack_profiles({"primary":a,"second":b})
+    with pytest.raises(HTTPException,match="Один документ"):
+        web._booking_selection(collection,web.BookingPrepare(profile_ids=["primary","second"],review_full=True,expected_version=1),group_payload(mode))
