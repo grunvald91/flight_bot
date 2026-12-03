@@ -771,6 +771,7 @@ def _booking_summary(offer: dict) -> dict:
                 "carrier": segment.get("carrier") or segment.get("airline"),
                 "from_geo_point_id":segment.get("from_geo_point_id"),
                 "to_geo_point_id":segment.get("to_geo_point_id"),
+                **_segment_review_terms(segment),
             })
     first_leg = legs[0] if legs else {}
     last_leg = legs[-1] if legs else {}
@@ -798,7 +799,7 @@ def _booking_summary(offer: dict) -> dict:
         "price_currency": price.get("currency") or "RUB",
         "service_class": checkout_ref.get("service_class") or "Y",
         "fare_family": conditions.get("fare_family"),
-        "baggage": _format_baggage(conditions),
+        "baggage": "Условия указаны отдельно по сегментам" if any("fare_conditions" in seg for seg in segments) else _format_baggage(conditions),
         "segments": segments,
     }
 
@@ -1014,8 +1015,32 @@ def _with_avia_party(summary,ref):
 
 
 def _stable_fare_conditions(conditions):
-    # Store only fare attributes, not provider tokens or arbitrary payloads.
-    return {k:conditions.get(k) for k in ("fare_family","refundable","changeable","baggage","cabin_baggage") if k in conditions}
+    # Explicit, public fare facts only. Keep the same representation after restart.
+    if not isinstance(conditions,dict):
+        return {}
+    result={k:conditions[k] for k in ("fare_family","refundable","changeable","exchangeable")
+            if k in conditions and type(conditions[k]) in (str,bool,type(None))}
+    for key in ("baggage","cabin_baggage","carry_on"):
+        bag=conditions.get(key)
+        if isinstance(bag,dict):
+            result[key]={k:bag[k] for k in ("included","pieces","kg","weight_kg","dimensions")
+                         if k in bag and type(bag[k]) in (str,int,float,bool,type(None))}
+    return result
+
+
+def _segment_review_terms(segment):
+    result={}
+    terms=_stable_fare_conditions(segment.get("conditions"))
+    if terms:
+        result["fare_conditions"]=terms
+        result["baggage"]=_format_baggage(terms)
+    cabin=segment.get("service_class") or segment.get("cabin")
+    if isinstance(cabin,str) and cabin:
+        result["service_class"]=cabin
+    connection=segment.get("connection")
+    if isinstance(connection,dict) and type(connection.get("self_transfer")) is bool:
+        result["self_transfer"]=connection["self_transfer"]
+    return result
 
 
 def _domestic_avia_segments(segments):
@@ -1070,6 +1095,10 @@ def _format_complex_offer(offer):
         lines.append("Сведения о сегментах неполные. Проверьте маршрут на сайте Туту.")
     for seg in summary.get("segments") or []:
         lines.append(f"{html.escape(str(seg.get('flight') or '—'))} · {html.escape(str(seg.get('from') or '—'))} → {html.escape(str(seg.get('to') or '—'))}\n{html.escape(_format_datetime(seg.get('departure_at')))} → {html.escape(_format_datetime(seg.get('arrival_at')))}")
+        if seg.get("baggage"):
+            lines.append(html.escape(str(seg["baggage"])))
+        if seg.get("self_transfer") is True:
+            lines.append("⚠️ Далее — самостоятельная пересадка.")
     if summary.get("self_transfer"):
         lines.append("⚠️ Самостоятельная пересадка: отдельные билеты, стыковка не защищена. Уточните повторную регистрацию и багаж.")
     if summary.get("service_class"):
