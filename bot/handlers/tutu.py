@@ -757,18 +757,21 @@ def _booking_summary(offer: dict) -> dict:
     last_leg = legs[-1] if legs else {}
     checkout_ref = offer.get("checkout_ref") or {}
     round_trip=bool(checkout_ref.get("return_departure_at"))
-    outbound=first_leg if round_trip else last_leg
+    return_at=checkout_ref.get("return_departure_at")
+    split=[i for i,seg in enumerate(segments) if return_at and seg.get("departure_at")==return_at]
+    outbound_end=segments[split[0]-1] if round_trip and len(split)==1 and split[0]>0 else segments[-1] if segments and not round_trip else {}
+    inbound_end=segments[-1] if round_trip and len(split)==1 and split[0]>0 else {}
     price = offer.get("price") or {}
     variants = offer.get("variants") or []
     conditions = (variants[0].get("conditions") or {}) if variants else {}
     return {
-        "from": _plain_location(first_leg.get("from")),
-        "to": _plain_location(outbound.get("to")),
+        "from": (segments[0]["from"] if segments and segments[0]["from"]!="—" else _plain_location(first_leg.get("from"))),
+        "to": outbound_end.get("to") or ("—" if round_trip else _plain_location(last_leg.get("to"))),
         "departure_at": offer.get("departure_at"),
         "arrival_at": offer.get("arrival_at"),
         "return_departure_at":checkout_ref.get("return_departure_at"),
-        "return_arrival_at":last_leg.get("arrival_at") if round_trip else None,
-        "self_transfer":bool(checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or offer.get("has_self_transfer") or offer.get("is_multi_pnr")),
+        "return_arrival_at":inbound_end.get("arrival_at") if round_trip else None,
+        "self_transfer":bool(checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or offer.get("has_self_transfer") or offer.get("is_multi_pnr") or _segment_self_transfer(offer)),
         "fare_conditions": _stable_fare_conditions(conditions),
         "domestic_ru": _domestic_avia_segments(segments),
         "price_amount": price.get("amount"),
@@ -1011,13 +1014,25 @@ def _domestic_avia_segments(segments):
     return True
 
 
+def _segment_self_transfer(offer):
+    legs=offer.get("legs") or []
+    if not isinstance(legs,list):
+        return False
+    return any(isinstance(seg,dict) and isinstance(seg.get("connection"),dict) and seg["connection"].get("self_transfer") is True
+               for leg in legs if isinstance(leg,dict) for seg in (leg.get("segments") or []) if isinstance(leg.get("segments"),list))
+
+
 def _complex_offer(offer):
     ref=offer.get("checkout_ref") or {}
-    return bool(ref.get("return_departure_at") or ref.get("is_round_trip") or ref.get("is_multi_pnr") or ref.get("checkout_parts") or offer.get("has_self_transfer") or offer.get("is_multi_pnr") or (offer.get("booking_summary") or {}).get("self_transfer"))
+    return bool(ref.get("return_departure_at") or ref.get("is_round_trip") or ref.get("is_multi_pnr") or ref.get("checkout_parts") or offer.get("has_self_transfer") or offer.get("is_multi_pnr") or (offer.get("booking_summary") or {}).get("self_transfer") or _segment_self_transfer(offer))
 
 
 def _format_complex_offer(offer):
-    summary=offer.get("booking_summary") or _booking_summary(offer)
+    summary=offer.get("booking_summary") or {}
+    if not summary.get("segments"):
+        summary=_booking_summary(offer)
+    if _segment_self_transfer(offer):
+        summary={**summary,"self_transfer":True}
     price=summary.get("price_amount") or (offer.get("price") or {}).get("amount")
     try:
         amount=float(price)
