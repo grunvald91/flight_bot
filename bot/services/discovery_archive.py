@@ -134,7 +134,7 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
         "carriers": [str(value) for value in (offer.get("carriers") or [])],
         "checkout_ref": _link_ref(offer.get("checkout_ref") or {}),
         "has_self_transfer": offer.get("has_self_transfer") is True or offer.get("is_multi_pnr") is True,
-        "booking_summary": _offer_summary(summary or {}),
+        "booking_summary": _offer_summary(summary if isinstance(summary,dict) else offer.get("booking_summary") or {}),
     }
     result["legs"] = [({
         "from": _flight_value(leg.get("from")),
@@ -157,16 +157,16 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
     for variant in (offer.get("variants") or []):
         if not isinstance(variant, dict):
             continue
-        conditions = variant.get("conditions") or {}
-        baggage = conditions.get("baggage") or {}
-        cabin = conditions.get("cabin_baggage") or {}
-        result["variants"].append({"conditions": {
-            "fare_family": conditions.get("fare_family"),
-            "refundable": conditions.get("refundable"),
-            "changeable": conditions.get("changeable"),
-            "baggage": {name: baggage.get(name) for name in ("pieces", "kg")},
-            "cabin_baggage": {name: cabin.get(name) for name in ("pieces", "kg", "dimensions")},
-        }})
+        conditions = variant.get("conditions")
+        conditions = conditions if isinstance(conditions,dict) else {}
+        visible = _card_segment_conditions(conditions)
+        if "fare_family" in conditions:
+            visible["fare_family"] = _scalar(conditions["fare_family"])
+        for name in ("baggage","cabin_baggage","carry_on"):
+            bag=conditions.get(name)
+            if isinstance(bag,dict) and "dimensions" in bag:
+                visible.setdefault(name,{})["dimensions"]=_scalar(bag["dimensions"])
+        result["variants"].append({"conditions":visible})
     return result
 
 
