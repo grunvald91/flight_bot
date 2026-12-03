@@ -414,3 +414,15 @@ tutu_mcp = TutuMCPClient()
 tutu_checkout_cache = CheckoutRefCache()
 tutu_search_cache = SearchResultCache()
 passenger_booking_cache = SearchResultCache(ttl_seconds=1800)
+
+
+def avia_party_counts(ref):
+    """Provider-priced passenger slots, never coerce booleans or strings."""
+    if not isinstance(ref,dict):
+        raise ValueError("Invalid avia reference")
+    counts=tuple(ref.get(k,default) for k,default in (
+        ("passengers_full",1),("passengers_child",0),("passengers_infant",0)))
+    a,c,i=counts
+    if any(type(n) is not int or n<0 for n in counts) or a<1 or i>a or sum(counts)>9:
+        raise ValueError("Invalid avia passenger composition")
+    return counts
