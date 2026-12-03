@@ -32,12 +32,16 @@ async def retire(message):
 
 
 async def show_ticket(message, *, row, ctx, index, text, caption, keyboard,
-                      provider="tutu", edit=True):
+                      provider="tutu", edit=True, flight_mode=None):
     """Render only the open offer. Fall back to the full existing text card."""
     if isinstance(message, Message):
         try:
-            card = to_card(row, ctx, index, fetched_at=datetime.now(timezone.utc), provider=provider)
-            png = await ticket_images.render(card)
+            if provider=="tutu" and ctx.mode=="plane":
+                from bot.services.flight_card_integration import flight_card_html
+                png=await ticket_images.render_html(flight_card_html(row,ctx,mode=flight_mode))
+            else:
+                card = to_card(row, ctx, index, fetched_at=datetime.now(timezone.utc), provider=provider)
+                png = await ticket_images.render(card)
             if png and len(caption.encode("utf-16-le")) // 2 <= 950:
                 photo = BufferedInputFile(png, filename="ticket.png")
                 if edit:
