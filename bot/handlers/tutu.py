@@ -294,6 +294,13 @@ async def _show_carousel_page(
     index: int,
     sort_mode: str,
 ):
+    if sort_mode not in ("price", "stops") or index < 0:
+        await callback.answer("Некорректная страница.", show_alert=True)
+        return
+    markup = getattr(callback.message, "reply_markup", None)
+    if markup and not any(b.callback_data == callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.", show_alert=True)
+        return
     cached = tutu_search_cache.get(search_key)
     payload = cached or discovery_archive.get(search_key)
     if not payload:
@@ -306,7 +313,9 @@ async def _show_carousel_page(
     if not offers:
         await callback.answer("Варианты не найдены", show_alert=True)
         return
-    index = max(0, min(index, len(offers) - 1))
+    if index >= len(offers):
+        await callback.answer("Билет недоступен.", show_alert=True)
+        return
     card = _date_context_text(payload.get("meta") or {}) + _format_carousel_card(offers[index], index, len(offers), sort_mode)
     party=(payload.get("meta") or {}).get("party")
     if party:
@@ -466,6 +475,10 @@ async def _selected_saved_tutu_offer(callback: CallbackQuery) -> dict | None:
         return None
     if sort_mode not in ("price", "stops"):
         await callback.answer("Некорректная сортировка", show_alert=True)
+        return None
+    markup = getattr(callback.message, "reply_markup", None)
+    if markup and not any(b.callback_data == callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.", show_alert=True)
         return None
     try:
         payload = tutu_search_cache.get(key) or discovery_archive.get(key)
