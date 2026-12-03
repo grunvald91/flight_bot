@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from bot.handlers.discover import _discovery_keyboard, _format_discovery_card
 from bot.keyboards.calendar_kb import calendar_keyboard
-from bot.keyboards.common_kb import persistent_menu_keyboard
+from bot.keyboards.common_kb import persistent_menu_keyboard, cheap_menu_keyboard
 from bot.services.international_discovery import country_name_ru, discover_international_offers
 
 
@@ -26,8 +26,8 @@ class DiscoveryFeatureTests(unittest.IsolatedAsyncioTestCase):
         markup = persistent_menu_keyboard()
         labels = [button.text for row in markup.keyboard for button in row]
         self.assertTrue(markup.is_persistent)
-        self.assertIn("🌍 Куда дешевле за границу", labels)
-        self.assertIn("🏠 Главное меню", labels)
+        self.assertIn("🔥 Дешёвые билеты", labels)
+        self.assertIn("⚡ Дешёвые за границу", [b.text for row in cheap_menu_keyboard().keyboard for b in row])
 
     def test_country_is_localized_and_card_warns_about_price(self):
         self.assertIn("Таиланд", country_name_ru("TH"))
