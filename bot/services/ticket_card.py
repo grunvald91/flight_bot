@@ -165,11 +165,11 @@ TEMPLATE = """<!doctype html>
           {% if transfers == 0 %}
             <span class="veh"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" {% if mode == 'plane' %}style="transform: rotate(45deg)"{% endif %}>{{ mode_icon|safe }}</svg></span><span class="seg"></span>
           {% else %}
-            {% for _ in range(transfers) %}<i class="dot stop"></i><span class="seg"></span>{% endfor %}
+            {% for _ in range(transfers or 0) %}<i class="dot stop"></i><span class="seg"></span>{% endfor %}
           {% endif %}
           <i class="dot"></i>
         </div>
-        <div class="kind {{ 'warn' if transfers else '' }}">{{ transfers_label }}</div>
+        <div class="kind {{ 'warn' if transfers is none or transfers else '' }}">{{ transfers_label }}</div>
       </div>
 
       <div class="point to">
@@ -227,9 +227,10 @@ def _fmt_price(value) -> str:
 def build_html(t: dict) -> str:
     mode = t.get("mode", "plane")
     m = MODES[mode]
-    transfers = int(t.get("transfers", 0))
+    raw_transfers = t.get("transfers")
+    transfers = raw_transfers if type(raw_transfers) is int and 0 <= raw_transfers <= 20 else None
     transfers_label = (
-        "Прямой" if transfers == 0
+        "Не указано" if transfers is None else "Прямой" if transfers == 0
         else f"{transfers} {_plural(transfers, 'пересадка', 'пересадки', 'пересадок')}"
     )
     return _template.render(
