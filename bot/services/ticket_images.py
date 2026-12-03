@@ -33,7 +33,13 @@ class TicketImages:
             self._bytes = 0
 
     async def render(self, card):
-        key = hashlib.sha256(json.dumps(card, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        return await self._render(card, "ticket")
+
+    async def render_html(self, html):
+        return await self._render(html, "diagram")
+
+    async def _render(self, card, kind):
+        key = kind + ":" + hashlib.sha256(json.dumps(card, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         try:
             async with asyncio.timeout(self.timeout):
                 async with self._lock:
@@ -46,7 +52,7 @@ class TicketImages:
                             from bot.services.ticket_card import CardRenderer
                             self._renderer = CardRenderer()
                             await self._renderer.start()
-                        png = await self._renderer.render(card)
+                        png = await (self._renderer.render(card) if kind == "ticket" else self._renderer.render_html(card))
                     except (Exception, asyncio.CancelledError):
                         await self._stop()
                         raise
