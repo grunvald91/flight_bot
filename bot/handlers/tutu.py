@@ -439,8 +439,8 @@ def _sort_offers(offers: list[dict], sort_mode: str) -> list[dict]:
     from bot.services.results_controller import order_results
     ranked = order_results(offers,
         include=lambda offer: isinstance(offer, dict) and price(offer) is not None,
-        key=lambda offer: (_transfer_count(offer), price(offer), offer.get("departure_at") or "")
-            if sort_mode == "stops" else (price(offer), _transfer_count(offer), offer.get("departure_at") or ""))
+        key=lambda offer: (_transfer_count(offer), price(offer), str(offer.get("departure_at") or ""))
+            if sort_mode == "stops" else (price(offer), _transfer_count(offer), str(offer.get("departure_at") or "")))
     return [offer for _, offer in ranked]
 
 
@@ -473,14 +473,14 @@ def _supports_saved_checkout(offer: dict) -> bool:
             return False
         if not all(ref.get(key) for key in ("offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at")):
             return False
-        if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None or summary.get("departure_at") != ref["departure_at"]:
+        if summary.get("from") in (None,"","—") or summary.get("to") in (None,"","—") or summary.get("price_amount") is None or summary.get("departure_at") != ref["departure_at"]:
             return False
         segments = summary.get("segments") or []
         if complex_trip and len(segments)<2:
             return False
         required=("from","to","flight","departure_at","arrival_at") if sum(counts)>1 or complex_trip else ("from","to","flight","departure_at")
-        return bool(segments) and all(all(segment.get(key) for key in required) for segment in segments)
-    except (TypeError, ValueError, AttributeError):
+        return bool(segments) and all(isinstance(segment,dict) and all(segment.get(key) not in (None,"","—") for key in required) for segment in segments)
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
         return False
 
 
@@ -755,9 +755,11 @@ def _plain_location(value) -> str:
 def _booking_summary(offer: dict) -> dict:
     """Non-PII trip facts shown in the secure confirmation page."""
     legs = offer.get("legs") or []
+    if not isinstance(legs,list) or any(not isinstance(leg,dict) or not isinstance(leg.get("segments"),list) or any(not isinstance(seg,dict) or not seg for seg in leg["segments"]) for leg in legs):
+        raise ValueError("Incomplete itinerary")
     segments = []
     for leg in legs:
-        for segment in (leg or {}).get("segments") or []:
+        for segment in leg["segments"]:
             segments.append({
                 "from": _plain_location(segment.get("from")),
                 "to": _plain_location(segment.get("to")),
@@ -778,12 +780,13 @@ def _booking_summary(offer: dict) -> dict:
     inbound_end=segments[-1] if round_trip and len(split)==1 and split[0]>0 else {}
     price = offer.get("price") or {}
     variants = offer.get("variants") or []
-    conditions = (variants[0].get("conditions") or {}) if variants else {}
+    conditions = (variants[0].get("conditions") or {}) if isinstance(variants,list) and variants and isinstance(variants[0],dict) else {}
+    conditions = conditions if isinstance(conditions,dict) else {}
     return {
         "from": (segments[0]["from"] if segments and segments[0]["from"]!="—" else _plain_location(first_leg.get("from"))),
         "to": outbound_end["to"] if outbound_end.get("to") not in (None,"","—") else ("—" if round_trip else _plain_location(last_leg.get("to"))),
-        "departure_at": offer.get("departure_at"),
-        "arrival_at": offer.get("arrival_at"),
+        "departure_at": offer.get("departure_at") or (segments[0]["departure_at"] if segments else None),
+        "arrival_at": offer.get("arrival_at") or outbound_end.get("arrival_at"),
         "return_departure_at":checkout_ref.get("return_departure_at"),
         "return_arrival_at":inbound_end.get("arrival_at") if round_trip else None,
         "self_transfer":bool(checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or offer.get("has_self_transfer") or offer.get("is_multi_pnr") or _segment_self_transfer(offer)),
@@ -1045,7 +1048,10 @@ def _complex_offer(offer):
 def _format_complex_offer(offer):
     summary=offer.get("booking_summary") or {}
     if not summary.get("segments"):
-        summary=_booking_summary(offer)
+        try:
+            summary=_booking_summary(offer)
+        except (ValueError,TypeError,AttributeError,KeyError):
+            summary={"self_transfer":_complex_offer(offer),"segments":[]}
     if _segment_self_transfer(offer):
         summary={**summary,"self_transfer":True}
     price=summary.get("price_amount") or (offer.get("price") or {}).get("amount")
@@ -1056,6 +1062,8 @@ def _format_complex_offer(offer):
         price_label="Цена не указана"
     label=("Туда и обратно" if summary.get("return_departure_at") else "Маршрут с самостоятельной пересадкой" if summary.get("self_transfer") else "Рейс с пересадкой")
     lines=[f"<b>{label} · {html.escape(price_label)}</b>"]
+    if not summary.get("segments"):
+        lines.append("Сведения о сегментах неполные. Проверьте маршрут на сайте Туту.")
     for seg in summary.get("segments") or []:
         lines.append(f"{html.escape(str(seg.get('flight') or '—'))} · {html.escape(str(seg.get('from') or '—'))} → {html.escape(str(seg.get('to') or '—'))}\n{html.escape(_format_datetime(seg.get('departure_at')))} → {html.escape(_format_datetime(seg.get('arrival_at')))}")
     if summary.get("self_transfer"):
