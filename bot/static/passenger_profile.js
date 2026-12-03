@@ -100,7 +100,7 @@
   function groupCount() {
     const summary=context?.offer_summary;
     return summary?.product==='rail'?((summary.seat_numbers?.length||1)+(railInfant()?1:0)):
-      summary?.product==='bus'?(summary.passenger_count||1):1;
+      ['bus','avia'].includes(summary?.product)?(summary.passenger_count||1):1;
   }
   function selectedBookingIds() {
     return groupCount()>1?Array.from($('groupPassengers').querySelectorAll('select'),s=>s.value):[$('bookingProfile').value];
@@ -120,7 +120,7 @@
     }
     $('bookingProfileField').classList.add('hidden');
     const note=document.createElement('p'); note.className='muted';
-    note.textContent='Выберите отдельного пассажира для каждого места. Первый пассажир — взрослый получатель билетов.';
+    note.textContent='Выберите отдельный документ каждого пассажира. Первый пассажир — взрослый получатель билетов.';
     box.appendChild(note);
     for(let i=0;i<count;i++) {
       const label=document.createElement('label');
@@ -153,7 +153,7 @@
         }
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false && context?.offer_summary?.product!=='rail'?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
+        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false && context?.offer_summary?.product!=='rail' && !(context?.offer_summary?.product==='avia' && groupCount()>1 && profile.document_type!=='BIRTH_CERTIFICATE')?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
         groups.get(person).appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
@@ -200,6 +200,7 @@
     addLine(box,ground?'Отправление':'Вылет',fmtDate(summary.departure_at));
     addLine(box,ground?'Прибытие':'Прилёт',fmtDate(summary.arrival_at));
     if (!ground) addLine(box,'Класс',summary.service_class || 'Y');
+    if (summary.product==='avia' && summary.passenger_count>1) addLine(box,'Состав тарифа',`${summary.passengers_full} взрослых тарифов · ${summary.passengers_child} детских · ${summary.passengers_infant} младенцев`);
     if (ground) {
       addLine(box,summary.product==='rail'?'Поезд':'Рейс автобуса',summary.service);
       if (summary.carrier) addLine(box,'Перевозчик',summary.carrier);
@@ -209,7 +210,7 @@
     }
     if (summary.fare_family) addLine(box,'Тариф',summary.fare_family);
     if (summary.baggage) addLine(box,'Багаж',summary.baggage);
-    addLine(box,summary.product==='rail' && summary.price_basis!=='selected_passengers'?'Ориентир по взрослым местам (детский тариф после выбора)':summary.price_preliminary?'Ориентировочная цена (итог на Туту)':'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
+    addLine(box,summary.product==='rail' && summary.price_basis!=='selected_passengers'?'Ориентир по взрослым местам (детский тариф после выбора)':summary.product==='avia' && summary.passenger_count>1?'Цена всей группы (на момент проверки)':summary.price_preliminary?'Ориентировочная цена (итог на Туту)':'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
     (summary.segments || []).forEach((s,i) => addLine(box,'Сегмент '+(i+1),`${s.from || '—'} → ${s.to || '—'} · ${s.flight || 'рейс не указан'} · ${fmtDate(s.departure_at)}`));
   }
 
@@ -238,7 +239,7 @@
     }
     addLine(box,'Дата рождения',profile.birthday);
     addLine(box,'Пол',profile.sex==='MALE'?'Мужской':'Женский');
-    addLine(box,'Тип тарифа',profile.voyager_type==='INFANT'?'Бесплатный билет без отдельного места':profile.voyager_type==='CHILD'?'Детский с местом':'Взрослый');
+    addLine(box,'Тип тарифа',profile.voyager_type==='INFANT'?(context?.offer_summary?.product==='rail'?'Бесплатный билет без отдельного места':'Младенец (без отдельного места)'):profile.voyager_type==='CHILD'?'Детский с местом':'Взрослый');
     if (profile.seat_price!==undefined) addLine(box,'Цена билета (до корзины)',String(profile.seat_price)+' ₽');
     addLine(box,'Документ',documentLabel(profile.document_type));
     addLine(box,'Номер документа',profile.document_number);
