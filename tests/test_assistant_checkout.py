@@ -1,0 +1,126 @@
+"""End-to-end assistant/owner separation with a synthetic traveler and mocked provider."""
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from bot import passenger_web as web
+from bot.services import passenger_profile_store
+from bot.services.assistant_booking import AssistantBooking
+from bot.services.assistant_pairing import AssistantPairing
+from bot.services.assistant_quotes import AssistantQuotes
+from bot.services.passenger_crypto import ProfileCrypto
+from database.models import Base, PassengerProfile
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm_action", ["success", "rotated_reference", "price_changed", "profile_changed", "revoked"])
+async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, monkeypatch, confirm_action):
+    monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
+    day = (datetime.now(timezone.utc).date() + timedelta(days=5)).isoformat()
+    start, end = day + "T09:05:00+03:00", day + "T10:35:00+03:00"
+    offer = {
+        "price": {"amount": 4800, "currency": "RUB"},
+        "checkout_ref": {
+            "offer_hash": "opaque-synthetic", "departure_geo_city_id": "id-mow",
+            "arrival_geo_city_id": "id-led", "departure_at": start, "passengers_full": 1,
+        },
+        "legs": [{"segments": [{"from": "Москва", "to": "Санкт-Петербург",
+            "flight_number": "TEST-42", "departure_at": start, "arrival_at": end}]}],
+    }
+    search = AsyncMock(return_value={"offers": [offer]})
+    payment_link = "https://checkout.tutu.ru/synthetic"
+    provider = AsyncMock(return_value={"pay_url": payment_link, "pay_url_expires_at": end})
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'assistant-test.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        pairing = AssistantPairing(sessions)
+        monkeypatch.setattr(passenger_profile_store, "async_session_maker", sessions)
+        monkeypatch.setattr(web, "assistant_pairing", pairing)
+        monkeypatch.setattr(web, "assistant_quotes", AssistantQuotes(sessions, search))
+        monkeypatch.setattr(web, "assistant_booking", AssistantBooking(sessions))
+        monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+        monkeypatch.setattr(web, "crypto", ProfileCrypto(b"t" * 32))
+        monkeypatch.setattr(web.tutu_mcp, "register_checkout_passengers", provider)
+
+        synthetic = web._validated_profile(web.ProfileInput(
+            first_name="TEST", last_name="PASSENGER", birthday="1990-01-01",
+            sex="MALE", document_type="FOREIGN_PASSPORT", document_number="TEST1234",
+            expires_at="2099-01-01", email="test@example.invalid", phone="+79990001122",
+            storage_consent=True,
+        ))
+        await passenger_profile_store.save_profile_envelope(
+            101, web.crypto.encrypt(web._pack_profiles({"primary": synthetic}), owner_id=101)
+        )
+
+        challenge = await pairing.start()
+        invite = await pairing.approve_for_owner_browser(challenge.approval_token, 101)
+        other = await pairing.start()
+        other_invite = await pairing.approve_for_owner_browser(other.approval_token, 202)
+        kwargs = dict(transport=httpx.ASGITransport(app=web.app), base_url=web.EXPECTED_ORIGIN,
+                      headers={"Origin": web.EXPECTED_ORIGIN})
+        domain = web.urlparse(web.EXPECTED_ORIGIN).hostname
+        async with (httpx.AsyncClient(**kwargs) as dot, httpx.AsyncClient(**kwargs) as owner,
+                    httpx.AsyncClient(**kwargs) as intruder):
+            dot.cookies.set(web.ASSISTANT_COOKIE, challenge.browser_token, domain=domain)
+            assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": invite})).status_code == 200
+            assert (await intruder.post("/api/assistant/owner/redeem", json={"invitation": other_invite})).status_code == 200
+
+            found = await dot.post("/api/assistant/flight-search", json={
+                "origin": "Москва", "destination": "Санкт-Петербург", "departure_date": day,
+            })
+            assert found.status_code == 200, found.text
+            ref = {"quote_id": found.json()["quotes"][0]["quote_id"]}
+            select = await dot.post("/api/assistant/select", json=ref)
+            assert select.status_code == 200, select.text
+            assert select.json()["review_url"].endswith(ref["quote_id"])
+            assert (await dot.post("/api/assistant/receipt", json=ref)).json() == {"state": "waiting"}
+            assert (await dot.post("/api/assistant/owner/quote", json=ref)).status_code == 403
+            assert (await intruder.post("/api/assistant/owner/quote", json=ref)).status_code == 409
+            quoted = await owner.post("/api/assistant/owner/quote", json=ref)
+            assert quoted.status_code == 200, quoted.text
+            assert "TEST1234" not in quoted.text
+            assert "opaque-synthetic" not in quoted.text
+            prepared = await owner.post("/api/assistant/owner/prepare", json={
+                **ref, "profile_id": "primary", "expected_version": quoted.json()["profile_version"],
+            })
+            assert prepared.status_code == 200, prepared.text
+            assert prepared.json()["review"]["document_number"] == "TEST1234"
+            provider.assert_not_awaited()
+            confirm = {**ref, "profile_id": "primary", "confirmed": True, "reviewed_full": True,
+                       "confirmation_token": prepared.json()["confirmation_token"]}
+            if confirm_action == "rotated_reference":
+                offer["checkout_ref"]["offer_hash"] = "rotated-synthetic"
+                offer["price"]["amount"] = 4800.0
+            if confirm_action == "price_changed":
+                offer["price"]["amount"] += 1
+            if confirm_action == "profile_changed":
+                from sqlalchemy import update
+                async with sessions.begin() as db:
+                    await db.execute(update(PassengerProfile).values(profile_version=2))
+            if confirm_action == "revoked":
+                await pairing.revoke_owner(101)
+            denied = await dot.post("/api/assistant/owner/confirm", json=confirm)
+            assert denied.status_code == 403
+            done = await owner.post("/api/assistant/owner/confirm", json=confirm)
+            if confirm_action not in {"success", "rotated_reference"}:
+                assert done.status_code == (401 if confirm_action == "revoked" else 409), done.text
+                provider.assert_not_awaited()
+                return
+            assert done.json() == {"ok": True}, done.text
+            assert "TEST1234" not in done.text
+            provider.assert_awaited_once()
+            if confirm_action == "rotated_reference":
+                assert provider.await_args.kwargs["avia_offer"]["offer_hash"] == "rotated-synthetic"
+            assert provider.await_args.kwargs["passengers"][0]["document"]["number"] == "TEST1234"
+            assert (await owner.post("/api/assistant/owner/confirm", json=confirm)).status_code == 409
+            provider.assert_awaited_once()
+            receipt = await dot.post("/api/assistant/receipt", json=ref)
+            assert receipt.json() == {"state": "ready", "pay_url": payment_link, "expires_at": end}
+            assert (await intruder.post("/api/assistant/receipt", json=ref)).status_code == 401
+    finally:
+        await engine.dispose()

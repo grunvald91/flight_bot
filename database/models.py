@@ -206,3 +206,40 @@ class GroundSearchHistory(Base):
     destination: Mapped[str] = mapped_column(String(120), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     __table_args__ = (Index("ix_ground_history_owner_mode", "user_id", "transport", "created_at"),)
+
+
+class AssistantBrowserGrant(Base):
+    """Only token digests and the account that approved checkout; no passenger details."""
+
+    __tablename__ = "assistant_browser_grants"
+
+    browser_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    approval_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
+    scope: Mapped[str] = mapped_column(String(40), nullable=False, default="prepare_passenger_checkout")
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+
+class AssistantFlightQuote(Base):
+    """Server-sourced flight selection, with no passenger data."""
+    __tablename__ = "assistant_flight_quotes"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    browser_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    launch_id: Mapped[int | None] = mapped_column(Integer, nullable=True, unique=True)
+    receipt_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+
+class AssistantOwnerReviewGrant(Base):
+    """The owner can review a quote independently of the assistant browser."""
+    __tablename__ = "assistant_owner_review_grants"
+
+    browser_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    invitation_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    session_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

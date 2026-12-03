@@ -4,10 +4,12 @@ import os
 
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
+from bot.config import PASSENGER_WEBAPP_URL
+from bot.services.assistant_pairing import AssistantPairing, pairing_bot_username
 from bot.keyboards.common_kb import (main_menu_keyboard, cheap_menu_keyboard, more_menu_keyboard, search_input_keyboard, trip_menu_keyboard)
 from database.database import async_session_maker
 from database.models import User
@@ -50,8 +52,76 @@ GUIDE_SECTIONS = (
 )
 
 
+assistant_pairing = AssistantPairing(async_session_maker)
+
+
+async def _start_assistant_pairing(message: Message, approval: str) -> None:
+    if message.chat.type != "private":
+        return
+    from bot.handlers.admin import ADMIN_IDS
+    if not pairing_bot_username() or not message.from_user or message.from_user.id not in ADMIN_IDS:
+        await message.answer("Подключение помощника пока недоступно для этого аккаунта.")
+        return
+    code = await assistant_pairing.approval_preview(approval)
+    if code is None:
+        await message.answer("Код истёк или уже использован. Запросите новый в том же браузере.")
+        return
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Разрешить", callback_data=f"assistant:allow:{approval}")
+    ]])
+    await message.answer(
+        f"Подключить браузер помощника? Код: <code>{code}</code>. "
+        "Сверьте его с кодом в браузере, который вы сами открыли. "
+        "Разрешение действует 14 дней: только подготовка оплаты, без чтения паспорта и списаний. "
+        "Отзыв: /disconnect_assistant.",
+        reply_markup=keyboard,
+    )
+
+
+@router.callback_query(F.data.startswith("assistant:allow:"))
+async def confirm_assistant_pairing(callback: CallbackQuery):
+    from bot.handlers.admin import ADMIN_IDS
+    if (
+        not isinstance(callback.message, Message)
+        or callback.message.chat.type != "private"
+        or callback.message.chat.id != callback.from_user.id
+        or callback.from_user.id not in ADMIN_IDS
+        or not pairing_bot_username()
+    ):
+        await callback.answer("Подключение недоступно", show_alert=True)
+        return
+    approval = callback.data.removeprefix("assistant:allow:")
+    invitation = await assistant_pairing.approve_for_owner_browser(approval, callback.from_user.id)
+    await callback.answer("Браузер подключён" if invitation else "Запрос истёк или уже использован", show_alert=True)
+    if invitation:
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="Открыть личное подтверждение",
+                url=f"{PASSENGER_WEBAPP_URL}/assistant/review#invite={invitation}",
+            )
+        ]])
+        await callback.message.edit_text(
+            "Браузер помощника подключён. Теперь один раз откройте личное подтверждение на своём устройстве. "
+            "Не пересылайте эту ссылку и не открывайте её в браузере помощника. Она действует 10 минут. "
+            "Отозвать доступ: /disconnect_assistant.",
+            reply_markup=keyboard,
+        )
+
+
+
+@router.message(Command("disconnect_assistant"))
+async def revoke_assistant_pairing(message: Message):
+    if message.chat.type == "private" and message.from_user:
+        count = await assistant_pairing.revoke_owner(message.from_user.id)
+        await message.answer("Доступ помощника отозван." if count else "Подключённых браузеров нет.")
+
+
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].startswith("ap_"):
+        await _start_assistant_pairing(message, parts[1][3:])
+        return
     await state.clear()
     await _ensure_user(message.from_user.id, message.from_user.username, message.from_user.first_name)
 
@@ -301,3 +371,4 @@ async def _ensure_user(telegram_id: int, username: str | None, first_name: str |
                 await session.commit()
     except Exception as e:
         logger.error("Failed to ensure user: %s", e)
+
