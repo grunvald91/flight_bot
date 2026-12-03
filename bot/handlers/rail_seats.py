@@ -1,6 +1,7 @@
 """Private, read-only rail seat selector; cart link only after explicit seat/fare choice."""
 import html
 import logging
+from datetime import datetime
 from aiogram import F, Router
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile, InputMediaPhoto
 from bot.services.tutu_mcp import tutu_mcp, SearchResultCache
@@ -30,6 +31,12 @@ def _owned(cb,key):
         return None
     if s.get("message_id")!=msg.message_id:
         return None
+    try:
+        departure=datetime.fromisoformat(s["details"]["departure_at"])
+        if departure <= datetime.now(departure.tzinfo):
+            return None
+    except (ValueError,TypeError,KeyError):
+        return None
     markup=msg.reply_markup
     if not markup or not any(b.callback_data==cb.data for row in markup.inline_keyboard for b in row):
         return None
@@ -45,6 +52,14 @@ def _header(s):
 
 async def _show(cb,s,text,rows,diagram=None):
     msg=cb.message
+    # A new opaque key for each screen prevents old button presses from toggling a different seat.
+    old_key=s.get('key')
+    next_key=sessions.put(s)
+    for row in rows:
+        for b in row:
+            if b.callback_data and b.callback_data.startswith('rs:'):
+                _,_,action,arg=b.callback_data.split(':',3)
+                b.callback_data=f'rs:{next_key}:{action}:{arg}'
     markup=keyboard(rows)
     new=None
     if diagram:
@@ -63,6 +78,9 @@ async def _show(cb,s,text,rows,diagram=None):
     if new is None:
         new=await replace_text(msg,text,reply_markup=markup,disable_web_page_preview=True)
     s["message_id"]=new.message_id
+    s["key"]=next_key
+    if old_key:
+        sessions.discard(old_key)
 
 
 async def _cars(cb,key,s,page=0):
@@ -113,6 +131,7 @@ async def start_rail_selection(cb,ground_key,ground,index):
        "origin":meta["origin"],"destination":meta["destination"],"message_id":cb.message.message_id,
        "selected":[],"car":None,"groups":[]}
     key=sessions.put(s)
+    s["key"]=key
     await _cars(cb,key,s)
 
 
@@ -171,6 +190,7 @@ async def _confirm(cb,key,s,fare):
     if len(selected)!=s["count"] or fare not in totals:
         raise ValueError("Fare unavailable")
     s["fare"]=fare
+    s["confirmed_price"]=totals[fare]
     text=_header(s)+f"<b>Проверьте выбор</b>\nВагон {html.escape(str(car['car_number']))}\nМеста: {html.escape(', '.join(selected))}\n{FARES[fare]}\nОриентировочно {totals[fare]:.2f} ₽ за выбранные взрослые места.\nИтоговая цена в корзине. Бронь и оплата ещё не выполнены."
     await _show(cb,s,text,[[btn("Подтвердить места и открыть Туту",f"rs:{key}:confirm:0")],[btn("Изменить места",f"rs:{key}:page:0")]])
     s["ground_meta"]["message_id"]=s["message_id"]
@@ -181,15 +201,16 @@ async def _checkout(cb,key,s):
     car=await _load_car(s,str(s["car"]["car_number"]))
     selected=s["selected"]
     fare=s.get("fare")
-    if len(selected)!=s["count"] or fare not in common_fares(car,selected):
+    totals=common_fares(car,selected)
+    if len(selected)!=s["count"] or fare not in totals or totals[fare]!=s.get("confirmed_price"):
         s["car"]=car
         s["selected"]=[n for n in selected if n in available_seats(car)]
         await _seats(cb,key,s)
-        await cb.message.answer("Доступность или тариф изменились. Проверьте выбор заново.")
+        await cb.message.answer("Доступность, цена или тариф изменились. Проверьте выбор заново.")
         return
     ref=s["checkout"]
     if not all(ref.get(k) for k in ("segment_hash","offer_hash")):
-        await cb.message.answer("Туту не вернул данные для передачи выбранных мест. Оформите их вручную на сайте.")
+        await cb.message.answer("Туту не вернул данные для передачи выбранных мест. Вернитесь к списку поездов и откройте оформление на сайте.")
         return
     result=await tutu_mcp.create_checkout_link({**ref,"car_number":str(car["car_number"]),
                                                "seat_numbers":selected,"fare_type":fare})
@@ -221,13 +242,13 @@ async def rail_action(cb):
     try:
         if action=="cars":
             await _cars(cb,key,s,int(arg))
-        elif action=="car":
+        elif action=="car" and arg.isdecimal() and int(arg)<len(s["cars"]):
             s["car"]=await _load_car(s,s["cars"][int(arg)]["number"])
             s["selected"]=[]
             await _seats(cb,key,s)
         elif action=="near" and 2<=s["count"]<=6:
             await _groups(cb,key,s)
-        elif action=="group":
+        elif action=="group" and arg.isdecimal() and int(arg)<len(s["groups"]):
             g=s["groups"][int(arg)]
             car=await _load_car(s,g["car"])
             s["car"]=car
@@ -236,6 +257,8 @@ async def rail_action(cb):
         elif action=="seat":
             nums=sorted(available_seats(s["car"]),key=lambda n:(not n.isdecimal(),int(n) if n.isdecimal() else n))
             i=int(arg)
+            if not 0<=i<len(nums):
+                raise ValueError("Seat unavailable")
             n=nums[i]
             if n in s["selected"]:
                 s["selected"].remove(n)
