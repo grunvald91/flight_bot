@@ -29,9 +29,10 @@ _PART_FIELDS = (
 )
 _SUMMARY_FIELDS = (
     "from", "to", "departure_at", "arrival_at", "price_amount",
-    "price_currency", "service_class",
+    "price_currency", "service_class", "fare_family", "baggage", "return_departure_at",
+    "return_arrival_at", "self_transfer", "domestic_ru",
 )
-_SEGMENT_FIELDS = ("from", "to", "departure_at", "arrival_at", "flight", "carrier")
+_SEGMENT_FIELDS = ("from", "to", "departure_at", "arrival_at", "flight", "carrier", "from_geo_point_id", "to_geo_point_id")
 _SENSITIVE_KEYS = frozenset(("passport", "passport_number", "document", "document_number",
                              "birth_date", "first_name", "last_name", "email", "phone",
                              "contact", "passenger_name", "passenger_data"))
@@ -81,6 +82,9 @@ def _offer_summary(summary: dict) -> dict:
     if not isinstance(summary, dict):
         return {}
     result = {name: _scalar(summary[name]) for name in _SUMMARY_FIELDS if name in summary}
+    conditions=summary.get("fare_conditions")
+    if isinstance(conditions,dict):
+        result["fare_conditions"]={k:_redact_sensitive(v) for k,v in conditions.items() if k in ("fare_family","refundable","changeable","baggage","cabin_baggage")}
     result["segments"] = [
         {name: _scalar(segment[name]) for name in _SEGMENT_FIELDS if name in segment}
         for segment in summary.get("segments", []) if isinstance(segment, dict)
