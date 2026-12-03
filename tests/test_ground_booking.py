@@ -1,0 +1,88 @@
+"""Offline ground checkout: no real passenger data or provider mutation."""
+from datetime import date,timedelta
+from unittest.mock import AsyncMock
+import pytest
+from fastapi import HTTPException
+from bot import passenger_web as web
+from bot.services.ground_booking import bus_payload,rail_payload,checked_ground_payload
+from bot.services.passenger_profile_store import _checkout_hash
+from bot.services.passenger_crypto import ProfileCrypto
+from bot.services.tutu_mcp import TutuMCPClient,CheckoutNotSent
+
+DAY=(date.today()+timedelta(days=30)).isoformat()
+DEP=DAY+"T10:00:00+03:00"
+ARR=DAY+"T12:00:00+03:00"
+
+def payload(mode):
+    if mode=="bus":
+        ref={"offer_hash":"synthetic","departure_id":1,"arrival_id":2,"departure_at":DEP,"passengers":1,"passengers_adult":1,"passengers_child":0}
+        item={"checkout_ref":ref,"price":{"amount":1000,"currency":"RUB"},"legs":[{"segments":[{"from":"A","to":"B","carrier":"TEST","voyage_no":"TEST-1","departure_at":DEP,"arrival_at":ARR}]}]}
+        return bus_payload(item,{"party":{"adults":1,"children":0,"infants":0}})
+    ref={"offer_hash":"synthetic","segment_hash":"synthetic","train_number":"TEST","departure_at":DEP,"departure_geo_point_id":1,"arrival_geo_point_id":2,"departure_station_code":"1","arrival_station_code":"2"}
+    details={**ref,"arrival_at":ARR}
+    return rail_payload({"count":1,"checkout":ref,"details":details,"car":{"car_number":"5"},"selected":["12"],"fare":"REFUNDABLE","confirmed_price":"1000","origin":"A","destination":"B"})
+
+@pytest.mark.parametrize("mode",["rail","bus"])
+def test_ground_summary_and_duplicate_guard(mode):
+    p=payload(mode)
+    ref=checked_ground_payload(p)
+    assert p["offer_summary"]["price_preliminary"] is True
+    assert ref["departure_at"]==DEP
+    first=_checkout_hash(p)
+    if mode=="rail":
+        p["checkout_ref"]["seat_numbers"]=["13"]
+        p["offer_summary"]["seat_numbers"]=["13"]
+        assert _checkout_hash(p)==first
+        p["offer_summary"]["seat_numbers"]=["14"]
+        with pytest.raises(ValueError):
+            checked_ground_payload(p)
+    else:
+        p["checkout_ref"]["passengers"]=2
+        with pytest.raises(ValueError):
+            checked_ground_payload(p)
+
+@pytest.mark.asyncio
+async def test_mcp_exactly_one_source():
+    c=TutuMCPClient()
+    c._call=AsyncMock(return_value={})
+    with pytest.raises(CheckoutNotSent):
+        await c.register_checkout_passengers(passengers=[],customer={},avia_offer={"a":1},bus_offer={"b":2})
+    c._call.assert_not_called()
+    await c.register_checkout_passengers(passengers=[],customer={},rail_offer={"a":1})
+    c._call.assert_awaited_once_with("register_checkout_passengers",{"passengers":[],"customer":{},"rail_offer":{"a":1}})
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode",["rail","bus"])
+async def test_prepare_confirm_ground_keeps_document_spelling(monkeypatch,mode):
+    profile=web._validated_profile(web.ProfileInput(first_name="ТЕСТ",last_name="ПАССАЖИР",birthday="1990-01-01",
+        sex="MALE",document_type="RUSSIAN_PASSPORT",document_number="0000000000",
+        email="synthetic@example.invalid",phone="+79990001122",storage_consent=True))
+    collection=web._pack_profiles({"test":profile})
+    p=payload(mode)
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":p}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"t"*32))
+    monkeypatch.setattr(web,"_rate_limit",lambda *a:None)
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    monkeypatch.setattr(web,"_recheck_ground",AsyncMock())
+    state={}
+    async def prepare(launch,owner,fingerprint,version,token_hash):
+        state.update(fingerprint=fingerprint,version=version,token_hash=token_hash)
+        return True
+    async def begin(launch,owner,token,fingerprint,version):
+        return state["fingerprint"]==fingerprint and state["version"]==version and state["token_hash"]==web.hashlib_sha256(token)
+    monkeypatch.setattr(web,"prepare_booking",prepare)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    monkeypatch.setattr(web,"finish_booking",AsyncMock())
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    result=await web.api_prepare_booking(web.BookingPrepare(profile_id="test",review_full=True,expected_version=1),None)
+    assert result["review"]["first_name"]=="ТЕСТ"
+    provider.assert_not_awaited()
+    data={"profile_id":"test","reviewed_full":True,"confirmation_token":result["confirmation_token"]}
+    with pytest.raises(HTTPException):
+        await web.api_confirm_booking(web.BookingConfirmation(**data,confirmed=False),None)
+    provider.assert_not_awaited()
+    await web.api_confirm_booking(web.BookingConfirmation(**data,confirmed=True),None)
+    provider.assert_awaited_once_with(passengers=[{**profile["passenger"],"voyager_type":"ADULT"}],customer=profile["customer"],**{mode+"_offer":p["checkout_ref"]})
