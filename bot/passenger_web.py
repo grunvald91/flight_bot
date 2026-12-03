@@ -556,6 +556,8 @@ def _avia_category(age):
 
 
 def _safe_avia_offer(checkout_ref: dict, *, group=False) -> dict:
+    if not isinstance(checkout_ref,dict) or (checkout_ref.get("product_type") or checkout_ref.get("transport") or "avia")!="avia":
+        raise HTTPException(409,"Некорректное предложение авиабилета.")
     if (checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or checkout_ref.get("return_departure_at") or checkout_ref.get("is_round_trip")) and not group:
         raise HTTPException(409,"Для сложного маршрута требуется полная сверка всех сегментов.")
     if checkout_ref.get("is_round_trip") and not checkout_ref.get("return_departure_at"):
@@ -567,7 +569,7 @@ def _safe_avia_offer(checkout_ref: dict, *, group=False) -> dict:
     }
     clean = {key: value for key, value in checkout_ref.items() if key in allowed and value is not None}
     required = {"offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at"}
-    if not required.issubset(clean):
+    if not required.issubset(clean) or any(not clean.get(k) for k in required) or not isinstance(clean["offer_hash"],(str,dict)) or any(type(clean[k]) not in (str,int) for k in ("departure_geo_city_id","arrival_geo_city_id")) or not isinstance(clean["departure_at"],str):
         raise HTTPException(409, "Предложение не содержит данных для безопасного оформления")
     try:
         counts=avia_party_counts(clean)
@@ -654,7 +656,7 @@ def _group_avia_selection(collection,data,payload):
             raise ValueError("Invalid trip")
         if not summary["segments"] or any(not all(seg.get(k) not in (None,"","—") for k in ("from","to","flight","departure_at","arrival_at")) for seg in summary["segments"]):
             raise ValueError("Incomplete segments")
-        if (payload["checkout_ref"].get("is_multi_pnr") or payload["checkout_ref"].get("checkout_parts")) and (summary.get("self_transfer") is not True or len(summary["segments"])<2):
+        if (payload["checkout_ref"].get("is_multi_pnr") or payload["checkout_ref"].get("checkout_parts") or summary.get("self_transfer")) and (summary.get("self_transfer") is not True or len(summary["segments"])<2):
             raise ValueError("Missing self-transfer review")
         if ref.get("return_departure_at") and (summary.get("return_departure_at")!=ref["return_departure_at"] or len(summary["segments"])<2 or not any(seg["departure_at"]==ref["return_departure_at"] for seg in summary["segments"][1:])):
             raise ValueError("Missing return review")
@@ -676,7 +678,7 @@ def _booking_selection(collection, data, payload):
     else:
         count=sum(avia_party_counts(_safe_avia_offer(payload.get("checkout_ref") or {},group=True)))
         raw_ref=payload.get("checkout_ref") or {}
-        if count>1 or raw_ref.get("is_multi_pnr") or raw_ref.get("checkout_parts") or raw_ref.get("return_departure_at"):
+        if count>1 or raw_ref.get("is_multi_pnr") or raw_ref.get("checkout_parts") or raw_ref.get("return_departure_at") or (payload.get("offer_summary") or {}).get("self_transfer"):
             return _group_avia_selection(collection,data,payload)
     infant=data.rail_infant
     if infant:
@@ -995,6 +997,16 @@ async def api_booking_site_link(request: Request):
         _safe_avia_offer(ref,group=True)
     try:
         result = await tutu_mcp.create_checkout_link(ref)
+        if result.get("kind")=="deeplink_parts":
+            parts=result.get("checkout_parts") or []
+            if not isinstance(parts,list) or len(parts)<2:
+                raise ValueError("Incomplete separate-ticket links")
+            links=[]
+            for i,part in enumerate(parts,1):
+                url=_validate_payment_url(str(part.get("checkout_url") or ""))
+                route=" → ".join(str(part.get(k) or "").strip() for k in ("from","to")) if part.get("from") and part.get("to") else ""
+                links.append({"url":url,"label":f"Билет {i} из {len(parts)}"+(" · "+route[:180] if route else "")})
+            return {"parts":links,"self_transfer":True}
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
     except Exception:
         raise HTTPException(502, "Не удалось получить ссылку. Повторите поиск.") from None
