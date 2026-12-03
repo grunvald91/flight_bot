@@ -535,7 +535,7 @@ def test_missing_latin_names_block_before_preparing_or_invoking_provider(monkeyp
 
 @pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
 def test_previous_unknown_can_be_reopened_and_recovered_only_by_owner(monkeypatch):
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
     from sqlalchemy import update, select
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
     from database.models import Base, PassengerWebLaunch
@@ -557,7 +557,7 @@ def test_previous_unknown_can_be_reopened_and_recovered_only_by_owner(monkeypatc
             first=await launch(owner,"d")
             async with sessions() as db:
                 await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==first).values(
-                    checkout_state="UNKNOWN",booking_attempted_at=datetime.utcnow()-timedelta(minutes=5)))
+                    checkout_state="UNKNOWN",booking_attempted_at=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(minutes=5)))
                 await db.commit()
             second=await launch(owner,"e")
             outsider=await launch(owner+1,"f")
@@ -617,8 +617,9 @@ def test_child_birth_certificate_profile_roundtrip_and_single_checkout_guard():
     assert "voyager_type" not in child["passenger"]
     assert web._mask_profile(child)["single_booking_supported"] is False
     web._validate_saved_profile(child)
-    with pytest.raises(web.HTTPException, match=""):
+    with pytest.raises(web.HTTPException) as exc:
         web._validate_air_passenger(child, {})
+    assert exc.value.status_code == 409
     for invalid in ("II-MY-123456", "II-МЮ-12345", "II-МЮ-1234567", "1234567890"):
         with pytest.raises(web.HTTPException):
             saved_profile(first_name="Анна",last_name="Петрова",middle_name="Ивановна",
@@ -771,11 +772,11 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
             assert session and session["purpose"]=="party"
             # The launch token may expire after exchange; the authenticated
             # 15-minute session, rather than the launch expiry, is authoritative.
-            from datetime import datetime
+            from datetime import datetime, timezone
             from sqlalchemy import update
             from database.models import PassengerWebLaunch
             async with sessions() as db:
-                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==session["launch_id"]).values(expires_at=datetime.utcnow()-timedelta(seconds=1)))
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==session["launch_id"]).values(expires_at=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(seconds=1)))
                 await db.commit()
             await store.purge_expired_web_data()
             assert await store.authenticate_web_session("party-test-session") is not None
@@ -792,7 +793,7 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
             assert expired_session
             assert await store.save_party_counts(owner,expired_session["launch_id"],version,counts)
             async with sessions() as db:
-                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==expired_session["launch_id"]).values(session_expires_at=datetime.utcnow()-timedelta(seconds=1)))
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==expired_session["launch_id"]).values(session_expires_at=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(seconds=1)))
                 await db.commit()
             await store.purge_expired_web_data()
             async with sessions() as db:
