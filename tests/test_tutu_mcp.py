@@ -45,9 +45,9 @@ class TutuMCPTests(unittest.TestCase):
 
     def test_sort_modes_and_carousel_callbacks(self):
         offers = [
-            {"offer_id": "exp-direct", "price": {"amount": 200}, "legs": [{"segments": [{}]}]},
-            {"offer_id": "cheap-stop", "price": {"amount": 100}, "legs": [{"segments": [{}, {}]}]},
-            {"offer_id": "cheap-direct", "price": {"amount": 100}, "legs": [{"segments": [{}]}]},
+            {"offer_id": "exp-direct", "price": {"amount": 200}, "legs": [{"segments": [{"voyage_no":"TEST1"}]}]},
+            {"offer_id": "cheap-stop", "price": {"amount": 100}, "legs": [{"segments": [{"voyage_no":"TEST1"}, {"voyage_no":"TEST2"}]}]},
+            {"offer_id": "cheap-direct", "price": {"amount": 100}, "legs": [{"segments": [{"voyage_no":"TEST1"}]}]},
         ]
         self.assertEqual(
             [x["offer_id"] for x in _sort_offers(offers, "price")],
