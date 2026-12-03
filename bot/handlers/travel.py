@@ -1145,6 +1145,9 @@ def _owned_ground(callback,key):
     data=tutu_search_cache.get(key)
     meta=(data or {}).get("meta") or {}
     message_id=meta.get("message_id")
+    markup=getattr(callback.message,"reply_markup",None)
+    if markup is not None and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        return None
     return data if (meta.get("owner_id")==callback.from_user.id and meta.get("chat_id")==callback.message.chat.id
                     and meta.get("mode") in GROUND_MODES and
                     (message_id is None or message_id==getattr(callback.message,"message_id",None))) else None
@@ -1193,7 +1196,7 @@ async def ground_buy(callback: CallbackQuery):
             payload=bus_payload(item,data["meta"])
             token=await create_web_launch(callback.from_user.id,"booking",payload=payload)
             await callback.message.answer(
-                "Проверьте пассажира и рейс в защищённой форме. Автооформление автобуса не выбирает конкретное место; для выбора места откройте сайт Туту.",
+                "Проверьте пассажиров и рейс в защищённой форме. Автооформление автобуса не выбирает конкретное место; для выбора места откройте сайт Туту.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="Оформить с профилем",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={quote(token,safe='')}"))],
                     [InlineKeyboardButton(text="Оформить на сайте",callback_data=f"groundsite:{parts[1]}:{parts[2]}")],
