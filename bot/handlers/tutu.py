@@ -1,7 +1,7 @@
 import html
 import logging
 import math
-from datetime import datetime
+from datetime import date, datetime
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -23,7 +23,7 @@ from bot.widgets.offers import send_offers_widget
 from bot.states.search import TutuSearchStates
 from bot.keyboards.calendar_kb import calendar_keyboard
 from bot.keyboards.common_kb import search_input_keyboard
-from bot.utils.formatters import format_price
+from bot.utils.formatters import format_price, format_date_short
 from bot.utils.parsers import _parse_date
 
 logger = logging.getLogger(__name__)
@@ -198,6 +198,12 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
                  else city_resolver.resolve(value) for value in (origin, destination)]
         if all(isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code) for code in codes) and codes[0] != codes[1]:
             await save_air_route_search(scope["owner_id"], *codes, departure_date, total)
+    if compare_url and getattr(message.chat, "type", None) == "private" and scope["owner_id"] == scope["chat_id"]:
+        from bot.services.aviasales_api import aviasales_api
+        from bot.services.search_orchestrator import ticket_context, nearby_flight_prices
+        if re.fullmatch(r"[A-Z]{3}", origin) and re.fullmatch(r"[A-Z]{3}", destination):
+            ctx = ticket_context(scope["owner_id"], scope["chat_id"], "avia", origin, destination, departure_date, party)
+            payload["meta"]["nearby"] = await nearby_flight_prices(ctx, aviasales_api)
     search_key = tutu_search_cache.put(payload)
     archive_saved = True
     try:
@@ -205,7 +211,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             "offers": offers,
             "booking_summaries": [_booking_summary(offer) for offer in offers],
             "meta": {"origin": origin, "destination": destination, "compare_fares": compare_url, "departure_date": departure_date,
-                     "kind": "tutu", "party":party, **scope},
+                     "kind": "tutu", "party":party, "nearby":payload["meta"].get("nearby", []), **scope},
         })
     except Exception:
         archive_saved = False
@@ -228,12 +234,12 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         return True
     booking_url = await _direct_booking_url(ordered[0], scope["owner_id"], message.chat)
     await publish(
-        heading + "\n\n" + _format_carousel_card(ordered[0], 0, len(ordered), "stops")
+        heading + "\n\n" + _date_context_text(payload["meta"]) + _format_carousel_card(ordered[0], 0, len(ordered), "stops")
         + ("\n⚠️ Не удалось сохранить результат; кнопка может перестать работать после перезапуска."
            if not archive_saved else ""),
         disable_web_page_preview=True,
         reply_markup=_carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url,
-                                        compare_fares=compare_url),
+                                        compare_fares=compare_url, nearby=_nearby_rows(payload["meta"])),
     )
     return True
 
@@ -301,7 +307,7 @@ async def _show_carousel_page(
         await callback.answer("Варианты не найдены", show_alert=True)
         return
     index = max(0, min(index, len(offers) - 1))
-    card = _format_carousel_card(offers[index], index, len(offers), sort_mode)
+    card = _date_context_text(payload.get("meta") or {}) + _format_carousel_card(offers[index], index, len(offers), sort_mode)
     party=(payload.get("meta") or {}).get("party")
     if party:
         card += f"\nЦена за группу: взрослых {party['adults']}, детей {party['children']}, младенцев {party['infants']}."
@@ -312,7 +318,8 @@ async def _show_carousel_page(
         card,
         disable_web_page_preview=True,
         reply_markup=_carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url,
-                                        compare_fares=bool((payload.get("meta") or {}).get("compare_fares"))),
+                                        compare_fares=bool((payload.get("meta") or {}).get("compare_fares")),
+                                        nearby=_nearby_rows(payload.get("meta") or {})),
     )
     await callback.answer()
 
@@ -407,7 +414,7 @@ def _carousel_keyboard(
     offers: list[dict],
     index: int,
     sort_mode: str,
-    *, booking_url: str | None = None, compare_fares: bool = False,
+    *, booking_url: str | None = None, compare_fares: bool = False, nearby=(),
 ) -> InlineKeyboardMarkup:
     offer = offers[index]
     rows: list[list[InlineKeyboardButton]] = []
@@ -446,6 +453,8 @@ def _carousel_keyboard(
         ),
     ])
 
+    if nearby:
+        rows.append([InlineKeyboardButton(text=f"{format_date_short(day)} · {price}", callback_data=f"tutudate:{search_key}:{day}") for day, price in nearby])
     if compare_fares:
         rows.append([InlineKeyboardButton(text="Сравнить цены на Aviasales", callback_data=f"tutufare:{search_key}")])
     from bot.handlers.travel import _ground_url
@@ -727,3 +736,65 @@ async def cb_compare_aviasales(callback: CallbackQuery):
     from bot.handlers.search import _do_search
     await _do_search(callback.message, meta["origin"], meta["destination"], meta["departure_date"],
                      owner_id=callback.from_user.id, replace=True, prefer_tutu=False)
+
+
+def _nearby_rows(meta):
+    from decimal import Decimal, InvalidOperation
+    if meta.get("party") != {"adults":1,"children":0,"infants":0}:
+        return []
+    try:
+        anchor = date.fromisoformat(meta["departure_date"])
+    except (ValueError, KeyError, TypeError):
+        return []
+    result = {}
+    for row in meta.get("nearby") or []:
+        try:
+            day = date.fromisoformat(row["day"])
+            if day < date.today() or abs((day-anchor).days) != 1:
+                continue
+            raw = row.get("price")
+            value = Decimal(str(raw)) if raw is not None else None
+            if value is not None and (not value.is_finite() or not 0 < value <= 10_000_000):
+                continue
+            result[day.isoformat()] = format_price(math.ceil(value)).replace("руб.", "₽") if value is not None else "—"
+        except (ValueError, KeyError, TypeError, InvalidOperation):
+            continue
+    return sorted(result.items())
+
+
+def _date_context_text(meta):
+    try:
+        selected = date.fromisoformat(meta["departure_date"])
+    except (ValueError, KeyError, TypeError):
+        return ""
+    text = f"<b>📅 {selected:%d.%m.%Y}</b> · выбранная дата\n"
+    if _nearby_rows(meta):
+        text += "<i>Соседние даты: ориентировочные цены Aviasales за 1 взрослого; — нет данных.</i>\n"
+    return text + "\n"
+
+
+@router.callback_query(F.data.startswith("tutudate:"))
+async def cb_tutu_date(callback: CallbackQuery, state: FSMContext):
+    parts = (callback.data or "").split(":")
+    if len(parts) != 3 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", parts[1]):
+        await callback.answer("Дата недоступна.", show_alert=True)
+        return
+    _, key, day = parts
+    message = callback.message
+    payload = tutu_search_cache.get(key) or discovery_archive.get(key)
+    meta = (payload or {}).get("meta") or {}
+    if (not message or message.chat.type != "private" or meta.get("kind") != "tutu"
+            or callback.from_user.id != meta.get("owner_id") or message.chat.id != meta.get("chat_id")
+            or day not in dict(_nearby_rows(meta))):
+        await callback.answer("Поиск недоступен. Начните новый.", show_alert=True)
+        return
+    markup = getattr(message, "reply_markup", None)
+    if not markup or not any(b.callback_data == callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    from bot.handlers.search import _do_search
+    await _do_search(message, meta["origin"], meta["destination"], day,
+                     owner_id=callback.from_user.id, replace=True, prefer_tutu=True,
+                     party={"adults":1,"children":0,"infants":0})
