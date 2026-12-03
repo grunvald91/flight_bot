@@ -601,8 +601,14 @@ def _booking_selection(collection, data, payload):
     profiles=[_selected_profile(collection,key) for key in ids]
     if len({_person_key(key,p) for key,p in zip(ids,profiles)})!=count:
         raise HTTPException(422,"Выбран один человек с разными документами. Выберите разных пассажиров.")
+    documents=set()
     for profile in profiles:
         _validate_booking_passenger(profile,payload)
+        doc=profile["passenger"]["document"]
+        identity=(doc["document_type"], re.sub(r"[\s-]+","",doc["number"]).upper())
+        if identity in documents:
+            raise HTTPException(422,"Один документ выбран для нескольких пассажиров. Проверьте профили.")
+        documents.add(identity)
     snapshot={"product":mode,"offer":checked_ground_payload(payload),
               "summary":payload["offer_summary"],"passengers":[{**p["passenger"],"voyager_type":"ADULT"} for p in profiles],
               "customer":dict(profiles[0]["customer"])}
