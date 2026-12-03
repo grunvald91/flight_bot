@@ -342,25 +342,12 @@ def _sort_offers(offers: list[dict], sort_mode: str) -> list[dict]:
         except (AttributeError, TypeError, ValueError, OverflowError):
             return None
 
-    offers = [offer for offer in offers if isinstance(offer, dict) and price(offer) is not None]
-
-    if sort_mode == "stops":
-        return sorted(
-            offers,
-            key=lambda offer: (
-                _transfer_count(offer),
-                price(offer),
-                offer.get("departure_at") or "",
-            ),
-        )
-    return sorted(
-        offers,
-        key=lambda offer: (
-            price(offer),
-            _transfer_count(offer),
-            offer.get("departure_at") or "",
-        ),
-    )
+    from bot.services.results_controller import order_results
+    ranked = order_results(offers,
+        include=lambda offer: isinstance(offer, dict) and price(offer) is not None,
+        key=lambda offer: (_transfer_count(offer), price(offer), offer.get("departure_at") or "")
+            if sort_mode == "stops" else (price(offer), _transfer_count(offer), offer.get("departure_at") or ""))
+    return [offer for _, offer in ranked]
 
 
 def _format_carousel_card(offer: dict, index: int, total: int, sort_mode: str) -> str:
@@ -453,6 +440,7 @@ def _carousel_keyboard(
         ),
     ])
 
+    rows.append([InlineKeyboardButton(text="Все рейсы", callback_data=f"tutulist:{search_key}:{sort_mode}:{index // 8}")])
     if nearby:
         rows.append([InlineKeyboardButton(text=f"{format_date_short(day)} · {price}", callback_data=f"tutudate:{search_key}:{day}") for day, price in nearby])
     if compare_fares:
@@ -798,3 +786,69 @@ async def cb_tutu_date(callback: CallbackQuery, state: FSMContext):
     await _do_search(message, meta["origin"], meta["destination"], day,
                      owner_id=callback.from_user.id, replace=True, prefer_tutu=True,
                      party={"adults":1,"children":0,"infants":0})
+
+
+def _tutu_list_card(key, payload, sort_mode, page):
+    from bot.services.results_controller import result_page
+    from bot.utils.formatters import format_time
+    offers = _sort_offers(payload.get("offers") or [], sort_mode)
+    view = result_page(list(enumerate(offers)), page, 8)
+    meta = payload.get("meta") or {}
+    text = _date_context_text(meta) + f"<b>Все рейсы · {view.total}</b>\n"
+    if meta.get("party"):
+        party = meta["party"]
+        text += f"Цена за группу: {sum(party.values())} пасс.\n"
+    lines, buttons = [], []
+    for index, offer in view.items:
+        info = offer.get("price") or {}
+        price = format_price(math.ceil(float(info["amount"])))
+        dep = format_time(offer.get("departure_at"))
+        if not dep:
+            legs = offer.get("legs") or []
+            segments = legs[0].get("segments") or [] if legs and isinstance(legs[0], dict) else []
+            dep = format_time(segments[0].get("departure_at")) if segments and isinstance(segments[0], dict) else ""
+        count = _transfer_count(offer)
+        stops = "прямой" if count == 0 else f"пересадок: {count}" if count < 10**9 else "пересадки неизвестны"
+        lines.append(f"{index+1}. <b>{html.escape(price)}</b> · {html.escape(dep or 'время не указано')} · {stops}")
+        buttons.append(InlineKeyboardButton(text=str(index+1), callback_data=f"tutupage:{key}:{index}:{sort_mode}"))
+    rows = [buttons[i:i+4] for i in range(0,len(buttons),4)]
+    if view.pages > 1:
+        rows.append([
+            InlineKeyboardButton(text="‹", callback_data=f"tutulist:{key}:{sort_mode}:{view.page-1}" if view.page else "tutunoop"),
+            InlineKeyboardButton(text=f"{view.page+1}/{view.pages}", callback_data="tutunoop"),
+            InlineKeyboardButton(text="›", callback_data=f"tutulist:{key}:{sort_mode}:{view.page+1}" if view.page+1<view.pages else "tutunoop"),
+        ])
+    rows.append([InlineKeyboardButton(text=("✓ " if sort_mode==sort else "")+label, callback_data=f"tutulist:{key}:{sort}:0")
+                 for sort,label in (("price","По цене"),("stops","По пересадкам"))])
+    nearby = _nearby_rows(meta)
+    if nearby:
+        rows.append([InlineKeyboardButton(text=f"{format_date_short(day)} · {price}",callback_data=f"tutudate:{key}:{day}") for day,price in nearby])
+    rows.append([InlineKeyboardButton(text="Новый поиск",callback_data="menu:search")])
+    return text+"\n"+"\n".join(lines)+"\n\n<i>Цена на момент поиска; проверьте перед оплатой.</i>", InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data.startswith("tutulist:"))
+async def cb_tutu_list(callback: CallbackQuery):
+    parts = (callback.data or "").split(":")
+    if len(parts)!=4 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",parts[1]) or parts[2] not in ("price","stops") or not re.fullmatch(r"[0-9]{1,4}",parts[3]):
+        await callback.answer("Некорректная страница.", show_alert=True)
+        return
+    _, key, sort_mode, page = parts
+    payload = tutu_search_cache.get(key) or discovery_archive.get(key)
+    meta = (payload or {}).get("meta") or {}
+    message = callback.message
+    if not message or not payload or meta.get("kind") != "tutu" or meta.get("owner_id") != callback.from_user.id or meta.get("chat_id") != message.chat.id:
+        await callback.answer("Поиск недоступен.", show_alert=True)
+        return
+    markup = getattr(message,"reply_markup",None)
+    if not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.", show_alert=True)
+        return
+    text, markup = _tutu_list_card(key,payload,sort_mode,int(page))
+    await callback.answer()
+    from aiogram.exceptions import TelegramBadRequest
+    try:
+        await message.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc):
+            raise
