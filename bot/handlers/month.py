@@ -7,6 +7,7 @@
 """
 import html
 import logging
+import math
 import re
 import secrets
 from datetime import date, datetime, timedelta
@@ -318,7 +319,9 @@ async def _render(origin: str, destination: str, direct_only: bool, page: int) -
 # Native calendar: each button is a date, not a separate provider search.
 def _calendar_data(payload, direct):
     meta = payload["meta"]
-    fares = daily_fares(payload["options"], date.fromisoformat(meta["start"]), meta["days"],
+    options = [row for row in payload["options"] if isinstance(row, dict)
+               and row.get("origin") in (None, "", meta["origin"])]
+    fares = daily_fares(options, date.fromisoformat(meta["start"]), meta["days"],
                         direct_only=direct)
     return {day: {city: price for city, price in cities.items()
                   if (_is_country(meta["destination"]) and city_resolver.get_country_code(city) == meta["destination"])
@@ -340,13 +343,13 @@ def _calendar_view(key, payload, direct, mode, page):
               "— нет данных о цене, не означает отсутствие рейсов.")
     if best:
         day = best[0]
-        header += f"\n\n<b>От {format_price(min(fares[day].values()))} · {day:%d.%m}</b>"
+        header += f"\n\n<b>От {format_price(math.ceil(min(fares[day].values())))} · {day:%d.%m}</b>"
     else:
         header += "\n\nНет найденных цен для этого фильтра."
     buttons = []
     for day in days[page*size:(page+1)*size]:
         cities = fares[day]
-        price = format_price(min(cities.values())) if cities else "—"
+        price = format_price(math.ceil(min(cities.values()))) if cities else "—"
         action = f"{prefix}:day:{day.isoformat()}" if cities or not _is_country(meta["destination"]) else "mo:noop"
         buttons.append(InlineKeyboardButton(text=f"{day:%d.%m} · {price}", callback_data=action))
     width = 3 if mode == "cal" else 1
@@ -376,7 +379,7 @@ def _calendar_cities(key, direct, day, cities, page):
     pages = max(1, (len(codes) + size - 1) // size)
     page = max(0, min(page, pages-1))
     prefix = f"mc:{key}:{int(direct)}"
-    rows = [[InlineKeyboardButton(text=f"{city_resolver.get_city_name(city)} · {format_price(cities[city])}",
+    rows = [[InlineKeyboardButton(text=f"{city_resolver.get_city_name(city)} · {format_price(math.ceil(cities[city]))}",
                                  callback_data=f"{prefix}:city:{day.isoformat()}:{city}")]
             for city in codes[page*size:(page+1)*size]]
     nav = []
