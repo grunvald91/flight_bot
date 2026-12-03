@@ -1080,6 +1080,8 @@ def _ground_card(key,payload):
                       f"{price:,.2f} ₽".replace(",", " ") if price % 1 else _money(price))
         lines.extend([f"<b>{i+1}. {time} · {price_text}</b>",f"{_ground_label(first.get('from') or leg_from)} → {_ground_label(last.get('to') or leg_to)}",f"{_ground_label(number)} · {carrier}",""])
         url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
+        if mode=="railway" and item.get("details_ref"):
+            rows.append([InlineKeyboardButton(text=f"{i+1}. Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
         if item.get("checkout_ref") or url:
             label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
             rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
@@ -1409,6 +1411,8 @@ async def ground_view(callback: CallbackQuery):
     from bot.services.search_orchestrator import ticket_context
     item = data["offers"][index]
     rows = []
+    if meta["mode"]=="railway" and item.get("details_ref"):
+        rows.append([InlineKeyboardButton(text="Выбрать вагон и места",callback_data=f"railopen:{key}:{index}")])
     if item.get("checkout_ref") or _ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url")):
         rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить на Туту",callback_data=f"groundbuy:{key}:{index}")])
     rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
@@ -1436,3 +1440,22 @@ async def ground_list(callback: CallbackQuery):
     await callback.answer()
     current = await replace_text(callback.message,text,reply_markup=keyboard,disable_web_page_preview=True)
     data["meta"]["message_id"] = getattr(current,"message_id",data["meta"].get("message_id"))
+
+
+@router.callback_query(F.data.startswith("railopen:"))
+async def open_rail_seats(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=_owned_ground(callback,parts[1]) if len(parts)==3 else None
+    if not data or data["meta"]["mode"]!="railway" or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])>2 or int(parts[2])>=len(data["offers"]) or not _ground_day(data["meta"]["departure_date"]):
+        await callback.answer("Поезд недоступен. Повторите поиск.",show_alert=True)
+        return
+    markup=getattr(callback.message,"reply_markup",None)
+    if not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.",show_alert=True)
+        return
+    from bot.handlers.rail_seats import start_rail_selection
+    try:
+        await start_rail_selection(callback,parts[1],data,int(parts[2]))
+    except Exception:
+        logger.warning("Rail seat selection unavailable")
+        await callback.message.answer("Не удалось получить места. Попробуйте ещё раз или оформите на Туту.")
