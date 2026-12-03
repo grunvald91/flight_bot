@@ -1186,7 +1186,7 @@ async def ground_buy(callback: CallbackQuery):
         return
     item=data["offers"][int(parts[2])]
     await callback.answer()
-    if data["meta"]["mode"]=="bus":
+    if data["meta"]["mode"]=="bus" and (data["meta"].get("party") or {}).get("children",0)==0:
         try:
             from bot.services.ground_booking import bus_payload
             from bot.services.passenger_profile_store import create_web_launch
@@ -1220,7 +1220,8 @@ async def _ground_site_link(callback,data,item):
         await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
         return
     party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
-    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+    note=" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы." if data["meta"]["mode"]=="bus" and party.get("children",0)>0 else ""
+    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
 
 
 @router.callback_query(F.data.startswith("groundsite:"))
