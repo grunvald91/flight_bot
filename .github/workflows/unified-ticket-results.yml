@@ -8,6 +8,8 @@ on:
       - 'tests/test_unified_search.py'
       - 'tests/test_search_orchestrator.py'
       - 'tests/test_unified_navigation.py'
+      - 'tests/test_price_calendar.py'
+      - 'bot/services/price_calendar.py'
       - 'bot/keyboards/common_kb.py'
       - 'bot/services/tutu_mcp.py'
       - 'bot/services/search_orchestrator.py'
@@ -34,7 +36,7 @@ jobs:
           ADMIN_IDS: ""
         run: |
           python -m compileall -q bot database tests
-          python -m pytest -q tests/test_unified_search.py tests/test_search_orchestrator.py tests/test_compact_search.py tests/test_travel_planner.py tests/test_saved_passenger_checkout.py tests/test_unified_navigation.py tests/test_management_buttons.py
+          python -m pytest -q tests/test_unified_search.py tests/test_search_orchestrator.py tests/test_compact_search.py tests/test_travel_planner.py tests/test_saved_passenger_checkout.py tests/test_unified_navigation.py tests/test_management_buttons.py tests/test_price_calendar.py
   mcp-inventory:
     runs-on: ubuntu-latest
     timeout-minutes: 5
