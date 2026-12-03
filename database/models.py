@@ -206,3 +206,16 @@ class GroundSearchHistory(Base):
     destination: Mapped[str] = mapped_column(String(120), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     __table_args__ = (Index("ix_ground_history_owner_mode", "user_id", "transport", "created_at"),)
+
+
+class AssistantBrowserGrant(Base):
+    """Only token digests and the account that approved checkout; no passenger details."""
+
+    __tablename__ = "assistant_browser_grants"
+
+    browser_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    approval_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
+    scope: Mapped[str] = mapped_column(String(40), nullable=False, default="prepare_passenger_checkout")
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
