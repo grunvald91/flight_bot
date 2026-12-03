@@ -827,7 +827,12 @@ async def _recheck_group_avia(snapshot):
                 continue
             if any(current.get(k)!=ref.get(k) for k in ("departure_geo_city_id","arrival_geo_city_id","departure_at","service_class","return_departure_at")) or avia_party_counts(current)!=(a,c,i):
                 continue
-            now=_booking_summary(item)
+            try:
+                now=_booking_summary(item)
+            except (ValueError,TypeError,AttributeError,KeyError):
+                continue
+            if snapshot.get("birth_citizenship_confirmed") and now.get("domestic_ru") is not True:
+                continue
             if any(now.get(k)!=summary.get(k) for k in ("from","to","departure_at","arrival_at","segments","service_class","fare_family","baggage","price_currency","self_transfer","return_departure_at","return_arrival_at","fare_conditions")):
                 continue
             if current.get("offer_hash")!=ref.get("offer_hash") and not summary.get("fare_conditions"):
