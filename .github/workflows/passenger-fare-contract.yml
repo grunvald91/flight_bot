@@ -18,11 +18,21 @@ jobs:
       - run: |
           python - <<'PY'
           import asyncio,json
-          from bot.services.tutu_mcp import TutuMCPClient
+          from bot.services.tutu_mcp import TUTU_MCP_URL
+          from mcp import ClientSession
+          from mcp.client.streamable_http import streamable_http_client
           async def main():
-              client=TutuMCPClient()
-              for mode in ('rail','bus','avia'):
-                  result=await client._call(f'get_{mode}_instructions',{})
-                  print(mode,json.dumps(result,ensure_ascii=False))
+              async with streamable_http_client(TUTU_MCP_URL) as (read,write,_):
+                  async with ClientSession(read,write) as session:
+                      await session.initialize()
+                      for mode in ('rail','bus','avia'):
+                          result=await session.call_tool(f'get_{mode}_instructions',{})
+                          if result.isError:
+                              raise RuntimeError(f'{mode} instructions unavailable')
+                          print('MODE',mode)
+                          for item in result.content:
+                              if getattr(item,'text',None):
+                                  print(item.text)
+                          print('END MODE',mode)
           asyncio.run(main())
           PY
