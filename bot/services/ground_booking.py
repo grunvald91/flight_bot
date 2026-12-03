@@ -63,14 +63,17 @@ def bus_payload(item, meta):
         raise ValueError("One bus segment required")
     seg=segments[0]
     carrier=label(seg.get("carrier") or item.get("carrier"))
-    number=seg.get("voyage_no") or item.get("number")
+    number=seg.get("voyage_no") or item.get("number") or "Номер не указан"
     price=item.get("price") or {}
     origin=label(seg.get("from") or legs[0].get("from"))
     dest=label(seg.get("to") or legs[0].get("to"))
     arrival=seg.get("arrival_at") or item.get("arrival_at")
     if not (carrier and number and origin and dest and arrival and price.get("currency")=="RUB" and (seg.get("departure_at") or item.get("departure_at"))==ref["departure_at"]):
         raise ValueError("Incomplete bus summary")
-    return {"product":"bus","checkout_ref":ref,"offer_summary":{"product":"bus","passenger_count":ref["passengers"],"from":origin,"to":dest,"carrier":carrier,"service":str(number),"departure_at":ref["departure_at"],"arrival_at":arrival,"price_amount":_money(price.get("amount")),"price_currency":"RUB","price_preliminary":True}}
+    identity=bus_identity(item)
+    search_origin=meta.get("origin") or (item.get("checkout_ref") or {}).get("city_from")
+    search_destination=meta.get("destination") or (item.get("checkout_ref") or {}).get("city_to")
+    return {"product":"bus","checkout_ref":ref,"bus_identity":identity,"search_route":[search_origin,search_destination],"offer_summary":{"product":"bus","passenger_count":ref["passengers"],"from":origin,"to":dest,"carrier":carrier,"service":str(number),"departure_at":ref["departure_at"],"arrival_at":arrival,"price_amount":_money(price.get("amount")),"price_currency":"RUB","price_preliminary":True}}
 
 
 def rail_payload(s):
@@ -110,3 +113,69 @@ def checked_ground_payload(payload):
 def ground_count(payload):
     ref=checked_ground_payload(payload)
     return len(ref["seat_numbers"]) if payload["product"]=="rail" else ref["passengers"]
+
+
+def bus_identity(item):
+    """Stable bus identity: route IDs alone identify a route, not a departure."""
+    ref=item.get("checkout_ref") or {}
+    legs=item.get("legs") or []
+    if len(legs)!=1 or not isinstance(legs[0],dict):
+        raise ValueError("Incomplete bus itinerary")
+    segments=legs[0].get("segments") or []
+    if len(segments)!=1 or not isinstance(segments[0],dict):
+        raise ValueError("Incomplete bus segment")
+    seg=segments[0]
+    identity={k:str(ref[k]) for k in ("departure_id","arrival_id","departure_at")}
+    for key,source in (("departure_stop_id","from_geo_point_id"),("arrival_stop_id","to_geo_point_id")):
+        value=ref.get(key)
+        other=seg.get(source)
+        if value is not None and other is not None and str(value)!=str(other):
+            raise ValueError("Bus stop mismatch")
+        identity[key]=str(value if value is not None else other or "")
+    identity.update(carrier=label(seg.get("carrier") or item.get("carrier")),
+                    origin=label(seg.get("from") or legs[0].get("from")),
+                    destination=label(seg.get("to") or legs[0].get("to")),
+                    arrival_at=seg.get("arrival_at") or item.get("arrival_at"),
+                    service=str(seg.get("voyage_no") or item.get("number") or ""))
+    return identity
+
+
+async def refresh_bus(payload,client):
+    """Fail closed if the exact bus and reviewed party price cannot be verified."""
+    ref=checked_ground_payload(payload)
+    identity=payload.get("bus_identity") or {}
+    route=payload.get("search_route") or []
+    if len(route)!=2 or not all(isinstance(v,str) and v.strip() for v in route) or not all(identity.get(k) for k in ("departure_stop_id","arrival_stop_id","carrier","arrival_at")):
+        raise ValueError("Fresh bus search context unavailable")
+    matches={}
+    for page in range(1,4):
+        raw=await client.search_bus(*route,ref["departure_at"][:10],adults=ref["passengers_adult"],
+                                    children=ref["passengers_child"],page=page,page_size=30)
+        rows=raw.get("offers")
+        if not isinstance(rows,list):
+            raise ValueError("Incomplete bus results")
+        for item in rows:
+            try:
+                if bus_identity(item)!=identity:
+                    continue
+                candidate=ground_ref("bus",item.get("checkout_ref"))
+                if any(candidate[k]!=ref[k] for k in ("passengers","passengers_adult","passengers_child")):
+                    continue
+                price=item.get("price") or {}
+                if price.get("currency")!="RUB":
+                    continue
+                matches[candidate["offer_hash"]]=(candidate,Decimal(_money(price.get("amount"))))
+            except (ValueError,TypeError,KeyError,AttributeError):
+                continue
+        meta=raw.get("meta") or {}
+        more=meta.get("has_more",meta.get("has_next",len(rows)>=30))
+        if not more:
+            break
+    else:
+        raise ValueError("Bus verification incomplete")
+    if len(matches)!=1:
+        raise ValueError("Bus not uniquely available")
+    candidate,price=next(iter(matches.values()))
+    if price!=Decimal(payload["offer_summary"]["price_amount"]):
+        raise ValueError("Bus price changed")
+    return candidate
