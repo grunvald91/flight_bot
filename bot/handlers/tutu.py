@@ -395,7 +395,11 @@ def _supports_saved_checkout(offer: dict) -> bool:
             return False
         if ref.get("is_multi_pnr") or ref.get("checkout_parts"):
             return False
-        if int(ref.get("passengers_full", 1)) != 1 or int(ref.get("passengers_child", 0)) or int(ref.get("passengers_infant", 0)):
+        from bot.services.tutu_mcp import avia_party_counts
+        counts=avia_party_counts(ref)
+        if sum(counts)>1 and (ref.get("is_round_trip") or ref.get("return_departure_at")):
+            return False
+        if sum(counts)>1 and (summary.get("price_currency")!="RUB" or not math.isfinite(float(summary['price_amount'])) or float(summary['price_amount'])<=0):
             return False
         if not all(ref.get(key) for key in ("offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at")):
             return False
@@ -415,7 +419,7 @@ async def _direct_booking_url(offer: dict, owner_id: int | None, chat) -> str | 
     try:
         token = await create_web_launch(owner_id, "booking", payload={
             "checkout_ref": offer["checkout_ref"],
-            "offer_summary": offer.get("booking_summary") or _booking_summary(offer),
+            "offer_summary": _with_avia_party(offer.get("booking_summary") or _booking_summary(offer),offer["checkout_ref"]),
         })
     except Exception:
         logger.warning("Could not prepare direct checkout; fallback retained")
@@ -899,3 +903,12 @@ def _visual_caption(meta, index, total):
         text += f" · {sum(party.values())} пасс."
     text += "\nЦена на момент поиска; проверьте наличие и итог перед оплатой."
     return text
+
+
+def _with_avia_party(summary,ref):
+    from bot.services.tutu_mcp import avia_party_counts
+    a,c,i=avia_party_counts(ref)
+    if a+c+i==1:
+        return summary
+    return {**summary,"product":"avia","passenger_count":a+c+i,
+            "passengers_full":a,"passengers_child":c,"passengers_infant":i}
