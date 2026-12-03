@@ -134,3 +134,69 @@ def seatmap_html(car, selected):
             f'<svg width="{panel_width}" viewBox="0 0 {height} {width}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="{height}" height="{width}" rx="8" fill="#17283c" stroke="#52657d"/><g text-anchor="middle" dominant-baseline="central">{"".join(shapes)}</g></svg>')
     title=escape("Вагон "+str(car.get("car_number"))+" · "+CAR_TYPES.get(car.get("car_type"),"Тип уточняется"))
     return '<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#0b1320;font:18px Inter,Arial,sans-serif;color:#f3f6fb}.frame{width:600px;box-sizing:border-box;padding:20px;text-align:center}h2,h3{margin:8px}p{font-size:15px;color:#a8bed6}svg{display:block;margin:auto} .panels{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}</style><div class="frame"><h2>'+title+'</h2><p>Синие — доступны · зелёные — выбраны</p><div class="panels">'+''.join('<div>'+p+'</div>' for p in panels)+'</div><p>Схема по координатам Туту. Отсутствующие места не показаны.</p></div>'
+
+
+def ticketed_category(age, requirements):
+    """Classify a passenger with a reserved seat using explicit provider rules.
+
+    BABY (free without a seat) is a separate choice and must never be inferred.
+    """
+    if type(age) is not int or age<0 or not isinstance(requirements,list):
+        raise ValueError("Invalid passenger requirements")
+    rules={}
+    for rule in requirements:
+        if not isinstance(rule,dict):
+            continue
+        category=rule.get("passenger_type")
+        if category not in ("ADULT","CHILD"):
+            continue
+        if category in rules or type(rule.get("max_age")) is not int or rule["max_age"]<0 or rule.get("needs_ticket") is not True or rule.get("chargeable") is not True:
+            raise ValueError("Ambiguous ticketed age rule")
+        rules[category]=rule["max_age"]
+    if set(rules)!={"ADULT","CHILD"} or not rules["CHILD"]<rules["ADULT"]:
+        raise ValueError("Ticketed age rules unavailable")
+    if age<=rules["CHILD"]:
+        return "CHILD"
+    if age<=rules["ADULT"]:
+        return "ADULT"
+    raise ValueError("Age outside provider rules")
+
+
+def ticketed_fares(car, assignments):
+    """Sum prices by exact ordered seat/category pairs; no inferred discount."""
+    if not assignments or len({str(n) for n,_ in assignments})!=len(assignments):
+        return {}
+    seats=available_seats(car)
+    groups={}
+    for g in car.get("seat_groups") or []:
+        if isinstance(g,dict):
+            key=g.get("group_index")
+            if key in groups:
+                return {}
+            groups[key]=g
+    totals=None
+    for number,category in assignments:
+        seat=seats.get(str(number))
+        if category not in ("ADULT","CHILD") or not seat or seat.get("gender") not in ("NO_GENDER","MIXED"):
+            return {}
+        group=groups.get(seat.get("group_index")) or {}
+        if group.get("is_gender") is not False:
+            return {}
+        prices={}
+        for fare in group.get("fares") or []:
+            if not isinstance(fare,dict) or fare.get("fare_type") not in FARES:
+                continue
+            price=fare.get("child_price" if category=="CHILD" else "price")
+            if not isinstance(price,dict) or price.get("currency")!="RUB" or isinstance(price.get("amount"),bool):
+                continue
+            try:
+                amount=Decimal(str(price["amount"]))
+            except (InvalidOperation,ValueError,TypeError,KeyError):
+                continue
+            if amount.is_finite() and 0<amount<=10000000:
+                kind=fare["fare_type"]
+                if kind in prices and prices[kind]!=amount:
+                    return {}
+                prices[kind]=amount
+        totals=prices if totals is None else {k:v+prices[k] for k,v in totals.items() if k in prices}
+    return totals or {}
