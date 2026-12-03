@@ -35,7 +35,7 @@ from bot.services.passenger_profile_store import (
 from bot.services.telegram_web_auth import validate_telegram_init_data
 from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
 from bot.services.ground_booking import checked_ground_payload, ground_count, refresh_bus
-from bot.services.rail_seatmap import full_car, common_fares
+from bot.services.rail_seatmap import full_car, common_fares, ticketed_category, ticketed_fares
 from database.database import init_db
 
 logger = logging.getLogger("passenger_web")
@@ -472,7 +472,7 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int, l
         raise HTTPException(409, "Список изменился. Откройте форму заново.") from None
 
 
-def _validate_booking_passenger(profile: dict, payload: dict) -> None:
+def _validate_booking_passenger(profile: dict, payload: dict, *, allow_rail_minor=False) -> None:
     if payload.get("product") not in ("rail", "bus"):
         return _validate_air_passenger(profile, payload)
     _validate_saved_profile(profile)
@@ -482,12 +482,17 @@ def _validate_booking_passenger(profile: dict, payload: dict) -> None:
         arrival = date.fromisoformat(payload["offer_summary"]["arrival_at"][:10])
         birthday = date.fromisoformat(profile["passenger"]["birthday"])
         expires = profile["passenger"]["document"].get("expires_at")
-        if _age_on(birthday, departure) < 18 or _document_type(profile) == "BIRTH_CERTIFICATE":
+        age = _age_on(birthday, departure)
+        if age < 0:
+            raise ValueError("Invalid age")
+        if age < 18 and not (allow_rail_minor and payload.get("product") == "rail"):
             raise ValueError("Adult only")
+        if _document_type(profile) == "BIRTH_CERTIFICATE" and not (allow_rail_minor and payload.get("product") == "rail" and age < 14):
+            raise ValueError("Unsupported birth certificate for this passenger")
         if expires and date.fromisoformat(expires) <= max(departure, arrival):
             raise ValueError("Document expires")
     except (ValueError, KeyError, TypeError):
-        raise HTTPException(409, "Проверьте взрослый профиль, срок документа и дату поездки. При необходимости оформите на сайте.") from None
+        raise HTTPException(409, "Проверьте возраст пассажира, тип и срок документа, дату поездки. При необходимости оформите на сайте.") from None
 
 
 async def _recheck_ground(payload: dict) -> dict | None:
@@ -606,9 +611,14 @@ def _booking_selection(collection, data, payload):
     profiles=[_selected_profile(collection,key) for key in ids]
     if len({_person_key(key,p) for key,p in zip(ids,profiles)})!=count:
         raise HTTPException(422,"Выбран один человек с разными документами. Выберите разных пассажиров.")
+    departure=date.fromisoformat(payload["checkout_ref"]["departure_at"][:10])
+    ages=[_age_on(date.fromisoformat(p["passenger"]["birthday"]),departure) for p in profiles]
+    if ages[0]<18:
+        raise HTTPException(422,"Первым выберите взрослого получателя билетов.")
+    family_rail=mode=="rail" and any(age<18 for age in ages)
     documents=set()
     for profile in profiles:
-        _validate_booking_passenger(profile,payload)
+        _validate_booking_passenger(profile,payload,allow_rail_minor=family_rail)
         doc=profile["passenger"]["document"]
         identity=(doc["document_type"], re.sub(r"[\s-]+","",doc["number"]).upper())
         if identity in documents:
@@ -617,7 +627,41 @@ def _booking_selection(collection, data, payload):
     snapshot={"product":mode,"offer":checked_ground_payload(payload),
               "summary":payload["offer_summary"],"passengers":[{**p["passenger"],"voyager_type":"ADULT"} for p in profiles],
               "customer":dict(profiles[0]["customer"])}
+    if family_rail:
+        snapshot["family_rail"]=True
     return ids,profiles,snapshot
+
+
+async def _quote_family_rail(snapshot,payload):
+    """Quote current child/adult seat assignments before hashing the confirmation."""
+    if not snapshot.get("family_rail"):
+        return
+    try:
+        ref=checked_ground_payload(payload)
+        raw=await tutu_mcp.get_rail_seatmap(payload["details_ref"],car_number=str(ref["car_number"]),view="full")
+        car=full_car(raw,str(ref["car_number"]))
+        departure=date.fromisoformat(ref["departure_at"][:10])
+        passengers=snapshot["passengers"]
+        assignments=[]
+        per_seat=[]
+        for number,passenger in zip(ref["seat_numbers"],passengers):
+            age=_age_on(date.fromisoformat(passenger["birthday"]),departure)
+            category=ticketed_category(age,raw.get("passenger_requirements"))
+            # A minor with a paid seat is never implicitly converted to a free baby.
+            passenger["voyager_type"]=category
+            assignments.append((str(number),category))
+            amount=ticketed_fares(car,[(str(number),category)]).get(ref["fare_type"])
+            if amount is None:
+                raise ValueError("Seat/category fare unavailable")
+            per_seat.append(str(amount))
+        total=ticketed_fares(car,assignments).get(ref["fare_type"])
+        if total is None:
+            raise ValueError("Common fare unavailable")
+        snapshot["summary"]={**payload["offer_summary"],"price_amount":str(total),
+                             "price_preliminary":True,"price_basis":"selected_passengers",
+                             "seat_prices":per_seat}
+    except Exception:
+        raise HTTPException(409,"Не удалось подтвердить семейный тариф для выбранных мест. Проверьте места и документы или оформите на Туту.") from None
 
 
 def _selection_fingerprint(snapshot,ids,owner):
@@ -842,8 +886,10 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
         raise HTTPException(409, "Список изменился. Откройте форму заново.")
     ids,profiles,snapshot = _booking_selection(collection,data,session["payload"])
     profile=profiles[0]
+    await _quote_family_rail(snapshot,session["payload"])
     snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
-    await _recheck_ground(session["payload"])
+    if not snapshot.get("family_rail"):
+        await _recheck_ground(session["payload"])
     confirmation_token = secrets.token_urlsafe(32)
     prepared = await prepare_booking(
         session["launch_id"], session["telegram_id"], snapshot_hash, profile_version,
@@ -856,6 +902,9 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     for i,review in enumerate(reviews):
         review["seat_number"]=(snapshot["offer"].get("seat_numbers") or [None]*len(reviews))[i]
         review["buyer"]=i==0
+        review["voyager_type"]=passengers[i]["voyager_type"]
+        if snapshot.get("family_rail"):
+            review["seat_price"]=snapshot["summary"]["seat_prices"][i]
     return {
         "booking_state":"READY",
         "profile_masked":_mask_profile(profile),
@@ -1006,8 +1055,9 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         reviewed = _validated_profile(data.reviewed_profile)
         if _flatten_profile(reviewed) != _flatten_profile(profile):
             raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
+    await _quote_family_rail(snapshot,session["payload"])
     snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
-    fresh_ref = await _recheck_ground(session["payload"])
+    fresh_ref = None if snapshot.get("family_rail") else await _recheck_ground(session["payload"])
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
