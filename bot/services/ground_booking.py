@@ -65,7 +65,7 @@ def bus_payload(item, meta):
     arrival=seg.get("arrival_at") or item.get("arrival_at")
     if not (carrier and number and origin and dest and arrival and price.get("currency")=="RUB" and (seg.get("departure_at") or item.get("departure_at"))==ref["departure_at"]):
         raise ValueError("Incomplete bus summary")
-    return {"product":"bus","checkout_ref":ref,"offer_summary":{"product":"bus","from":origin,"to":dest,"carrier":carrier,"service":str(number),"departure_at":ref["departure_at"],"arrival_at":arrival,"price_amount":_money(price.get("amount")),"price_currency":"RUB","price_preliminary":True}}
+    return {"product":"bus","checkout_ref":ref,"offer_summary":{"product":"bus","passenger_count":ref["passengers"],"from":origin,"to":dest,"carrier":carrier,"service":str(number),"departure_at":ref["departure_at"],"arrival_at":arrival,"price_amount":_money(price.get("amount")),"price_currency":"RUB","price_preliminary":True}}
 
 
 def rail_payload(s):
@@ -93,8 +93,8 @@ def checked_ground_payload(payload):
             raise ValueError("Rail reference mismatch")
         if summary.get("car_number")!=ref["car_number"] or summary.get("seat_numbers")!=ref["seat_numbers"] or summary.get("fare_family")!=ref["fare_type"]:
             raise ValueError("Seat or fare mismatch")
-    elif not summary.get("carrier"):
-        raise ValueError("Bus carrier unknown")
+    elif not summary.get("carrier") or summary.get("passenger_count",1)!=ref["passengers"]:
+        raise ValueError("Bus carrier or party mismatch")
     return ref
 
 
