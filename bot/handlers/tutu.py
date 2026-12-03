@@ -126,7 +126,7 @@ async def tutu_date(message: Message, state: FSMContext):
 
 async def _run_tutu_search(message: Message, origin: str, destination: str, departure_date: str,
                            owner_id: int | None = None, compare_url: bool = False,
-                           progress_message: Message | None = None, party: dict | None = None) -> bool:
+                           progress_message: Message | None = None, party: dict | None = None, return_date: str | None = None) -> bool:
     async def publish(text, **kwargs):
         if progress_message is not None:
             return await progress_message.edit_text(text, **kwargs)
@@ -141,7 +141,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         from bot.services.search_orchestrator import ticket_context, live_tickets
         ctx = ticket_context(owner_id if owner_id is not None else getattr(message.from_user, "id", None),
                              message.chat.id, "avia", origin, destination, departure_date, party)
-        payload = await live_tickets(ctx, tutu_mcp)
+        payload = await live_tickets(ctx, tutu_mcp, **({"return_date":return_date} if return_date else {}))
     except Exception as exc:
         logger.warning("Tutu search failed: %s", exc)
         if progress_message is not None:
@@ -154,14 +154,16 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
 
     party = party or {"adults":1,"children":0,"infants":0}
     group=sum(party.values())>1
-    compare_url=compare_url and not group
+    compare_url=compare_url and not group and not return_date
     offers = _sort_offers(payload.get("offers") or [], "price")
-    if group:
+    if group or return_date:
         # Never offer checkout for a mismatching party returned by the provider.
         def matches(offer):
             ref=offer.get("checkout_ref") or {}
             return isinstance(ref,dict) and (ref.get("passengers_full"),ref.get("passengers_child",0),ref.get("passengers_infant",0)) == (party["adults"],party["children"],party["infants"])
         offers=[offer for offer in offers if matches(offer)]
+    if return_date:
+        offers=[offer for offer in offers if str((offer.get("checkout_ref") or {}).get("return_departure_at") or "")[:10]==return_date and len(offer.get("legs") or [])>=2]
     meta = payload.get("meta") or {}
     if not offers:
         note = meta.get("airport_note") or meta.get("upstream_note")
@@ -191,7 +193,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     scope = {"owner_id": owner_id if owner_id is not None else
              getattr(getattr(message, "from_user", None), "id", None),
              "chat_id": getattr(getattr(message, "chat", None), "id", None)}
-    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "compare_fares": compare_url, "party":party, **scope}
+    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "return_date":return_date, "compare_fares": compare_url, "party":party, **scope}
     if getattr(message.chat, "type", None) == "private" and scope["owner_id"] == scope["chat_id"]:
         from bot.services.city_resolver import city_resolver
         codes = [value if isinstance(value, str) and re.fullmatch(r"[A-Z]{3}", value)
@@ -214,7 +216,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             "offers": offers,
             "booking_summaries": [_booking_summary(offer) for offer in offers],
             "meta": {"origin": origin, "destination": destination, "compare_fares": compare_url, "departure_date": departure_date,
-                     "kind": "tutu", "party":party, "nearby":payload["meta"].get("nearby", []), **scope},
+                     "kind": "tutu", "party":party, "return_date":return_date, "nearby":payload["meta"].get("nearby", []), **scope},
         })
     except Exception:
         archive_saved = False
@@ -229,7 +231,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     ordered = _sort_offers(offers, "stops")
     # Primary search uses a single native card; optional widgets remain available
     # for the legacy Tutu entry point only.
-    if not group and progress_message is None and archive_saved and await send_offers_widget(
+    if not group and not return_date and progress_message is None and archive_saved and await send_offers_widget(
         message.bot, message.chat.id, search_key,
         discovery_archive.get(search_key), "tutu",
     ):
@@ -242,6 +244,9 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     keyboard = _carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url,
                                   compare_fares=compare_url, nearby=_nearby_rows(payload["meta"]))
     from bot.services.ticket_presentation import show_ticket
+    if _complex_offer(ordered[0]):
+        await publish(text,reply_markup=keyboard,disable_web_page_preview=True)
+        return True
     await show_ticket(progress_message if progress_message is not None else message,
                       row=ordered[0], ctx=ctx, index=0, text=text,
                       caption=_visual_caption(payload["meta"], 0, len(ordered)), keyboard=keyboard,
@@ -333,6 +338,10 @@ async def _show_carousel_page(
     keyboard = _carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url,
                                   compare_fares=bool(meta.get("compare_fares")), nearby=_nearby_rows(meta))
     from bot.services.ticket_presentation import show_ticket, replace_text
+    if _complex_offer(offers[index]):
+        await replace_text(callback.message,card,reply_markup=keyboard,disable_web_page_preview=True)
+        await callback.answer()
+        return
     from bot.services.search_orchestrator import ticket_context
     try:
         ctx = ticket_context(meta["owner_id"], meta["chat_id"], "avia", meta["origin"], meta["destination"],
@@ -381,7 +390,7 @@ def _format_carousel_card(offer: dict, index: int, total: int, sort_mode: str) -
     sort_label = "по пересадкам" if sort_mode == "stops" else "по цене"
     return (
         f"<b>Вариант {index + 1} из {total}</b> · сортировка {sort_label}\n\n"
-        f"{_format_offer(offer)}\n\n"
+        f"{_format_complex_offer(offer) if _complex_offer(offer) else _format_offer(offer)}\n\n"
         "⚠️ Цена на момент поиска; Туту может изменить цену и доступность. "
         "Проверьте итог перед оплатой."
     )
@@ -478,6 +487,8 @@ def _carousel_keyboard(
     ])
 
     rows.append([InlineKeyboardButton(text="Все рейсы", callback_data=f"tutulist:{search_key}:{sort_mode}:{index // 8}")])
+    if checkout_ref:
+        rows.append([InlineKeyboardButton(text="Изменить обратную дату" if checkout_ref.get("return_departure_at") else "Туда и обратно",callback_data=f"tuturet:{search_key}:start")])
     if nearby:
         rows.append([InlineKeyboardButton(text=f"{format_date_short(day)} · {price}", callback_data=f"tutudate:{search_key}:{day}") for day, price in nearby])
     if compare_fares:
@@ -814,6 +825,8 @@ def _date_context_text(meta):
     text = f"<b>📅 {selected:%d.%m.%Y}</b> · выбранная дата\n"
     if _nearby_rows(meta):
         text += "<i>Соседние даты: ориентировочные цены Aviasales за 1 взрослого; — нет данных.</i>\n"
+    if meta.get("return_date"):
+        text += f"<b>Обратно: {_format_date(meta['return_date'])}</b>\n"
     return text + "\n"
 
 
@@ -879,6 +892,7 @@ def _tutu_list_card(key, payload, sort_mode, page):
     nearby = _nearby_rows(meta)
     if nearby:
         rows.append([InlineKeyboardButton(text=f"{format_date_short(day)} · {price}",callback_data=f"tutudate:{key}:{day}") for day,price in nearby])
+    rows.append([InlineKeyboardButton(text="Изменить обратную дату" if meta.get("return_date") else "Туда и обратно",callback_data=f"tuturet:{key}:start")])
     rows.append([InlineKeyboardButton(text="Новый поиск",callback_data="menu:search")])
     return text+"\n"+"\n".join(lines)+"\n\n<i>Цена на момент поиска; проверьте перед оплатой.</i>", InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -948,3 +962,92 @@ def _domestic_avia_segments(segments):
             if len(codes)!=1 or city_resolver.airport_countries.get(next(iter(codes)))!="RU":
                 return False
     return True
+
+
+def _complex_offer(offer):
+    ref=offer.get("checkout_ref") or {}
+    return bool(ref.get("return_departure_at") or ref.get("is_round_trip") or ref.get("is_multi_pnr") or ref.get("checkout_parts") or offer.get("has_self_transfer"))
+
+
+def _format_complex_offer(offer):
+    summary=offer.get("booking_summary") or _booking_summary(offer)
+    price=summary.get("price_amount")
+    lines=[f"<b>{'Туда и обратно' if summary.get('return_departure_at') else 'Маршрут с самостоятельной пересадкой'} · {html.escape(format_price(math.ceil(float(price))))}</b>"]
+    for seg in summary.get("segments") or []:
+        lines.append(f"{html.escape(str(seg.get('flight') or '—'))} · {html.escape(str(seg.get('from') or '—'))} → {html.escape(str(seg.get('to') or '—'))}\n{html.escape(_format_datetime(seg.get('departure_at')))} → {html.escape(_format_datetime(seg.get('arrival_at')))}")
+    if summary.get("self_transfer"):
+        lines.append("⚠️ Самостоятельная пересадка: отдельные билеты, стыковка не защищена. Уточните повторную регистрацию и багаж.")
+    if summary.get("baggage"):
+        lines.append(html.escape(str(summary["baggage"])))
+    return "\n\n".join(lines)
+
+
+def _return_calendar(key,first,month):
+    markup=calendar_keyboard("rt",month.year,month.month)
+    for row in markup.inline_keyboard:
+        for button in row:
+            action=button.callback_data or ""
+            if action.startswith("calnav:rt:"):
+                value=action.rsplit(":",1)[1]
+                button.callback_data=f"tuturet:{key}:{value}" if value>=first.strftime("%Y-%m") else "calnoop"
+            elif action.startswith("caldate:rt:"):
+                day=action.rsplit(":",1)[1]
+                button.callback_data=f"tuturetd:{key}:{day}" if day>=first.isoformat() else "calnoop"
+                if button.callback_data=="calnoop":
+                    button.text="·"
+            elif action=="calcancel:rt":
+                button.callback_data=f"tutulist:{key}:stops:0"
+    return markup
+
+
+def _return_context(callback,key):
+    payload=tutu_search_cache.get(key) or discovery_archive.get(key)
+    meta=(payload or {}).get("meta") or {}
+    msg=callback.message
+    if not msg or msg.chat.type!="private" or meta.get("kind")!="tutu" or meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=msg.chat.id:
+        return None
+    markup=msg.reply_markup
+    if not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        return None
+    from bot.handlers.travel import _ground_day
+    if not _ground_day(meta.get("departure_date")) or not meta.get("origin") or not meta.get("destination"):
+        return None
+    return meta
+
+
+@router.callback_query(F.data.startswith("tuturet:"))
+async def choose_return_date(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    meta=_return_context(callback,parts[1]) if len(parts)==3 else None
+    if not meta:
+        await callback.answer("Поиск недоступен. Повторите поиск.",show_alert=True)
+        return
+    first=date.fromisoformat(meta["departure_date"])
+    try:
+        month=first.replace(day=1) if parts[2]=="start" else date.fromisoformat(parts[2]+"-01")
+        if month<first.replace(day=1):
+            raise ValueError("Invalid month")
+    except ValueError:
+        await callback.answer("Дата недоступна.",show_alert=True)
+        return
+    from bot.services.ticket_presentation import replace_text
+    await callback.answer()
+    await replace_text(callback.message,f"Выберите дату обратного вылета. Туда: <b>{first:%d.%m.%Y}</b>.",reply_markup=_return_calendar(parts[1],first,month))
+
+
+@router.callback_query(F.data.startswith("tuturetd:"))
+async def search_return_date(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    meta=_return_context(callback,parts[1]) if len(parts)==3 else None
+    from bot.handlers.travel import _ground_day
+    if not meta or not _ground_day(parts[2]) or parts[2]<meta["departure_date"]:
+        await callback.answer("Дата недоступна.",show_alert=True)
+        return
+    from bot.services.ticket_presentation import replace_text
+    await callback.answer()
+    progress=await replace_text(callback.message,"Ищу рейсы туда и обратно…",reply_markup=None)
+    ok=await _run_tutu_search(progress,meta["origin"],meta["destination"],meta["departure_date"],
+        owner_id=callback.from_user.id,progress_message=progress,party=meta.get("party"),return_date=parts[2])
+    if not ok:
+        await progress.edit_text("Не удалось получить подходящие предложения туда и обратно. Выберите другую дату.",
+            reply_markup=_return_calendar(parts[1],date.fromisoformat(meta["departure_date"]),date.fromisoformat(parts[2]).replace(day=1)))
