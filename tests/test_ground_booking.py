@@ -225,3 +225,76 @@ async def test_bus_refresh_rejects_price_change_missing_or_ambiguous_offer(offer
     api=SimpleNamespace(search_bus=AsyncMock(return_value={"offers":offers,"meta":{"has_more":False}}))
     with pytest.raises(ValueError):
         await refresh_bus(p,api)
+
+
+def child_profile():
+    return web._validated_profile(web.ProfileInput(first_name="РЕБЕНОК",last_name="ПАССАЖИР",
+        birthday=f"{date.today().year-7}-01-01",sex="FEMALE",document_type="BIRTH_CERTIFICATE",
+        document_number="II-МЮ-123456",email="synthetic@example.invalid",phone="+79990001122",storage_consent=True))
+
+
+def family_map(child_amount=300):
+    rules=[{"passenger_type":"ADULT","max_age":200,"needs_ticket":True,"chargeable":True},
+           {"passenger_type":"CHILD","max_age":10,"needs_ticket":True,"chargeable":True}]
+    return {"seatmap_status":"ok","passenger_requirements":rules,
+            "cars":[{"car_number":"5","seats":[{"number":"12","gender":"NO_GENDER","group_index":1},
+                                             {"number":"13","gender":"NO_GENDER","group_index":1}],
+                     "seat_groups":[{"group_index":1,"is_gender":False,"fares":[
+                         {"fare_type":"REFUNDABLE","price":{"amount":1000,"currency":"RUB"},
+                          "child_price":{"amount":child_amount,"currency":"RUB"}}]}]}]}
+
+
+@pytest.mark.asyncio
+async def test_family_rail_review_price_and_changed_quote(monkeypatch):
+    a=adult("ПЕРВЫЙ")
+    b=child_profile()
+    collection=web._pack_profiles({"primary":a,"child":b})
+    p=group_payload("rail")
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":p}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"t"*32))
+    monkeypatch.setattr(web,"_rate_limit",lambda *a:None)
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    seatmap=AsyncMock(return_value=family_map())
+    monkeypatch.setattr(web.tutu_mcp,"get_rail_seatmap",seatmap)
+    state={}
+    async def prepare(launch,owner,fingerprint,version,token_hash):
+        state.update(fingerprint=fingerprint,version=version,token_hash=token_hash)
+        return True
+    async def begin(launch,owner,token,fingerprint,version):
+        return state["fingerprint"]==fingerprint and state["version"]==version and state["token_hash"]==web.hashlib_sha256(token)
+    monkeypatch.setattr(web,"prepare_booking",prepare)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    monkeypatch.setattr(web,"finish_booking",AsyncMock())
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    args={"profile_ids":["primary","child"],"review_full":True,"expected_version":1}
+    with pytest.raises(HTTPException):
+        await web.api_prepare_booking(web.BookingPrepare(**args),None)
+    review=await web.api_prepare_booking(web.BookingPrepare(**args,family_review=True),None)
+    assert review["offer_summary"]["price_amount"]=="1300"
+    assert [(r["voyager_type"],r["seat_number"],r["seat_price"]) for r in review["reviews"]]==[
+        ("ADULT","12","1000"),("CHILD","13","300")]
+    assert review["reviews"][1]["document_type"]=="BIRTH_CERTIFICATE"
+    provider.assert_not_awaited()
+    confirm=web.BookingConfirmation(confirmed=True,reviewed_full=True,profile_ids=["primary","child"],
+                                    family_review=True,confirmation_token=review["confirmation_token"])
+    seatmap.return_value=family_map(350)
+    with pytest.raises(HTTPException):
+        await web.api_confirm_booking(confirm,None)
+    provider.assert_not_awaited()
+    seatmap.return_value=family_map()
+    await web.api_confirm_booking(confirm,None)
+    provider.assert_awaited_once()
+    assert [v["voyager_type"] for v in provider.await_args.kwargs["passengers"]]==["ADULT","CHILD"]
+    assert provider.await_args.kwargs["rail_offer"]["seat_numbers"]==["12","13"]
+    assert provider.await_args.kwargs["passengers"][1]["document"]["document_type"]=="BIRTH_CERTIFICATE"
+
+
+def test_family_requires_adult_first_and_keeps_bus_children_disabled():
+    collection=web._pack_profiles({"primary":adult("ПЕРВЫЙ"),"child":child_profile()})
+    with pytest.raises(HTTPException):
+        web._booking_selection(collection,web.BookingPrepare(profile_ids=["child","primary"],review_full=True,expected_version=1,family_review=True),group_payload("rail"))
+    with pytest.raises(HTTPException):
+        web._booking_selection(collection,web.BookingPrepare(profile_ids=["primary","child"],review_full=True,expected_version=1,family_review=True),group_payload("bus"))
