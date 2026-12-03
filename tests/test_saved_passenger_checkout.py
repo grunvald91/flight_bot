@@ -944,6 +944,7 @@ async def test_complex_flights_fresh_hash_and_return_date(monkeypatch):
     item["checkout_ref"].pop("return_departure_at")
     item["checkout_ref"].update({"is_round_trip":False,"is_multi_pnr":True,"checkout_parts":[{"offer_hash":"part1"},{"offer_hash":"part2"}]})
     item["legs"][1]["label"]="outbound"
+    item["arrival_at"]=back_arr
     payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
     assert payload["offer_summary"]["self_transfer"] is True
     assert _supports_saved_checkout(item)
@@ -986,3 +987,47 @@ async def test_return_search_preserves_group_and_origin(monkeypatch):
     await tutu.search_return_date(cb)
     runner.assert_awaited_once_with(progress,"MOW","AER",first,owner_id=42,
                                     progress_message=progress,party=party,return_date=back)
+
+
+@pytest.mark.asyncio
+async def test_separate_ticket_site_links_are_complete_and_validated(monkeypatch):
+    profiles,payload,item=aviation_group_fixture()
+    ref={**item["checkout_ref"],"is_multi_pnr":True,"checkout_parts":[{"offer_hash":"part1"},{"offer_hash":"part2"}]}
+    session={"purpose":"booking","checkout_state":"READY","telegram_id":123,"launch_id":456,"payload":{"checkout_ref":ref}}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    parts=[{"from":"A","to":"B","checkout_url":"https://www.tutu.ru/synthetic-1"},
+           {"from":"B","to":"C","checkout_url":"https://www.tutu.ru/synthetic-2"}]
+    site=AsyncMock(return_value={"kind":"deeplink_parts","checkout_parts":parts,
+                                 "checkout_url":"https://www.tutu.ru/search"})
+    register=AsyncMock()
+    monkeypatch.setattr(web.tutu_mcp,"create_checkout_link",site)
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",register)
+    result=await web.api_booking_site_link(None)
+    assert result["self_transfer"] is True
+    assert [p["url"] for p in result["parts"]]==[p["checkout_url"] for p in parts]
+    assert "url" not in result
+    assert result["parts"][0]["label"]=="Билет 1 из 2 · A → B"
+    site.assert_awaited_once_with(ref)
+    register.assert_not_awaited()
+    parts[1]["checkout_url"]="https://example.invalid/synthetic"
+    with pytest.raises(HTTPException):
+        await web.api_booking_site_link(None)
+    register.assert_not_awaited()
+
+
+def test_group_avia_rejects_bad_reference_and_impossible_chronology():
+    from copy import deepcopy
+    profiles,payload,item=aviation_group_fixture()
+    args=web.BookingPrepare(profile_ids=["primary","child","infant"],family_review=True,
+        review_full=True,expected_version=1)
+    for field,value in (("offer_hash",""),("departure_geo_city_id",True),("transport","bus"),("passengers_full",True)):
+        broken=deepcopy(payload)
+        broken["checkout_ref"][field]=value
+        with pytest.raises(HTTPException):
+            web._booking_selection(profiles,args,broken)
+    for value in (payload["checkout_ref"]["departure_at"],"2099-01-01","2099-01-01T10:00:00"):
+        broken=deepcopy(payload)
+        broken["offer_summary"]["segments"][0]["arrival_at"]=value
+        with pytest.raises(HTTPException):
+            web._booking_selection(profiles,args,broken)
