@@ -951,3 +951,38 @@ async def test_complex_flights_fresh_hash_and_return_date(monkeypatch):
     assert snapshot["summary"]["self_transfer"]
     assert snapshot["offer"]["offer_hash"]==item["checkout_ref"]["offer_hash"]
     assert "checkout_parts" not in snapshot["offer"]
+
+
+def test_return_calendar_blocks_dates_before_outbound():
+    from datetime import date,timedelta
+    from bot.handlers.tutu import _return_calendar
+    first=date.today()+timedelta(days=40)
+    first=first.replace(day=15)
+    kb=_return_calendar("search",first,first.replace(day=1))
+    buttons=[b for row in kb.inline_keyboard for b in row]
+    dates=[b.callback_data.rsplit(":",1)[1] for b in buttons if b.callback_data.startswith("tuturetd:")]
+    assert first.isoformat() in dates
+    assert all(day>=first.isoformat() for day in dates)
+    assert any(b.callback_data=="tutulist:search:stops:0" for b in buttons)
+
+
+@pytest.mark.asyncio
+async def test_return_search_preserves_group_and_origin(monkeypatch):
+    from datetime import date,timedelta
+    from types import SimpleNamespace
+    from bot.handlers import tutu
+    first=(date.today()+timedelta(days=7)).isoformat()
+    back=(date.today()+timedelta(days=14)).isoformat()
+    party={"adults":2,"children":1,"infants":0}
+    meta={"origin":"MOW","destination":"AER","departure_date":first,"party":party}
+    cb=SimpleNamespace(data=f"tuturetd:search:{back}",from_user=SimpleNamespace(id=42),
+        message=SimpleNamespace(),answer=AsyncMock())
+    progress=SimpleNamespace(edit_text=AsyncMock())
+    monkeypatch.setattr(tutu,"_return_context",lambda cb,key:meta)
+    from bot.services import ticket_presentation
+    monkeypatch.setattr(ticket_presentation,"replace_text",AsyncMock(return_value=progress))
+    runner=AsyncMock(return_value=True)
+    monkeypatch.setattr(tutu,"_run_tutu_search",runner)
+    await tutu.search_return_date(cb)
+    runner.assert_awaited_once_with(progress,"MOW","AER",first,owner_id=42,
+                                    progress_message=progress,party=party,return_date=back)
