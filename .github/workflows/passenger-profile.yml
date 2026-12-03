@@ -6,6 +6,7 @@ on:
       - '.github/workflows/passenger-profile.yml'
       - 'bot/passenger_web.py'
       - 'bot/handlers/profile.py'
+      - 'bot/handlers/settings.py'
       - 'bot/handlers/tutu.py'
       - 'bot/services/passenger*.py'
       - 'bot/services/assistant*.py'
@@ -30,6 +31,7 @@ on:
       - '.github/workflows/passenger-profile.yml'
       - 'bot/passenger_web.py'
       - 'bot/handlers/profile.py'
+      - 'bot/handlers/settings.py'
       - 'bot/services/passenger*.py'
       - 'bot/services/assistant*.py'
       - 'bot/templates/assistant_*.html'
@@ -44,7 +46,7 @@ permissions:
   contents: read
 
 env:
-  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_privacy.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html,bot/templates/passenger_privacy.html,bot/handlers/common.py,bot/services/assistant_pairing.py,bot/services/assistant_quotes.py,bot/services/assistant_rail.py,bot/services/assistant_booking.py,bot/static/assistant_pairing.js,bot/static/assistant_owner_review.js,bot/static/assistant_owner_review.css,bot/templates/assistant_pairing.html,bot/templates/assistant_owner_review.html,database/models.py"
+  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_privacy.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html,bot/templates/passenger_privacy.html,bot/handlers/common.py,bot/handlers/settings.py,bot/services/assistant_pairing.py,bot/services/assistant_quotes.py,bot/services/assistant_rail.py,bot/services/assistant_booking.py,bot/static/assistant_pairing.js,bot/static/assistant_owner_review.js,bot/static/assistant_owner_review.css,bot/templates/assistant_pairing.html,bot/templates/assistant_owner_review.html,database/models.py"
 
 jobs:
   test:

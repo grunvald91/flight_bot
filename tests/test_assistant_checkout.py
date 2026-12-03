@@ -18,7 +18,7 @@ from database.models import AssistantFlightQuote, Base, PassengerProfile
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirm_action", ["success", "rotated_reference", "price_changed", "profile_changed", "revoked",
-                                          "revoked_during_provider_call", "untrusted_link", "expired_link"])
+                                          "revoked_during_provider_call", "untrusted_link", "expired_link", "self_service", "self_service_disabled"])
 async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, monkeypatch, confirm_action):
     monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
     day = (datetime.now(timezone.utc).date() + timedelta(days=5)).isoformat()
@@ -60,7 +60,11 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
         )
 
         challenge = await pairing.start()
-        invite = await pairing.approve_for_owner_browser(challenge.approval_token, 101)
+        self_mode = confirm_action in {"self_service", "self_service_disabled"}
+        if self_mode:
+            await pairing.set_self_service_enabled(True, 990)
+            assert await pairing.request_self_service(101)
+        invite = await pairing.approve_for_owner_browser(challenge.approval_token, 101, self_service=self_mode)
         other = await pairing.start()
         other_invite = await pairing.approve_for_owner_browser(other.approval_token, 202)
         kwargs = dict(transport=httpx.ASGITransport(app=web.app), base_url=web.EXPECTED_ORIGIN,
@@ -114,6 +118,12 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
                 provider.return_value["pay_url"] = "https://checkout.tutu.ru.example.invalid/checkout"
             if confirm_action == "expired_link":
                 provider.return_value["pay_url_expires_at"] = "2001-01-01T10:00:00+03:00"
+            if confirm_action == "self_service_disabled":
+                await pairing.set_self_service_enabled(False, 990)
+                assert (await owner.post("/api/assistant/owner/confirm", json=confirm)).status_code == 401
+                assert (await dot.post("/api/assistant/receipt", json=ref)).status_code == 401
+                provider.assert_not_awaited()
+                return
             denied = await dot.post("/api/assistant/owner/confirm", json=confirm)
             assert denied.status_code == 403
             assert (await intruder.post("/api/assistant/owner/confirm", json=confirm)).status_code == 409
@@ -136,7 +146,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
                 assert receipt.json() == {"state": "expired", "expires_at": "2001-01-01T10:00:00+03:00"}
                 provider.assert_awaited_once()
                 return
-            if confirm_action not in {"success", "rotated_reference"}:
+            if confirm_action not in {"success", "rotated_reference", "self_service"}:
                 assert done.status_code == (401 if confirm_action == "revoked" else 409), done.text
                 provider.assert_not_awaited()
                 return
@@ -176,7 +186,8 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
 
 
 @pytest.mark.asyncio
-async def test_exact_rail_seat_private_review_and_single_pay_link(tmp_path, monkeypatch):
+@pytest.mark.parametrize("self_mode", [False, True])
+async def test_exact_rail_seat_private_review_and_single_pay_link(tmp_path, monkeypatch, self_mode):
     from bot.services.assistant_rail import AssistantRailQuotes
     from tests.test_assistant_rail import fixture
 
@@ -214,7 +225,10 @@ async def test_exact_rail_seat_private_review_and_single_pay_link(tmp_path, monk
             101, web.crypto.encrypt(web._pack_profiles({"primary": synthetic}), owner_id=101)
         )
         challenge = await pairing.start()
-        invite = await pairing.approve_for_owner_browser(challenge.approval_token, 101)
+        if self_mode:
+            await pairing.set_self_service_enabled(True, 990)
+            assert await pairing.request_self_service(101)
+        invite = await pairing.approve_for_owner_browser(challenge.approval_token, 101, self_service=self_mode)
         kwargs = dict(transport=httpx.ASGITransport(app=web.app), base_url=web.EXPECTED_ORIGIN,
                       headers={"Origin": web.EXPECTED_ORIGIN})
         domain = web.urlparse(web.EXPECTED_ORIGIN).hostname

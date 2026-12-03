@@ -180,7 +180,7 @@ class AssistantRailQuotes:
 
     async def quote(self, browser_token, origin, destination, day, train, wagon, seat):
         from datetime import timezone
-        from bot.services.assistant_pairing import _digest, _valid, _now, _SCOPE
+        from bot.services.assistant_pairing import _digest, _valid, _now, checkout_scope_condition
         from bot.services.assistant_quotes import validate_search, QUOTE_TTL
         from database.models import AssistantBrowserGrant, AssistantFlightQuote
         from sqlalchemy import select
@@ -192,7 +192,7 @@ class AssistantRailQuotes:
         def grant():
             return select(AssistantBrowserGrant.telegram_id).where(
                 AssistantBrowserGrant.browser_hash == browser_hash,
-                AssistantBrowserGrant.scope == _SCOPE,
+                checkout_scope_condition(_now()),
                 AssistantBrowserGrant.telegram_id.is_not(None), AssistantBrowserGrant.expires_at > _now(),
             )
         async with self.sessions() as s:
