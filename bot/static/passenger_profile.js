@@ -269,7 +269,7 @@
     $('bookingConsent').disabled=true;
     $('bookingBtn').disabled=true;
     $('reviewProfile').classList.remove('hidden');
-    ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
+    ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden'); $('ordinaryParts').textContent=''; $('ordinaryParts').classList.add('hidden');
   }
 
   // Do not leave an opened passport review on a backgrounded Mini App.
@@ -277,7 +277,7 @@
     if (document.visibilityState==='hidden') {
       invalidateConfirmation();
       resetEditor();
-      ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
+      ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden'); $('ordinaryParts').textContent=''; $('ordinaryParts').classList.add('hidden');
     }
   });
 
@@ -441,6 +441,17 @@
     profileBusy=true; invalidateConfirmation(); $('ordinaryCheckout').disabled=true;
     try {
       const result=await api('api/booking/site-link',{method:'POST',body:'{}'});
+      const parts=$('ordinaryParts'); parts.textContent=''; parts.classList.add('hidden');
+      if (result.self_transfer && Array.isArray(result.parts) && result.parts.length>1) {
+        $('ordinaryLink').classList.add('hidden'); $('ordinaryLink').removeAttribute('href');
+        for (const part of result.parts) {
+          const link=document.createElement('a'); link.className='pay'; link.rel='noreferrer noopener';
+          link.href=part.url; link.textContent=part.label; parts.appendChild(link);
+        }
+        parts.classList.remove('hidden');
+        setStatus('bookingStatus','Отдельные билеты и платежи. Оформите все участки. Стыковка не защищена. Данные не отправлялись.');
+        return;
+      }
       ordinaryUrl=result.url;
       $('ordinaryLink').href=ordinaryUrl;
       $('ordinaryLink').textContent=result.search_redirect?'Открыть результаты на Туту':'Открыть оформление на Туту';
@@ -474,7 +485,7 @@
       for (const [key,value] of Object.entries(result.profile)) if (form.elements[key]) form.elements[key].value=value ?? '';
       syncExpiry();
       $('profileHeading').textContent='Изменить пассажира';
-      if (form.elements.document_type.value==='RUSSIAN_PASSPORT' && !form.elements.avia_first_name.value && editorOpen) {
+      if (['RUSSIAN_PASSPORT','BIRTH_CERTIFICATE'].includes(form.elements.document_type.value) && !form.elements.avia_first_name.value && editorOpen) {
         form.elements.avia_first_name.focus();
       }
     } catch(err) { setStatus('profileStatus',err.message,'error'); }
@@ -576,7 +587,7 @@
     const ids=confirmedProfileIds;
     const infant=confirmedRailInfant;
     const citizenship=confirmedBirthCitizenship;
-    ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
+    ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden'); $('ordinaryParts').textContent=''; $('ordinaryParts').classList.add('hidden');
     if (!id || !ids || infant!==railInfant() || citizenship!==birthCitizenship() || JSON.stringify(ids)!==JSON.stringify(selectedBookingIds())) { invalidateConfirmation(); bookingInFlight=false; return; }
     invalidateConfirmation();
     $('saveBtn').disabled=true;
