@@ -116,7 +116,7 @@ def test_registration_preflight_never_calls_write_on_invalid_schema():
         with patch.object(module, "streamable_http_client", transport), patch.object(module, "ClientSession", client):
             with pytest.raises(module.CheckoutNotSent):
                 asyncio.run(module.TutuMCPClient().register_checkout_passengers(
-                    passengers=[], customer={}, avia_offer={}))
+                    passengers=[], customer={}, avia_offer={"offer_hash":"synthetic"}))
         session.call_tool.assert_not_awaited()
 
 
@@ -141,7 +141,7 @@ def test_registration_post_invocation_error_is_not_definite():
     with patch.object(module, "streamable_http_client", transport), patch.object(module, "ClientSession", client):
         with pytest.raises(RuntimeError) as error:
             asyncio.run(module.TutuMCPClient().register_checkout_passengers(
-                passengers=[], customer={}, avia_offer={}))
+                passengers=[], customer={}, avia_offer={"offer_hash":"synthetic"}))
         assert not isinstance(error.value, module.CheckoutNotSent)
     session.call_tool.assert_awaited_once()
 
