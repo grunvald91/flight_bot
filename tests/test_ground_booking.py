@@ -86,3 +86,75 @@ async def test_prepare_confirm_ground_keeps_document_spelling(monkeypatch,mode):
     provider.assert_not_awaited()
     await web.api_confirm_booking(web.BookingConfirmation(**data,confirmed=True),None)
     provider.assert_awaited_once_with(passengers=[{**profile["passenger"],"voyager_type":"ADULT"}],customer=profile["customer"],**{mode+"_offer":p["checkout_ref"]})
+
+
+def adult(name):
+    return web._validated_profile(web.ProfileInput(first_name=name,last_name="ПАССАЖИР",birthday="1990-01-01",
+        sex="MALE",document_type="RUSSIAN_PASSPORT",document_number="0000000000",
+        email="synthetic@example.invalid",phone="+79990001122",storage_consent=True))
+
+
+def group_payload(mode):
+    p=payload(mode)
+    if mode=="rail":
+        p["checkout_ref"]["seat_numbers"]=["12","13"]
+        p["offer_summary"]["seat_numbers"]=["12","13"]
+    else:
+        p["checkout_ref"].update(passengers=2,passengers_adult=2)
+        p["offer_summary"]["passenger_count"]=2
+    p["offer_summary"]["price_amount"]="2000"
+    return p
+
+
+@pytest.mark.parametrize("mode",["rail","bus"])
+def test_group_selection_order_and_repeated_person(mode):
+    p=group_payload(mode)
+    a,b=adult("ПЕРВЫЙ"),adult("ВТОРОЙ")
+    a["person_id"]="person1"
+    b["person_id"]="person2"
+    collection=web._pack_profiles({"primary":a,"second":b,"other_doc":dict(a)})
+    data=web.BookingPrepare(profile_ids=["second","primary"],review_full=True,expected_version=1)
+    ids,profiles,snapshot=web._booking_selection(collection,data,p)
+    assert ids==["second","primary"]
+    assert [v["first_name"] for v in snapshot["passengers"]]==["ВТОРОЙ","ПЕРВЫЙ"]
+    assert snapshot["customer"]["first_name"]=="ВТОРОЙ"
+    if mode=="rail":
+        assert snapshot["offer"]["seat_numbers"]==["12","13"]
+    for invalid in (["primary","primary"],["primary","other_doc"],["primary"],["primary","second","other_doc"]):
+        with pytest.raises(HTTPException):
+            web._booking_selection(collection,web.BookingPrepare(profile_ids=invalid,review_full=True,expected_version=1),p)
+
+
+@pytest.mark.asyncio
+async def test_group_review_token_cannot_swap_seat_assignments(monkeypatch):
+    a,b=adult("ПЕРВЫЙ"),adult("ВТОРОЙ")
+    collection=web._pack_profiles({"primary":a,"second":b})
+    p=group_payload("rail")
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":p}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"t"*32))
+    monkeypatch.setattr(web,"_rate_limit",lambda *a:None)
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    monkeypatch.setattr(web,"_recheck_ground",AsyncMock())
+    state={}
+    async def prepare(launch,owner,fingerprint,version,token_hash):
+        state.update(fingerprint=fingerprint,version=version,token_hash=token_hash)
+        return True
+    async def begin(launch,owner,token,fingerprint,version):
+        return state["fingerprint"]==fingerprint and state["version"]==version and state["token_hash"]==web.hashlib_sha256(token)
+    monkeypatch.setattr(web,"prepare_booking",prepare)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    monkeypatch.setattr(web,"finish_booking",AsyncMock())
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    result=await web.api_prepare_booking(web.BookingPrepare(profile_ids=["primary","second"],review_full=True,expected_version=1),None)
+    assert [(r["first_name"],r["seat_number"]) for r in result["reviews"]]==[("ПЕРВЫЙ","12"),("ВТОРОЙ","13")]
+    args={"reviewed_full":True,"confirmed":True,"confirmation_token":result["confirmation_token"]}
+    with pytest.raises(HTTPException):
+        await web.api_confirm_booking(web.BookingConfirmation(**args,profile_ids=["second","primary"]),None)
+    provider.assert_not_awaited()
+    await web.api_confirm_booking(web.BookingConfirmation(**args,profile_ids=["primary","second"]),None)
+    provider.assert_awaited_once()
+    assert [x["first_name"] for x in provider.await_args.kwargs["passengers"]]==["ПЕРВЫЙ","ВТОРОЙ"]
+    assert provider.await_args.kwargs["rail_offer"]["seat_numbers"]==["12","13"]
