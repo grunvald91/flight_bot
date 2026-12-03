@@ -739,6 +739,8 @@ def _format_baggage(conditions: dict) -> str:
             parts.append(f"{int(bag['pieces'])} мест.")
         if bag["weight_kg"] is not None:
             parts.append(f"до {bag['weight_kg']:g} кг")
+        if isinstance(raw,dict) and isinstance(raw.get("dimensions"),str) and raw["dimensions"].strip():
+            parts.append(raw["dimensions"].strip()[:100])
         return f"{label}: "+(" · ".join(parts) if parts else "включено")
     checked=describe(conditions.get("baggage"),"багаж","без багажа","багаж не указан")
     hand=describe(conditions.get("cabin_baggage") or conditions.get("carry_on"),
@@ -1051,7 +1053,9 @@ def _format_complex_offer(offer):
         try:
             summary=_booking_summary(offer)
         except (ValueError,TypeError,AttributeError,KeyError):
-            summary={"self_transfer":_complex_offer(offer),"segments":[]}
+            ref=offer.get("checkout_ref") or {}
+            summary={"self_transfer":bool(ref.get("is_multi_pnr") or ref.get("checkout_parts") or offer.get("has_self_transfer") or offer.get("is_multi_pnr")),
+                     "return_departure_at":ref.get("return_departure_at"),"segments":[]}
     if _segment_self_transfer(offer):
         summary={**summary,"self_transfer":True}
     price=summary.get("price_amount") or (offer.get("price") or {}).get("amount")
