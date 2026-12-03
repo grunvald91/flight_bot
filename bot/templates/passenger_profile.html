@@ -33,6 +33,7 @@
     <label id="bookingProfileField">Пассажир<select id="bookingProfile"></select></label>
     <label id="railInfantField" class="check hidden"><input type="checkbox" id="railInfant"> <span>Добавить ребёнка без отдельного места (возраст и бесплатный тариф проверяются)</span></label>
     <div id="groupPassengers" class="hidden"></div>
+    <label id="birthCitizenshipField" class="check hidden"><input id="birthCitizenship" type="checkbox"><span>Если выбран ребёнок по свидетельству о рождении, подтверждаю его гражданство РФ. Для такого документа нужны внутренний маршрут и возраст младше 14 лет.</span></label>
     <button id="reviewProfile" class="secondary" type="button">Показать данные для сверки</button>
     <button id="editBookingProfile" class="secondary" type="button">Изменить или добавить пассажира</button>
     <div id="passengerSummary" class="summary"></div>
@@ -86,7 +87,7 @@
         <label>Дата рождения<input name="birthday" type="date" required autocomplete="off"></label>
         <label>Пол<select name="sex" required><option value="">Выберите</option><option value="MALE">Мужской</option><option value="FEMALE">Женский</option></select></label>
         <label><span id="documentLabel">Номер документа</span><input name="document_number" required maxlength="30" autocomplete="off"></label>
-        <p id="birthCertificateHint" class="full muted hidden">Введите римские цифры латинскими буквами, две русские буквы серии и шесть цифр номера, например II-МЮ-123456. Для зарубежной поездки ребёнка обычно требуется загранпаспорт; проверьте требования маршрута. Свидетельство можно использовать в поддерживаемом семейном оформлении поезда с отдельным местом. Для других поездок проверьте требования перевозчика на Туту.</p>
+        <p id="birthCertificateHint" class="full muted hidden">Введите римские цифры латинскими буквами, две русские буквы серии и шесть цифр номера, например II-МЮ-123456. Для зарубежной поездки ребёнка обычно требуется загранпаспорт; проверьте требования маршрута. Свидетельство можно использовать для поддерживаемых поездок по России, включая внутренние авиарейсы для граждан РФ младше 14 лет. Для других поездок проверьте требования перевозчика на Туту.</p>
         <label id="expiryField">Действует до<input name="expires_at" type="date" required autocomplete="off"></label>
         <label>Email получателя билета (для ребёнка — взрослого)<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
         <label class="full">Телефон получателя билета (для ребёнка — взрослого)<input name="phone" type="tel" required maxlength="20" placeholder="+79991234567" autocomplete="off"></label>
