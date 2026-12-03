@@ -107,7 +107,10 @@
     const previous=Array.from(box.querySelectorAll('select'),s=>s.value);
     box.textContent='';
     box.classList.toggle('hidden',count<=1);
-    if (count<=1) { $('bookingProfileField').classList.toggle('hidden',(context?.profiles||[]).length<=1); return; }
+    if (count<=1) {
+      if (previous[0] && Array.from($('bookingProfile').options).some(o=>o.value===previous[0])) $('bookingProfile').value=previous[0];
+      $('bookingProfileField').classList.toggle('hidden',(context?.profiles||[]).length<=1); return;
+    }
     $('bookingProfileField').classList.add('hidden');
     const note=document.createElement('p'); note.className='muted';
     note.textContent='Выберите отдельного пассажира для каждого места. Первый пассажир — взрослый получатель билетов.';
@@ -121,7 +124,8 @@
       const placeholder=document.createElement('option');
       placeholder.value=''; placeholder.textContent='Выберите документ';
       select.prepend(placeholder);
-      select.value=previous[i]||(i===0 && context.offer_summary.product==='rail' && context.offer_summary.seat_numbers.length===1?$('bookingProfile').value:'');
+      const candidate=previous[i]||(i===0 && context.offer_summary.product==='rail' && context.offer_summary.seat_numbers.length===1?$('bookingProfile').value:'');
+      select.value=Array.from(select.options).some(o=>o.value===candidate)?candidate:'';
       select.addEventListener('change',()=>{invalidateConfirmation();});
       label.appendChild(select); box.appendChild(label);
     }
