@@ -1,0 +1,59 @@
+name: Rail seatmap read-only sample
+on:
+  push:
+    branches: [feature/unified-ticket-results-20261203]
+    paths: ['.github/workflows/rail-seatmap-sample.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'mcp>=1.26,<2' jsonschema
+      - name: Inspect public rail offer and seat geometry (no reservation)
+        run: |
+          python - <<'PY'
+          import asyncio, json
+          from datetime import date, timedelta
+          from bot.services.tutu_mcp import TutuMCPClient
+
+          def dump(label, value):
+              print(label + ": " + json.dumps(value, ensure_ascii=False, default=str))
+
+          async def main():
+              client = TutuMCPClient()
+              day = (date.today() + timedelta(days=7)).isoformat()
+              result = await client.search_rail("Москва", "Санкт-Петербург", day, page_size=10)
+              offers = result.get("offers", [])
+              dump("SEARCH_KEYS", list(result))
+              refs = [row.get("details_ref") for row in offers if isinstance(row, dict) and isinstance(row.get("details_ref"), dict)]
+              if not refs:
+                  raise RuntimeError("No detail references in sample rail search")
+              ref = refs[0]
+              dump("DETAIL_REF_KEYS", list(ref))
+              summary = await client.get_rail_seatmap(ref, task="summary")
+              dump("SUMMARY", summary)
+              map_response = await client.get_rail_seatmap(ref)
+              cars = map_response.get("cars", [])
+              dump("MAP_KEYS", list(map_response))
+              dump("CAR_KEYS", list(cars[0]) if cars else [])
+              car = next((c for c in cars if isinstance(c, dict) and c.get("car_number") and c.get("seats")), None)
+              if not car:
+                  raise RuntimeError("No car with seats returned")
+              full = await client.get_rail_seatmap(ref, car_number=str(car["car_number"]), view="full")
+              dump("FULL_KEYS", list(full))
+              full_cars = full.get("cars", [])
+              if not full_cars:
+                  raise RuntimeError("Full car not returned")
+              fc = full_cars[0]
+              dump("CAR_META", {k:v for k,v in fc.items() if k != "seats"})
+              dump("SEAT_SAMPLES", fc.get("seats", [])[:5])
+              together = await client.get_rail_seatmap(ref, task="together", seats_together=2)
+              dump("TOGETHER", together)
+          asyncio.run(main())
+          PY
