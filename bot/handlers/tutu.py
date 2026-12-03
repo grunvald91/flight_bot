@@ -326,7 +326,10 @@ async def _show_carousel_page(
 
 def _transfer_count(offer: dict) -> int:
     legs = offer.get("legs") or []
-    if not legs or any(not isinstance(leg, dict) or not (leg.get("segments") or []) for leg in legs):
+    if not isinstance(legs, list) or not legs or any(
+        not isinstance(leg, dict) or not isinstance(leg.get("segments"), list)
+        or not leg["segments"] or any(not isinstance(seg, dict) or not seg for seg in leg["segments"])
+        for leg in legs):
         return 10**9  # Unknown itinerary must not masquerade as a nonstop flight.
     return sum(len(leg["segments"]) - 1 for leg in legs)
 
@@ -337,8 +340,10 @@ def _sort_offers(offers: list[dict], sort_mode: str) -> list[dict]:
             info = offer.get("price") or {}
             if info.get("currency") not in (None, "RUB"):
                 return None
+            if isinstance(info.get("amount"), bool):
+                return None
             amount = float(info.get("amount"))
-            return amount if math.isfinite(amount) and amount > 0 else None
+            return amount if math.isfinite(amount) and 0 < amount <= 10_000_000 else None
         except (AttributeError, TypeError, ValueError, OverflowError):
             return None
 
@@ -675,14 +680,15 @@ def _booking_summary(offer: dict) -> dict:
 def _format_offer(offer: dict) -> str:
     price = (offer.get("price") or {}).get("amount", 0)
     legs = offer.get("legs") or []
-    outbound = legs[0] if legs else {}
+    outbound = legs[0] if isinstance(legs, list) and legs and isinstance(legs[0], dict) else {}
     segments = outbound.get("segments") or []
+    segments = [seg for seg in segments if isinstance(seg, dict)] if isinstance(segments, list) else []
     flight_numbers = ", ".join(
         str(segment.get("voyage_no")) for segment in segments if segment.get("voyage_no")
     ) or "—"
     carriers = ", ".join(str(x) for x in offer.get("carriers") or []) or "—"
-    transfer_count = max(0, len(segments) - 1)
-    transfers = "прямой" if transfer_count == 0 else f"пересадок: {transfer_count}"
+    transfer_count = _transfer_count(offer)
+    transfers = "прямой" if transfer_count == 0 else f"пересадок: {transfer_count}" if transfer_count < 10**9 else "пересадки неизвестны"
 
     variants = offer.get("variants") or []
     cheapest = variants[0] if variants else {}
