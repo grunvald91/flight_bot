@@ -401,14 +401,17 @@ def _supports_saved_checkout(offer: dict) -> bool:
             return False
         if ref.get("return_departure_at") and summary.get("return_departure_at")!=ref["return_departure_at"]:
             return False
-        if sum(counts)>1 and (summary.get("price_currency")!="RUB" or not math.isfinite(float(summary.get("price_amount"))) or not 0<float(summary["price_amount"])<=10_000_000 or isinstance(summary.get("price_amount"),bool)):
+        complex_trip=bool(ref.get("return_departure_at") or ref.get("is_multi_pnr") or ref.get("checkout_parts"))
+        if (sum(counts)>1 or complex_trip) and (summary.get("price_currency")!="RUB" or not math.isfinite(float(summary.get("price_amount"))) or not 0<float(summary["price_amount"])<=10_000_000 or isinstance(summary.get("price_amount"),bool)):
             return False
         if not all(ref.get(key) for key in ("offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at")):
             return False
         if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None or summary.get("departure_at") != ref["departure_at"]:
             return False
         segments = summary.get("segments") or []
-        required=("from","to","flight","departure_at","arrival_at") if sum(counts)>1 else ("from","to","flight","departure_at")
+        if complex_trip and len(segments)<2:
+            return False
+        required=("from","to","flight","departure_at","arrival_at") if sum(counts)>1 or complex_trip else ("from","to","flight","departure_at")
         return bool(segments) and all(all(segment.get(key) for key in required) for segment in segments)
     except (TypeError, ValueError, AttributeError):
         return False
@@ -698,7 +701,6 @@ def _booking_summary(offer: dict) -> dict:
     round_trip=bool(checkout_ref.get("return_departure_at"))
     outbound=first_leg if round_trip else last_leg
     price = offer.get("price") or {}
-    checkout_ref = offer.get("checkout_ref") or {}
     variants = offer.get("variants") or []
     conditions = (variants[0].get("conditions") or {}) if variants else {}
     return {
