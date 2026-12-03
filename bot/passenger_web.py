@@ -117,12 +117,14 @@ class BookingRecovery(BaseModel):
 
 class BookingPrepare(ProfileSelection):
     profile_ids: list[str] | None = None
+    family_review: bool = False
     review_full: bool = False
     expected_version: int
 
 
 class BookingConfirmation(ProfileSelection):
     profile_ids: list[str] | None = None
+    family_review: bool = False
     confirmed: bool
     reviewed_full: bool = False
     confirmation_token: str
@@ -628,6 +630,8 @@ def _booking_selection(collection, data, payload):
               "summary":payload["offer_summary"],"passengers":[{**p["passenger"],"voyager_type":"ADULT"} for p in profiles],
               "customer":dict(profiles[0]["customer"])}
     if family_rail:
+        if not data.family_review:
+            raise HTTPException(409,"Обновите форму, чтобы увидеть детский тариф и подтвердить все места.")
         snapshot["family_rail"]=True
     return ids,profiles,snapshot
 
