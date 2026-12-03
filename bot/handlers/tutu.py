@@ -989,7 +989,13 @@ def _complex_offer(offer):
 def _format_complex_offer(offer):
     summary=offer.get("booking_summary") or _booking_summary(offer)
     price=summary.get("price_amount") or (offer.get("price") or {}).get("amount")
-    lines=[f"<b>{'Туда и обратно' if summary.get('return_departure_at') else 'Маршрут с самостоятельной пересадкой'} · {html.escape(format_price(math.ceil(float(price))))}</b>"]
+    try:
+        amount=float(price)
+        price_label=format_price(amount) if not isinstance(price,bool) and math.isfinite(amount) and amount>0 else "Цена не указана"
+    except (ValueError,TypeError,OverflowError):
+        price_label="Цена не указана"
+    label="Туда и обратно" if summary.get("return_departure_at") else "Маршрут с самостоятельной пересадкой"
+    lines=[f"<b>{label} · {html.escape(price_label)}</b>"]
     for seg in summary.get("segments") or []:
         lines.append(f"{html.escape(str(seg.get('flight') or '—'))} · {html.escape(str(seg.get('from') or '—'))} → {html.escape(str(seg.get('to') or '—'))}\n{html.escape(_format_datetime(seg.get('departure_at')))} → {html.escape(_format_datetime(seg.get('arrival_at')))}")
     if summary.get("self_transfer"):
