@@ -229,6 +229,8 @@ def test_delete_all_requires_current_version_and_active_launch(monkeypatch):
 
 @pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
 def test_real_storage_serializes_updates_and_revokes_old_launches(monkeypatch):
+    from bot.services import privacy
+    monkeypatch.setattr(privacy,"BOT_TOKEN","synthetic-local-profile-test-key")
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
     from sqlalchemy import select
     from database.models import Base, PassengerWebLaunch
@@ -750,6 +752,8 @@ def test_party_api_returns_no_documents_and_cannot_edit_profiles(monkeypatch):
 
 @pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
 def test_party_bridge_owner_version_and_one_use(monkeypatch):
+    from bot.services import privacy
+    monkeypatch.setattr(privacy,"BOT_TOKEN","synthetic-local-profile-test-key")
     from datetime import date,timedelta
     from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
     from database.models import Base
