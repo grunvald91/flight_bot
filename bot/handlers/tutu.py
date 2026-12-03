@@ -384,7 +384,20 @@ def _transfer_count(offer: dict) -> int:
         or not leg["segments"] or any(not isinstance(seg, dict) or not seg for seg in leg["segments"])
         for leg in legs):
         return 10**9  # Unknown itinerary must not masquerade as a nonstop flight.
-    return sum(len(leg["segments"]) - 1 for leg in legs)
+    ref=offer.get("checkout_ref") or {}
+    if not isinstance(ref,dict):
+        return 10**9
+    segments=[seg for leg in legs for seg in leg["segments"]]
+    return_at=ref.get("return_departure_at")
+    if return_at:
+        positions=[i for i,seg in enumerate(segments) if seg.get("departure_at")==return_at]
+        if len(positions)!=1 or positions[0]==0:
+            return 10**9
+        return len(segments)-2
+    if ref.get("is_round_trip") or any(leg.get("label")=="return" for leg in legs):
+        return 10**9
+    # Multi-PNR may represent each ticket as its own leg, not a direction.
+    return len(segments)-1
 
 
 def _sort_offers(offers: list[dict], sort_mode: str) -> list[dict]:
