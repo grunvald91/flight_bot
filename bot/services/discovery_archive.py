@@ -96,9 +96,9 @@ def can_open_result(payload: dict, callback) -> bool:
     user = getattr(getattr(callback, "from_user", None), "id", None)
     chat_now = getattr(getattr(getattr(callback, "message", None), "chat", None), "id", None)
     if owner is not None:
-        return user == owner or (chat is not None and user == chat == chat_now)
+        return user == owner and (chat is None or chat_now == chat)
     if chat is not None:
-        return chat_now == chat
+        return chat_now == chat and not any(offer.get("checkout_ref") for offer in payload.get("offers") or [])
     return not any(offer.get("checkout_ref") for offer in payload.get("offers") or [])
 
 
