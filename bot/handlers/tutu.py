@@ -399,14 +399,15 @@ def _supports_saved_checkout(offer: dict) -> bool:
         counts=avia_party_counts(ref)
         if sum(counts)>1 and (ref.get("is_round_trip") or ref.get("return_departure_at")):
             return False
-        if sum(counts)>1 and (summary.get("price_currency")!="RUB" or not math.isfinite(float(summary['price_amount'])) or float(summary['price_amount'])<=0):
+        if sum(counts)>1 and (summary.get("price_currency")!="RUB" or not math.isfinite(float(summary.get("price_amount"))) or not 0<float(summary["price_amount"])<=10_000_000 or isinstance(summary.get("price_amount"),bool)):
             return False
         if not all(ref.get(key) for key in ("offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at")):
             return False
         if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None or summary.get("departure_at") != ref["departure_at"]:
             return False
         segments = summary.get("segments") or []
-        return bool(segments) and all(all(segment.get(key) for key in ("from", "to", "flight", "departure_at")) for segment in segments)
+        required=("from","to","flight","departure_at","arrival_at") if sum(counts)>1 else ("from","to","flight","departure_at")
+        return bool(segments) and all(all(segment.get(key) for key in required) for segment in segments)
     except (TypeError, ValueError, AttributeError):
         return False
 
