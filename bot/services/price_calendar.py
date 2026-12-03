@@ -17,7 +17,11 @@ def daily_fares(rows, start: date, days: int, *, direct_only=False):
         dest = row.get("destination")
         if not isinstance(dest, str) or not re.fullmatch(r"[A-Z]{3}", dest):
             continue
+        if row.get("return_at") or row.get("return_date") or str(row.get("currency") or "RUB").upper() != "RUB":
+            continue
         raw = row.get("departure_at")
+        if not isinstance(raw, str):
+            continue
         try:
             day = date.fromisoformat(raw[:10])
             if isinstance(row.get("price"), bool):
