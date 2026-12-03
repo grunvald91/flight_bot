@@ -6,6 +6,9 @@ on:
     paths:
       - 'bot/services/unified_search.py'
       - 'tests/test_unified_search.py'
+      - 'tests/test_search_orchestrator.py'
+      - 'bot/services/search_orchestrator.py'
+      - 'bot/handlers/**'
       - '.github/workflows/unified-ticket-results.yml'
 permissions:
   contents: read
@@ -18,8 +21,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install pytest
-      - run: python -m pytest -q tests/test_unified_search.py
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install pytest pytest-asyncio aiosqlite greenlet
+      - name: Model and regression tests
+        env:
+          DB_TYPE: sqlite
+          DB_NAME: test_flight_bot
+          PYTHONPATH: .
+          ADMIN_IDS: ""
+        run: |
+          python -m compileall -q bot database tests
+          python -m pytest -q tests/test_unified_search.py tests/test_search_orchestrator.py tests/test_compact_search.py tests/test_travel_planner.py tests/test_saved_passenger_checkout.py
   mcp-inventory:
     runs-on: ubuntu-latest
     timeout-minutes: 5
