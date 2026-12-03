@@ -325,3 +325,68 @@ def test_sort_does_not_crash_on_mixed_provider_date_types():
     second["departure_at"]=DAY+"T10:00:00+03:00"
     assert len(tutu._sort_offers([first,second],"price"))==2
     assert not tutu._matches_requested_dates(first,DAY)
+
+
+@pytest.mark.asyncio
+async def test_return_search_to_card_and_restored_checkout_keep_same_offer(monkeypatch,tmp_path):
+    """Exercise the actual handler, persisted result and carousel, not just helpers."""
+    from unittest.mock import AsyncMock
+    from bot.handlers import tutu
+    from bot.services import search_orchestrator,ticket_presentation
+    from bot.services.discovery_archive import DiscoveryArchive
+    from bot.services.tutu_mcp import SearchResultCache
+    valid=round_trip()
+    valid["offer_id"]="correct-return"
+    wrong=deepcopy(valid)
+    wrong["offer_id"]="wrong-party"
+    wrong["checkout_ref"]["passengers_child"]=0
+    wrong["price"]["amount"]=500
+    one_way=offer()
+    one_way["offer_id"]="wrong-direction"
+    one_way["price"]["amount"]=200
+    other_day=deepcopy(valid)
+    other_day["offer_id"]="wrong-day"
+    other_day["checkout_ref"]["departure_at"]=RETURN+"T10:00:00+03:00"
+    other_day["price"]["amount"]=100
+    archive=DiscoveryArchive(tmp_path/"results.sqlite3")
+    cache=SearchResultCache()
+    provider=AsyncMock(return_value={"offers":[wrong,one_way,other_day,valid],"meta":{"complete":True}})
+    render=AsyncMock()
+    checkout=AsyncMock(return_value=None)
+    monkeypatch.setattr(search_orchestrator,"live_tickets",provider)
+    monkeypatch.setattr(ticket_presentation,"show_ticket",render)
+    monkeypatch.setattr(tutu,"_direct_booking_url",checkout)
+    monkeypatch.setattr(tutu,"save_air_route_search",AsyncMock())
+    monkeypatch.setattr(tutu,"discovery_archive",archive)
+    monkeypatch.setattr(tutu,"tutu_search_cache",cache)
+    message=SimpleNamespace(chat=SimpleNamespace(id=42,type="private"),
+        from_user=SimpleNamespace(id=42),message_id=123,edit_text=AsyncMock())
+    party={"adults":1,"children":1,"infants":1}
+    assert await tutu._run_tutu_search(message,"MOW","AER",DAY,owner_id=42,
+        progress_message=message,party=party,return_date=RETURN)
+    provider.assert_awaited_once()
+    assert provider.await_args.args[0].party==(1,1,1)
+    assert provider.await_args.kwargs["return_date"]==RETURN
+    selected=render.await_args.kwargs
+    assert selected["row"]["offer_id"]=="correct-return"
+    assert selected["ctx"].party==(1,1,1)
+    assert selected["row"]["booking_summary"]["to"]=="Сочи, AER"
+    assert selected["row"]["booking_summary"]["return_departure_at"]==RETURN+"T10:00:00+03:00"
+    kb=selected["keyboard"]
+    button=next(b for line in kb.inline_keyboard for b in line if (b.callback_data or "").startswith("tutulist:"))
+    key=button.callback_data.split(":")[1]
+    cache.discard(key)
+    saved=archive.get(key)
+    assert saved["meta"]["party"]==party and saved["meta"]["return_date"]==RETURN
+    assert len(saved["offers"])==1
+    assert build_view(to_flight_card(saved["offers"][0],selected["ctx"])).fingerprint()==build_view(to_flight_card(valid,selected["ctx"])).fingerprint()
+    message.reply_markup=tutu._tutu_list_card(key,saved,"price",0)[1]
+    callback=SimpleNamespace(message=message,from_user=SimpleNamespace(id=42),
+        data=f"tutupage:{key}:0:price",answer=AsyncMock())
+    await tutu.cb_tutu_page(callback)
+    assert render.await_count==2
+    restored=render.await_args.kwargs
+    assert restored["row"]["offer_id"]=="correct-return"
+    assert restored["ctx"].party==(1,1,1)
+    assert checkout.await_args.args[0]["checkout_ref"]==saved["offers"][0]["checkout_ref"]
+    assert checkout.await_args.args[0]["booking_summary"]["return_departure_at"]==RETURN+"T10:00:00+03:00"
