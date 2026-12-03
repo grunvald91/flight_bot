@@ -1,7 +1,7 @@
 import hashlib
 import json
 import secrets
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import case, delete, exists, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -87,7 +87,7 @@ async def create_web_launch(
         if date.fromisoformat(payload["day"]) < date.today():
             raise ValueError("Invalid departure date")
     raw_token = secrets.token_urlsafe(32)
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     checkout_hash = _checkout_hash(payload)
     async with async_session_maker() as session:
         # Opening a form is read-only with respect to the provider. Keep the
@@ -124,7 +124,7 @@ async def exchange_web_launch(
     *,
     session_minutes: int = 15,
 ) -> dict | None:
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
         async with async_session_maker() as session:
             session.add(TelegramInitDataReplay(
@@ -163,7 +163,7 @@ async def exchange_web_launch(
 
 
 async def authenticate_web_session(raw_session_id: str, raw_csrf: str | None = None) -> dict | None:
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session_maker() as session:
         result = await session.execute(
             select(PassengerWebLaunch).where(
@@ -202,7 +202,7 @@ async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, prev
     """Owner explicitly verified absence with provider; never retry the write here."""
     async with async_session_maker() as session:
         await _lock_owner(session, telegram_id)
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
         launch = await session.scalar(select(PassengerWebLaunch).where(
             PassengerWebLaunch.id == launch_id,
             PassengerWebLaunch.telegram_id == telegram_id,
@@ -235,7 +235,7 @@ async def acknowledge_no_previous_booking(telegram_id: int, launch_id: int, prev
 
 
 async def rotate_session_csrf(raw_session_id: str, raw_csrf: str) -> bool:
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session_maker() as session:
         result = await session.execute(
             update(PassengerWebLaunch)
@@ -298,7 +298,7 @@ async def _require_active_launch(session, telegram_id: int, launch_id: int | Non
             PassengerWebLaunch.id == launch_id,
             PassengerWebLaunch.telegram_id == telegram_id,
             PassengerWebLaunch.session_hash.is_not(None),
-            PassengerWebLaunch.session_expires_at > datetime.utcnow(),
+            PassengerWebLaunch.session_expires_at > datetime.now(timezone.utc).replace(tzinfo=None),
         ).with_for_update()
     )
     if launch is None:
@@ -310,7 +310,7 @@ async def save_profile_envelope(telegram_id: int, envelope: bytes, *, expected_v
     metadata = ProfileCrypto.metadata(envelope)
     if metadata["purpose"] != "passenger-profile":
         raise ValueError("Not a passenger profile envelope")
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session_maker() as session:
         user = await _lock_owner(session, telegram_id)
         await _require_active_launch(session, telegram_id, launch_id)
@@ -387,7 +387,7 @@ async def delete_passenger_profile(telegram_id: int, *, expected_version: int | 
             update(PassengerWebLaunch)
             .where(PassengerWebLaunch.telegram_id == telegram_id)
             .values(session_hash=None, csrf_hash=None, session_expires_at=None, result_encrypted=None,
-                    expires_at=datetime.utcnow(), confirmation_hash=None)
+                    expires_at=datetime.now(timezone.utc).replace(tzinfo=None), confirmation_hash=None)
         )
         await session.execute(delete(RequestLog).where(
             RequestLog.telegram_id.in_([telegram_id, request_log_identity(telegram_id)])))
@@ -402,7 +402,7 @@ async def prepare_booking(
     profile_version: int,
     confirmation_hash: str,
 ) -> bool:
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session_maker() as session:
         result = await session.execute(
             update(PassengerWebLaunch)
@@ -433,11 +433,11 @@ async def begin_booking_invocation(
     snapshot_hash: str,
     profile_version: int,
 ) -> bool:
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
         async with async_session_maker() as session:
             await _lock_owner(session, telegram_id)
-            now = datetime.utcnow()
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
             result = await session.execute(
                 update(PassengerWebLaunch)
                 .where(
@@ -491,7 +491,7 @@ async def finish_booking(launch_id: int, state: str, result_encrypted: bytes | N
 
 async def purge_expired_web_data() -> None:
     """Bound retention even when no user opens the Mini App."""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session_maker() as session:
         await session.execute(delete(TelegramInitDataReplay).where(TelegramInitDataReplay.expires_at < now))
         # A party handoff is not a booking record. Remove it as soon as its
@@ -522,7 +522,7 @@ async def purge_expired_web_data() -> None:
 
 async def save_party_counts(owner: int, launch_id: int, version: int, counts: dict) -> bool:
     """Persist only anonymous counts in the short-lived owner-bound launch."""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session_maker() as session:
         user = await _lock_owner(session, owner)
         current = await session.scalar(select(PassengerProfile.profile_version).where(PassengerProfile.user_id == user.id))
@@ -542,7 +542,7 @@ async def save_party_counts(owner: int, launch_id: int, version: int, counts: di
 
 async def consume_party_counts(owner: int, token: str, mode: str, day: str) -> dict | None:
     """One-use read. Never decrypt a profile in the Telegram bot process."""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session_maker() as session:
         user = await _lock_owner(session, owner)
         launch = await session.scalar(select(PassengerWebLaunch).where(
