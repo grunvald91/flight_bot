@@ -255,9 +255,6 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     keyboard = _carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url,
                                   compare_fares=compare_url, nearby=_nearby_rows(payload["meta"]))
     from bot.services.ticket_presentation import show_ticket
-    if _complex_offer(ordered[0]):
-        await publish(text,reply_markup=keyboard,disable_web_page_preview=True)
-        return True
     await show_ticket(progress_message if progress_message is not None else message,
                       row=ordered[0], ctx=ctx, index=0, text=text,
                       caption=_visual_caption(payload["meta"], 0, len(ordered)), keyboard=keyboard,
@@ -315,8 +312,9 @@ async def _show_carousel_page(
     search_key: str,
     index: int,
     sort_mode: str,
+    flight_mode=None,
 ):
-    if sort_mode not in ("price", "stops") or index < 0:
+    if flight_mode not in (None,"compact","detailed") or sort_mode not in ("price", "stops") or index < 0:
         await callback.answer("Некорректная страница.", show_alert=True)
         return
     markup = getattr(callback.message, "reply_markup", None)
@@ -347,12 +345,8 @@ async def _show_carousel_page(
     booking_url = await _direct_booking_url(offers[index], callback.from_user.id, callback.message.chat)
     meta = payload.get("meta") or {}
     keyboard = _carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url,
-                                  compare_fares=bool(meta.get("compare_fares")), nearby=_nearby_rows(meta))
+                                  compare_fares=bool(meta.get("compare_fares")), nearby=_nearby_rows(meta),flight_mode=flight_mode)
     from bot.services.ticket_presentation import show_ticket, replace_text
-    if _complex_offer(offers[index]):
-        await replace_text(callback.message,card,reply_markup=keyboard,disable_web_page_preview=True)
-        await callback.answer()
-        return
     from bot.services.search_orchestrator import ticket_context
     try:
         ctx = ticket_context(meta["owner_id"], meta["chat_id"], "avia", meta["origin"], meta["destination"],
@@ -361,7 +355,7 @@ async def _show_carousel_page(
         await replace_text(callback.message, card, reply_markup=keyboard, disable_web_page_preview=True)
     else:
         await show_ticket(callback.message, row=offers[index], ctx=ctx, index=index,
-                          text=card, caption=_visual_caption(meta, index, len(offers)), keyboard=keyboard)
+                          text=card, caption=_visual_caption(meta, index, len(offers)), keyboard=keyboard,flight_mode=flight_mode)
 
     await callback.answer()
 
@@ -458,7 +452,7 @@ def _carousel_keyboard(
     offers: list[dict],
     index: int,
     sort_mode: str,
-    *, booking_url: str | None = None, compare_fares: bool = False, nearby=(),
+    *, booking_url: str | None = None, compare_fares: bool = False, nearby=(), flight_mode=None,
 ) -> InlineKeyboardMarkup:
     offer = offers[index]
     rows: list[list[InlineKeyboardButton]] = []
@@ -497,6 +491,14 @@ def _carousel_keyboard(
         ),
     ])
 
+    legs=offer.get("legs") or []
+    if isinstance(legs,list) and all(isinstance(leg,dict) and isinstance(leg.get("segments"),list) for leg in legs):
+        segment_count=sum(len(leg["segments"]) for leg in legs)
+        if segment_count>=2 and _transfer_count(offer)>0:
+            from bot.services.flight_card_view import AUTO_COMPACT_FROM_SEGMENTS
+            mode=flight_mode or ("compact" if segment_count>=AUTO_COMPACT_FROM_SEGMENTS else "detailed")
+            target="detailed" if mode=="compact" else "compact"
+            rows.append([InlineKeyboardButton(text="Подробнее" if target=="detailed" else "Свернуть",callback_data=f"tutuview:{search_key}:{index}:{sort_mode}:{target}")])
     rows.append([InlineKeyboardButton(text="Все рейсы", callback_data=f"tutulist:{search_key}:{sort_mode}:{index // 8}")])
     if checkout_ref:
         rows.append([InlineKeyboardButton(text="Изменить обратную дату" if checkout_ref.get("return_departure_at") else "Туда и обратно",callback_data=f"tuturet:{search_key}:start")])
@@ -1068,3 +1070,21 @@ async def search_return_date(callback: CallbackQuery):
     if not ok:
         await progress.edit_text("Не удалось получить подходящие предложения туда и обратно. Выберите другую дату.",
             reply_markup=_return_calendar(parts[1],date.fromisoformat(meta["departure_date"]),date.fromisoformat(parts[2]).replace(day=1)))
+
+
+@router.callback_query(F.data.startswith("tutuview:"))
+async def cb_tutu_view(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    if len(parts)!=5 or parts[4] not in ("compact","detailed"):
+        await callback.answer("Недоступный вид карточки.",show_alert=True)
+        return
+    try:
+        index=int(parts[2])
+    except ValueError:
+        await callback.answer("Недоступный билет.",show_alert=True)
+        return
+    markup=getattr(callback.message,"reply_markup",None)
+    if not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.",show_alert=True)
+        return
+    await _show_carousel_page(callback,parts[1],index,parts[3],flight_mode=parts[4])
