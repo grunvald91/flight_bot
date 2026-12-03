@@ -136,7 +136,7 @@
         }
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
+        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false && !(context?.offer_summary?.product==='rail' && groupCount()>1)?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
         groups.get(person).appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
@@ -187,12 +187,12 @@
       addLine(box,summary.product==='rail'?'Поезд':'Рейс автобуса',summary.service);
       if (summary.carrier) addLine(box,'Перевозчик',summary.carrier);
       if (summary.car_number) addLine(box,'Вагон',summary.car_number);
-      if (summary.seat_numbers) addLine(box,'Место выбранного пассажира',summary.seat_numbers.join(', '));
+      if (summary.seat_numbers) addLine(box,'Выбранные места',summary.seat_numbers.join(', '));
       if (summary.product==='bus') addLine(box,'Место','Не выбирается при автооформлении');
     }
     if (summary.fare_family) addLine(box,'Тариф',summary.fare_family);
     if (summary.baggage) addLine(box,'Багаж',summary.baggage);
-    addLine(box,summary.price_preliminary?'Ориентировочная цена (итог на Туту)':'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
+    addLine(box,summary.product==='rail' && summary.price_basis!=='selected_passengers'?'Ориентир по взрослым местам (детский тариф после выбора)':summary.price_preliminary?'Ориентировочная цена (итог на Туту)':'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
     (summary.segments || []).forEach((s,i) => addLine(box,'Сегмент '+(i+1),`${s.from || '—'} → ${s.to || '—'} · ${s.flight || 'рейс не указан'} · ${fmtDate(s.departure_at)}`));
   }
 
@@ -221,7 +221,8 @@
     }
     addLine(box,'Дата рождения',profile.birthday);
     addLine(box,'Пол',profile.sex==='MALE'?'Мужской':'Женский');
-    addLine(box,'Тип пассажира','Взрослый');
+    addLine(box,'Тип тарифа',profile.voyager_type==='CHILD'?'Детский с местом':'Взрослый');
+    if (profile.seat_price!==undefined) addLine(box,'Цена места (до корзины)',String(profile.seat_price)+' ₽');
     addLine(box,'Документ',documentLabel(profile.document_type));
     addLine(box,'Номер документа',profile.document_number);
     if (profile.expires_at) addLine(box,'Действует до',profile.expires_at);
@@ -240,6 +241,7 @@
   function invalidateConfirmation() {
     reviewRequest++; confirmationToken=''; confirmedProfileId=null; confirmedProfileIds=null;
     $('passengerSummary').textContent='';
+    if (context?.purpose==='booking') renderTrip(context.offer_summary || {});
     $('bookingConsent').checked=false;
     $('bookingConsent').disabled=true;
     $('bookingBtn').disabled=true;
@@ -352,9 +354,10 @@
     $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':!['rail','bus'].includes(context?.offer_summary?.product) && selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
-      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,profile_ids:ids,review_full:true,expected_version:context.profile_version})});
+      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,profile_ids:ids,family_review:true,review_full:true,expected_version:context.profile_version})});
       if (requestId!==reviewRequest || JSON.stringify(selectedBookingIds())!==JSON.stringify(ids)) return;
       if (groupCount()>1 && (!Array.isArray(review.reviews) || review.reviews.length!==ids.length)) throw new Error('Не получены данные всех пассажиров для сверки.');
+      renderTrip(review.offer_summary || context.offer_summary || {});
       confirmationToken=review.confirmation_token; confirmedProfileId=id; confirmedProfileIds=ids.slice();
       if(groupCount()>1) {
         const box=$('passengerSummary'); box.textContent='';
@@ -552,7 +555,7 @@
     setStatus('bookingStatus','Передаю подтверждённые данные в Туту, без оплаты…');
     try {
       const result=await api('api/booking/confirm',{method:'POST',body:JSON.stringify({
-        confirmed:true,reviewed_full:true,profile_id:id,profile_ids:ids,confirmation_token:token
+        confirmed:true,reviewed_full:true,profile_id:id,profile_ids:ids,family_review:true,confirmation_token:token
       })});
       $('profileForm').reset();
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
