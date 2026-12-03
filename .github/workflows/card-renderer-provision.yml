@@ -1,0 +1,56 @@
+name: Provision ticket card renderer
+on:
+  push:
+    branches: [diagnostics/card-renderer-20261203]
+    paths: ['.github/workflows/card-renderer-provision.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ticket-renderer-provision
+  cancel-in-progress: false
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install renderer dependencies and smoke test
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          command_timeout: 18m
+          script: |
+            set -eu
+            cd /opt/flight_bot
+            export DEBIAN_FRONTEND=noninteractive
+            venv/bin/python -m pip install 'playwright>=1.51,<2' 'jinja2>=3.1,<4'
+            venv/bin/python -m playwright install --with-deps chromium
+            apt-get install -y fonts-inter
+            fc-match Inter
+            venv/bin/python - <<'PY'
+            import asyncio, time
+            from jinja2 import Environment
+            from playwright.async_api import async_playwright
+            async def main():
+                async with async_playwright() as p:
+                    browser = await p.chromium.launch(args=["--no-sandbox"])
+                    try:
+                        for i in range(3):
+                            start = time.monotonic()
+                            page = await browser.new_page(viewport={"width":600,"height":900}, device_scale_factor=2)
+                            try:
+                                await page.set_content(Environment(autoescape=True).from_string('<div style="font-family:Inter;width:600px;background:#142238;color:white">{{ text }}</div>').render(text="Сочи → Москва · 5 992 ₽"))
+                                await page.evaluate("document.fonts.ready")
+                                assert await page.evaluate("document.fonts.check('16px Inter')")
+                                png = await page.locator("div").screenshot(type="png")
+                                assert png.startswith(b"\x89PNG\r\n\x1a\n")
+                                print(f"render {i+1}: {1000*(time.monotonic()-start):.0f} ms, {len(png)} bytes")
+                            finally:
+                                await page.close()
+                    finally:
+                        await browser.close()
+            asyncio.run(main())
+            PY
+            systemctl is-active flight-bot
+            free -m
