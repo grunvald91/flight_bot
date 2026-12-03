@@ -16,13 +16,16 @@ def ticket_context(owner_id, chat_id, mode, origin, destination, day, party=None
     )
 
 
-async def live_tickets(ctx, tutu, *, page=1, page_size=10, sort="price_asc"):
+async def live_tickets(ctx, tutu, *, page=1, page_size=10, sort="price_asc", return_date=None):
     if ctx.intent != "tickets" or provider_for(ctx) != "tutu":
         raise ValueError("Live ticket search requires transport, city and date")
     route = (ctx.origin, ctx.destination, ctx.departure_day.isoformat())
+    if return_date and (ctx.mode!="plane" or date.fromisoformat(return_date)<ctx.departure_day):
+        raise ValueError("Invalid return date")
     if ctx.mode == "plane":
         return await tutu.search_avia_all(*route, adults=ctx.adults,
-                                          children=ctx.children, infants=ctx.infants)
+                                          children=ctx.children, infants=ctx.infants,
+                                          **({"return_date":return_date} if return_date else {}))
     kwargs = dict(page=page, page_size=page_size, sort=sort)
     if ctx.mode == "train":
         return await tutu.search_rail(*route, passengers=ctx.adults, **kwargs)
