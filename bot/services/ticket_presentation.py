@@ -3,6 +3,7 @@ import logging
 from datetime import datetime, timezone
 
 from aiogram.types import Message, BufferedInputFile, InputMediaPhoto
+from aiogram.exceptions import TelegramBadRequest
 from bot.services.ticket_images import ticket_images
 from bot.services.ticket_card_adapter import to_card
 
@@ -44,10 +45,15 @@ async def show_ticket(message, *, row, ctx, index, text, caption, keyboard,
                         await message.edit_media(InputMediaPhoto(media=photo, caption=caption, parse_mode="HTML"),
                                                  reply_markup=keyboard)
                         return message
-                    except Exception:
-                        # Keep original result if the Bot API rejects conversion.
+                    except TelegramBadRequest as exc:
+                        if "message is not modified" in str(exc).lower():
+                            return message
                         if message.photo:
                             raise
+                        new = await message.answer_photo(photo, caption=caption, parse_mode="HTML",
+                                                         reply_markup=keyboard)
+                        await retire(message)
+                        return new
                 else:
                     return await message.answer_photo(photo, caption=caption,
                                                       parse_mode="HTML", reply_markup=keyboard)
