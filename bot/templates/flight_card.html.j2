@@ -286,6 +286,8 @@
 </div>
 {% endfor %}
 
+{% if global_self_transfer %}<div class="sec"><div class="warnbox">{{ warning }}. Конкретный участок не указан поставщиком.</div></div>{% endif %}
+
 <div class="tear"></div>
 
 {# ===================== низ: условия ===================== #}
