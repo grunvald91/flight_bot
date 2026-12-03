@@ -766,7 +766,7 @@ def _booking_summary(offer: dict) -> dict:
     conditions = (variants[0].get("conditions") or {}) if variants else {}
     return {
         "from": (segments[0]["from"] if segments and segments[0]["from"]!="—" else _plain_location(first_leg.get("from"))),
-        "to": outbound_end.get("to") or ("—" if round_trip else _plain_location(last_leg.get("to"))),
+        "to": outbound_end["to"] if outbound_end.get("to") not in (None,"","—") else ("—" if round_trip else _plain_location(last_leg.get("to"))),
         "departure_at": offer.get("departure_at"),
         "arrival_at": offer.get("arrival_at"),
         "return_departure_at":checkout_ref.get("return_departure_at"),
@@ -1019,7 +1019,7 @@ def _segment_self_transfer(offer):
     if not isinstance(legs,list):
         return False
     return any(isinstance(seg,dict) and isinstance(seg.get("connection"),dict) and seg["connection"].get("self_transfer") is True
-               for leg in legs if isinstance(leg,dict) for seg in (leg.get("segments") or []) if isinstance(leg.get("segments"),list))
+               for leg in legs if isinstance(leg,dict) and isinstance(leg.get("segments"),list) for seg in leg["segments"])
 
 
 def _complex_offer(offer):
