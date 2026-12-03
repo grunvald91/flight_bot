@@ -12,6 +12,8 @@ on:
       - 'tests/test_results_controller.py'
       - 'tests/test_unified_review.py'
       - 'tests/test_ticket_card.py'
+      - 'tests/test_rail_seatmap.py'
+      - 'bot/services/rail_seatmap.py'
       - 'bot/services/ticket_*.py'
       - 'requirements.txt'
       - 'bot/services/discovery_archive.py'
@@ -92,6 +94,7 @@ jobs:
           from pathlib import Path
           from bot.services.ticket_card import EXAMPLES
           from bot.services.ticket_images import ticket_images
+          from bot.services.rail_seatmap import seatmap_html
           async def main():
               try:
                   for mode, card in EXAMPLES.items():
@@ -103,6 +106,13 @@ jobs:
                       Path(f"rendered-cards/{mode}.png").write_bytes(png)
                       print(mode, width, height, len(png), round((time.monotonic()-start)*1000), "ms")
                       assert await ticket_images.render(card) == png
+                  car = {'car_number':'1','car_type':'RESERVED_SEAT','canvas':{'width':948,'height':160},'hints':{'wc':[{'x':50,'y':14,'width':24,'height':24}]},'seats':[{'number':'1','position':{'x':133,'y':51},'size':{'width':31,'height':31}},{'number':'2','position':{'x':133,'y':15},'size':{'width':31,'height':31}}]}
+                  png = await ticket_images.render_html(seatmap_html(car,['1']))
+                  assert png and png[:8] == b'\x89PNG\r\n\x1a\n'
+                  width, height = struct.unpack('>II', png[16:24])
+                  assert width == 1200 and 1000 < height < 6000
+                  Path('rendered-cards/rail-seatmap.png').write_bytes(png)
+                  print('rail seatmap',width,height,len(png))
               finally:
                   await ticket_images.close()
           asyncio.run(main())
