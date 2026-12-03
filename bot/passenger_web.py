@@ -1035,7 +1035,8 @@ async def api_booking_site_link(request: Request):
         result = await tutu_mcp.create_checkout_link(ref)
         if result.get("kind")=="deeplink_parts":
             parts=result.get("checkout_parts") or []
-            if not isinstance(parts,list) or len(parts)<2:
+            expected=ref.get("checkout_parts")
+            if not isinstance(parts,list) or len(parts)<2 or (isinstance(expected,list) and len(expected)!=len(parts)):
                 raise ValueError("Incomplete separate-ticket links")
             links=[]
             for i,part in enumerate(parts,1):
