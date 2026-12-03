@@ -197,7 +197,10 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         codes = [value if isinstance(value, str) and re.fullmatch(r"[A-Z]{3}", value)
                  else city_resolver.resolve(value) for value in (origin, destination)]
         if all(isinstance(code, str) and re.fullmatch(r"[A-Z]{3}", code) for code in codes) and codes[0] != codes[1]:
-            await save_air_route_search(scope["owner_id"], *codes, departure_date, total)
+            try:
+                await save_air_route_search(scope["owner_id"], *codes, departure_date, total)
+            except Exception:
+                logger.warning("Could not save search history; live results retained")
     if compare_url and getattr(message.chat, "type", None) == "private" and scope["owner_id"] == scope["chat_id"]:
         from bot.services.aviasales_api import aviasales_api
         from bot.services.search_orchestrator import ticket_context, nearby_flight_prices
@@ -266,7 +269,7 @@ async def cb_tutu_sort(callback: CallbackQuery):
     if not payload:
         await callback.answer("Сохранённые результаты не найдены.", show_alert=True)
         return
-    if not can_open_result(payload, callback):
+    if (payload.get("meta") or {}).get("kind") not in (None, "tutu") or not can_open_result(payload, callback):
         await callback.answer("Этот поиск доступен только его автору.", show_alert=True)
         return
     offers = _sort_offers(payload.get("offers") or [], sort_mode)
@@ -306,7 +309,7 @@ async def _show_carousel_page(
     if not payload:
         await callback.answer("Сохранённые результаты не найдены.", show_alert=True)
         return
-    if not can_open_result(payload, callback):
+    if (payload.get("meta") or {}).get("kind") not in (None, "tutu") or not can_open_result(payload, callback):
         await callback.answer("Этот поиск доступен только его автору.", show_alert=True)
         return
     offers = _sort_offers(payload.get("offers") or [], sort_mode)
@@ -485,7 +488,7 @@ async def _selected_saved_tutu_offer(callback: CallbackQuery) -> dict | None:
     except Exception:
         logger.exception("Could not read saved Tutu offer")
         payload = None
-    if payload and not can_open_result(payload, callback):
+    if payload and ((payload.get("meta") or {}).get("kind") not in (None, "tutu") or not can_open_result(payload, callback)):
         await callback.answer("Этот поиск доступен только его автору.", show_alert=True)
         return None
     offers = _sort_offers((payload or {}).get("offers") or [], sort_mode)
@@ -691,7 +694,12 @@ def _booking_summary(offer: dict) -> dict:
 
 
 def _format_offer(offer: dict) -> str:
-    price = (offer.get("price") or {}).get("amount", 0)
+    raw_price = (offer.get("price") or {}).get("amount")
+    try:
+        price = float(raw_price)
+        price_text = format_price(price) if not isinstance(raw_price, bool) and math.isfinite(price) and price > 0 else "цена не указана"
+    except (TypeError, ValueError, OverflowError):
+        price_text = "цена не указана"
     legs = offer.get("legs") or []
     outbound = legs[0] if isinstance(legs, list) and legs and isinstance(legs[0], dict) else {}
     segments = outbound.get("segments") or []
@@ -716,11 +724,11 @@ def _format_offer(offer: dict) -> str:
     review_line = f"\n⭐ {html.escape(str(review.get('label')))}" if review.get("label") else ""
 
     return (
-        f"<b>{format_price(price)}</b> · {html.escape(carriers)}\n"
+        f"<b>{price_text}</b> · {html.escape(carriers)}\n"
         f"✈️ Рейс: {html.escape(flight_numbers)} · {transfers}\n"
-        f"🛫 {html.escape(str(outbound.get('from', '—')))}\n"
+        f"🛫 {html.escape(_plain_location(outbound.get('from')))}\n"
         f"🕒 {_format_datetime(offer.get('departure_at'))}\n"
-        f"🛬 {html.escape(str(outbound.get('to', '—')))}\n"
+        f"🛬 {html.escape(_plain_location(outbound.get('to')))}\n"
         f"🕒 {_format_datetime(offer.get('arrival_at'))}\n"
         f"⏱ {_format_duration(offer.get('duration_min'))}\n"
         f"🎫 {html.escape(str(fare_family))}: {html.escape(_format_baggage(conditions))}\n"
