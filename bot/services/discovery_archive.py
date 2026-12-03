@@ -173,6 +173,12 @@ class DiscoveryArchive:
             "meta": {name: (payload.get("meta") or {}).get(name)
                      for name in ("origin", "destination", "departure_date", "unverified", "owner_id", "chat_id", "kind", "compare_fares", "party")},
         }
+        nearby = (payload.get("meta") or {}).get("nearby")
+        if isinstance(nearby, list):
+            display["meta"]["nearby"] = [
+                {"day": _scalar(row.get("day")), "price": _scalar(row.get("price"))}
+                for row in nearby[:2] if isinstance(row, dict)
+            ]
         encoded = json.dumps(display, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as conn:
             with conn:
