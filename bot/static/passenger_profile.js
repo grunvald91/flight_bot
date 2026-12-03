@@ -216,7 +216,17 @@
     if (summary.fare_family) addLine(box,'Тариф',summary.fare_family);
     if (summary.baggage) addLine(box,'Багаж',summary.baggage);
     addLine(box,summary.product==='rail' && summary.price_basis!=='selected_passengers'?'Ориентир по взрослым местам (детский тариф после выбора)':summary.product==='avia' && summary.passenger_count>1?'Цена всей группы (на момент проверки)':summary.price_preliminary?'Ориентировочная цена (итог на Туту)':'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
-    (summary.segments || []).forEach((s,i) => addLine(box,'Сегмент '+(i+1),`${s.from || '—'} → ${s.to || '—'} · ${s.flight || 'рейс не указан'} · ${fmtDate(s.departure_at)} → ${fmtDate(s.arrival_at)}`));
+    (summary.segments || []).forEach((s,i) => {
+      addLine(box,'Сегмент '+(i+1),`${s.from || '—'} → ${s.to || '—'} · ${s.flight || 'рейс не указан'} · ${fmtDate(s.departure_at)} → ${fmtDate(s.arrival_at)}`);
+      if (s.service_class) addLine(box,'Класс сегмента',s.service_class);
+      if (s.baggage) addLine(box,'Багаж сегмента',s.baggage);
+      else if (summary.segments.some(seg=>seg.fare_conditions)) addLine(box,'Багаж сегмента','Не указано');
+      const terms=s.fare_conditions || {};
+      if (typeof terms.refundable==='boolean') addLine(box,'Возврат сегмента',terms.refundable?'Разрешён':'Запрещён');
+      const change=terms.changeable ?? terms.exchangeable;
+      if (typeof change==='boolean') addLine(box,'Обмен сегмента',change?'Разрешён':'Запрещён');
+      if (s.self_transfer===true) addLine(box,'Далее','Самостоятельная пересадка');
+    });
   }
 
   function renderPassenger(profile) {
