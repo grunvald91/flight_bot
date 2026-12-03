@@ -1,0 +1,51 @@
+name: Unified ticket results checks
+on:
+  push:
+    branches: [feature/unified-ticket-results-20261203]
+  pull_request:
+    paths:
+      - 'bot/services/unified_search.py'
+      - 'tests/test_unified_search.py'
+      - '.github/workflows/unified-ticket-results.yml'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pytest
+      - run: python -m pytest -q tests/test_unified_search.py
+  mcp-inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'mcp>=1.26,<2'
+      - name: Read public tool schemas without creating bookings
+        run: |
+          python - <<'PY'
+          import asyncio, json
+          from mcp import ClientSession
+          from mcp.client.streamable_http import streamable_http_client
+          async def main():
+              async with asyncio.timeout(90):
+                  async with streamable_http_client("https://mcp.tutu.ru/mcp") as (read, write, _):
+                      async with ClientSession(read, write) as session:
+                          await session.initialize()
+                          cursor = None
+                          while True:
+                              result = await session.list_tools(cursor=cursor) if cursor else await session.list_tools()
+                              for tool in result.tools:
+                                  print(json.dumps({"name": tool.name, "inputSchema": tool.inputSchema}, ensure_ascii=False))
+                              cursor = result.nextCursor
+                              if not cursor:
+                                  break
+          asyncio.run(main())
+          PY
