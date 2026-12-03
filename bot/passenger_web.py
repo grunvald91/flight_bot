@@ -649,6 +649,12 @@ async def assistant_owner_review_js():
     return FileResponse(Path(__file__).parent / "static" / "assistant_owner_review.js", media_type="application/javascript")
 
 
+@app.get("/assets/assistant-owner-review.css")
+async def assistant_owner_review_css():
+    _enabled_pairing_bot()
+    return FileResponse(Path(__file__).parent / "static" / "assistant_owner_review.css", media_type="text/css")
+
+
 @app.post("/api/assistant/owner/redeem")
 async def assistant_owner_redeem(data: AssistantOwnerInvitation, request: Request, response: Response):
     _enabled_pairing_bot()

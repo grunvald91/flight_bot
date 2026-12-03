@@ -41,7 +41,7 @@ permissions:
   contents: read
 
 env:
-  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html,bot/handlers/common.py,bot/services/assistant_pairing.py,bot/services/assistant_quotes.py,bot/services/assistant_rail.py,bot/services/assistant_booking.py,bot/static/assistant_pairing.js,bot/static/assistant_owner_review.js,bot/templates/assistant_pairing.html,bot/templates/assistant_owner_review.html,database/models.py"
+  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html,bot/handlers/common.py,bot/services/assistant_pairing.py,bot/services/assistant_quotes.py,bot/services/assistant_rail.py,bot/services/assistant_booking.py,bot/static/assistant_pairing.js,bot/static/assistant_owner_review.js,bot/static/assistant_owner_review.css,bot/templates/assistant_pairing.html,bot/templates/assistant_owner_review.html,database/models.py"
 
 jobs:
   test:
@@ -82,6 +82,27 @@ jobs:
           node --check bot/static/assistant_pairing.js
           node --check bot/static/assistant_owner_review.js
           pytest -q tests/test_passenger_profile.py tests/test_profile_callback.py tests/test_profile_crypto_v3.py tests/test_web_security.py tests/test_tutu_mcp.py tests/test_saved_passenger_checkout.py tests/test_assistant_pairing.py tests/test_assistant_quotes.py tests/test_assistant_web.py tests/test_assistant_checkout.py tests/test_assistant_rail.py
+
+  owner-review-browser:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest httpx aiosqlite playwright
+          python -m playwright install --with-deps chromium
+      - name: Review a synthetic rail and air ticket in Chromium
+        env:
+          BOT_TOKEN: "123456:test-token"
+          DB_TYPE: sqlite
+          DB_NAME: test_flight_bot
+          PYTHONPATH: .
+        run: pytest -q tests/test_assistant_owner_review_browser.py
 
   provider-contract:
     if: github.event_name == 'pull_request'
