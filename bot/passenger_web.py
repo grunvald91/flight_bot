@@ -5,7 +5,8 @@ import re
 import secrets
 import time
 from collections import defaultdict, deque
-from datetime import date, datetime
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -51,7 +52,16 @@ ALLOWED_PAYMENT_HOSTS = {
     if item.strip()
 }
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await startup()
+    try:
+        yield
+    finally:
+        await shutdown()
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -135,7 +145,6 @@ class BookingConfirmation(ProfileSelection):
     reviewed_profile: ProfileInput | None = None  # Legacy clients may still submit the full form.
 
 
-@app.on_event("startup")
 async def startup() -> None:
     global crypto, _purge_task
     crypto = ProfileCrypto.from_environment()
@@ -154,7 +163,6 @@ async def _purge_loop() -> None:
             logger.error("Passenger profile retention purge failed; details suppressed")
 
 
-@app.on_event("shutdown")
 async def shutdown() -> None:
     if _purge_task:
         _purge_task.cancel()
@@ -326,7 +334,7 @@ def _validated_profile(data: ProfileInput) -> dict:
             "phone": phone,
             "time_zone": "Europe/Moscow",
         },
-        "consent": {"storage": True, "version": 1, "accepted_at": datetime.utcnow().isoformat()},
+        "consent": {"storage": True, "version": 1, "accepted_at": datetime.now(timezone.utc).isoformat()},
     }
 
 
