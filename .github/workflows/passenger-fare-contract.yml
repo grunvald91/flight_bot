@@ -1,0 +1,28 @@
+name: Passenger fare contract
+on:
+  push:
+    branches: [feature/unified-ticket-results-20261203]
+    paths: ['.github/workflows/passenger-fare-contract.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'mcp>=1.26,<2' jsonschema
+      - run: |
+          python - <<'PY'
+          import asyncio,json
+          from bot.services.tutu_mcp import TutuMCPClient
+          async def main():
+              client=TutuMCPClient()
+              for mode in ('rail','bus','avia'):
+                  result=await client._call(f'get_{mode}_instructions',{})
+                  print(mode,json.dumps(result,ensure_ascii=False))
+          asyncio.run(main())
+          PY
