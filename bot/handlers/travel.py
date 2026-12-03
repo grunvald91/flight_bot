@@ -1082,7 +1082,10 @@ def _ground_card(key,payload):
         url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
         if item.get("checkout_ref") or url:
             label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
-            rows.append([InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
+            rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
+                         InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
+        else:
+            rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}")])
     if not payload["offers"]: lines.append("В полученной выдаче нет подтверждённых вариантов для выбранного состава.")
     nav=[]
     if meta["page"]>1: nav.append(InlineKeyboardButton(text="← Назад",callback_data=f"groundpage:{key}:prev"))
@@ -1383,3 +1386,53 @@ async def party_back(message,state,*,edit=False):
         await ground_calendar(message,state,edit=edit)
     else:
         await start_transport_picker(message,state)
+
+
+@router.callback_query(F.data.startswith("groundview:"))
+async def ground_view(callback: CallbackQuery):
+    parts = (callback.data or "").split(":")
+    data = _owned_ground(callback, parts[1]) if len(parts)==3 else None
+    if not data or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])>2 or int(parts[2])>=len(data["offers"]):
+        await callback.answer("Предложение устарело.",show_alert=True)
+        return
+    _, key, raw = parts
+    index = int(raw)
+    meta = data["meta"]
+    if not _ground_day(meta["departure_date"]):
+        await callback.answer("Дата поездки прошла.",show_alert=True)
+        return
+    markup = getattr(callback.message,"reply_markup",None)
+    if markup and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.",show_alert=True)
+        return
+    from bot.services.ticket_presentation import show_ticket
+    from bot.services.search_orchestrator import ticket_context
+    item = data["offers"][index]
+    rows = []
+    if item.get("checkout_ref") or _ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url")):
+        rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить на Туту",callback_data=f"groundbuy:{key}:{index}")])
+    rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
+                 InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
+                 InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
+    rows.append([InlineKeyboardButton(text="Все рейсы",callback_data=f"groundlist:{key}")])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
+    ctx = ticket_context(meta["owner_id"],meta["chat_id"],meta["mode"],meta["origin"],meta["destination"],meta["departure_date"],meta.get("party"))
+    caption = f"<b>Вариант {index+1} из {len(data['offers'])}</b> · страница {meta['page']}\nЦена и наличие проверяются на Туту."
+    text, _ = _ground_card(key, {"meta":meta,"offers":[item]})
+    await callback.answer()
+    current = await show_ticket(callback.message,row=item,ctx=ctx,index=index,text=text,caption=caption,keyboard=keyboard)
+    meta["message_id"] = getattr(current,"message_id",meta.get("message_id"))
+
+
+@router.callback_query(F.data.startswith("groundlist:"))
+async def ground_list(callback: CallbackQuery):
+    parts = (callback.data or "").split(":")
+    data = _owned_ground(callback,parts[1]) if len(parts)==2 else None
+    if not data:
+        await callback.answer("Результаты устарели.",show_alert=True)
+        return
+    from bot.services.ticket_presentation import replace_text
+    text, keyboard = _ground_card(parts[1],data)
+    await callback.answer()
+    current = await replace_text(callback.message,text,reply_markup=keyboard,disable_web_page_preview=True)
+    data["meta"]["message_id"] = getattr(current,"message_id",data["meta"].get("message_id"))
