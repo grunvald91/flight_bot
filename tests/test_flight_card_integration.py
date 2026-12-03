@@ -198,7 +198,10 @@ def test_split_ticket_legs_have_correct_stop_count_and_detail_toggle():
     row["checkout_ref"].pop("is_round_trip")
     row["legs"]=row["legs"][:2]
     assert tutu._transfer_count(row)==1
-    assert "Рейс с пересадкой" in tutu._format_carousel_card({**row,"checkout_ref":{**row["checkout_ref"],"is_multi_pnr":False}},0,1,"price")
+    row["checkout_ref"]["is_multi_pnr"]=False
+    assert "Самостоятельная пересадка" in tutu._format_carousel_card(row,0,1,"price")
+    row["legs"][0]["segments"][0].pop("connection")
+    assert "Рейс с пересадкой" in tutu._format_carousel_card(row,0,1,"price")
 
 
 def test_provider_decimal_string_and_checkout_departure_match():
@@ -254,3 +257,16 @@ async def test_carousel_prevents_overlapping_updates_and_releases_lock(monkeypat
     with pytest.raises(RuntimeError):
         await tutu._show_carousel_page(first,"testkey",0,"price")
     assert (42,123) not in tutu._active_carousel_updates
+
+
+def test_split_leg_confirmation_summary_uses_full_outbound_destination():
+    from bot.handlers import tutu
+    row=complex_offer()
+    segments=row["legs"][0]["segments"]
+    row["legs"]=[{"segments":[seg]} for seg in segments]+[row["legs"][1]]
+    row["checkout_ref"]["is_multi_pnr"]=False
+    summary=tutu._booking_summary(row)
+    assert summary["from"]=="Москва — Шереметьево (SVO), терм. D"
+    assert summary["to"]=="Сочи, AER"
+    assert summary["return_arrival_at"]==RETURN+"T12:00:00+03:00"
+    assert summary["self_transfer"] is True
