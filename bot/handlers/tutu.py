@@ -138,7 +138,10 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             f"на {_format_date(departure_date)}…"
         )
     try:
-        payload = await tutu_mcp.search_avia_all(origin, destination, departure_date, **(party or {}))
+        from bot.services.search_orchestrator import ticket_context, live_tickets
+        ctx = ticket_context(owner_id if owner_id is not None else getattr(message.from_user, "id", None),
+                             message.chat.id, "avia", origin, destination, departure_date, party)
+        payload = await live_tickets(ctx, tutu_mcp)
     except Exception as exc:
         logger.warning("Tutu search failed: %s", exc)
         if progress_message is not None:
