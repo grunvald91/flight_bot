@@ -877,3 +877,77 @@ def test_group_avia_invalid_composition_and_unsupported_trip():
     assert not _supports_saved_checkout({**item,"checkout_ref":{**item["checkout_ref"],"checkout_parts":[{}]}})
     assert not _supports_saved_checkout({**item,"checkout_ref":{**item["checkout_ref"],"passengers_infant":2}})
     assert not _supports_saved_checkout({**item,"checkout_ref":{**item["checkout_ref"],"is_round_trip":True}})
+
+
+def test_domestic_certificate_uses_all_airports_and_explicit_citizenship(monkeypatch):
+    from bot.handlers.tutu import _booking_summary,_with_avia_party
+    from bot.services.city_resolver import city_resolver
+    profiles,payload,item=aviation_group_fixture()
+    children=web._profiles(profiles)
+    child=web._flatten_profile(children["child"])
+    child.update(first_name="АННА",last_name="ТЕСТОВА",middle_name="",document_type="BIRTH_CERTIFICATE",
+                 document_number="II-МЮ-123456",expires_at=None,avia_first_name="ANNA",avia_last_name="TESTOVA")
+    children["child"]=web._validated_profile(web.ProfileInput(**child,storage_consent=True))
+    profiles=web._pack_profiles(children)
+    segment=item["legs"][0]["segments"][0]
+    segment.update({"from":"Москва — Шереметьево (SVO)","to":"Сочи, AER"})
+    item["legs"][0].update({"from":segment["from"],"to":segment["to"]})
+    monkeypatch.setattr(city_resolver,"airport_countries",{"SVO":"RU","AER":"RU","MSQ":"BY"})
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    assert payload["offer_summary"]["domestic_ru"] is True
+    args={"profile_ids":["primary","child","infant"],"family_review":True,"review_full":True,"expected_version":1}
+    with pytest.raises(HTTPException):
+        web._booking_selection(profiles,web.BookingPrepare(**args),payload)
+    data=web.BookingPrepare(**args,birth_citizenship_confirmed=True)
+    _,_,snapshot=web._booking_selection(profiles,data,payload)
+    assert snapshot["passengers"][1]["document"]["document_type"]=="BIRTH_CERTIFICATE"
+    assert snapshot["passengers"][1]["first_name"]=="ANNA"
+    segment["to"]="Минск, MSQ"
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    assert payload["offer_summary"]["domestic_ru"] is False
+    with pytest.raises(HTTPException):
+        web._booking_selection(profiles,data,payload)
+
+
+@pytest.mark.asyncio
+async def test_complex_flights_fresh_hash_and_return_date(monkeypatch):
+    from copy import deepcopy
+    from datetime import date,timedelta
+    from bot.handlers.tutu import _booking_summary,_supports_saved_checkout,_with_avia_party
+    from bot.services.passenger_profile_store import _checkout_hash
+    profiles,payload,item=aviation_group_fixture()
+    dep=item["departure_at"]
+    return_day=(date.fromisoformat(dep[:10])+timedelta(days=7)).isoformat()
+    back_dep=return_day+"T10:00:00+03:00"
+    back_arr=return_day+"T12:00:00+03:00"
+    item["checkout_ref"].update({"return_departure_at":back_dep,"is_round_trip":True})
+    item["legs"].append({"label":"return","from":"Сочи","to":"Москва","departure_at":back_dep,"arrival_at":back_arr,
+        "segments":[{"from":"Сочи","to":"Москва","voyage_no":"TEST-2","departure_at":back_dep,"arrival_at":back_arr,"carrier":"TEST"}]})
+    item["variants"]=[{"conditions":{"fare_family":"TEST","refundable":False,"changeable":True}}]
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    assert payload["offer_summary"]["to"]=="Сочи"
+    assert payload["offer_summary"]["return_arrival_at"]==back_arr
+    assert _supports_saved_checkout(item)
+    data=web.BookingPrepare(profile_ids=["primary","child","infant"],family_review=True,review_full=True,expected_version=1)
+    _,_,snapshot=web._booking_selection(profiles,data,payload)
+    fresh=deepcopy(item)
+    fresh["checkout_ref"]["offer_hash"]="fresh-hash"
+    mock=AsyncMock(return_value={"offers":[fresh]})
+    monkeypatch.setattr(web.tutu_mcp,"search_avia_all",mock)
+    assert (await web._recheck_group_avia(snapshot))["offer_hash"]=="fresh-hash"
+    assert mock.await_args.kwargs["return_date"]==return_day
+    assert _checkout_hash(payload)==_checkout_hash({**payload,"checkout_ref":fresh["checkout_ref"]})
+    fresh["variants"][0]["conditions"]["refundable"]=True
+    with pytest.raises(HTTPException):
+        await web._recheck_group_avia(snapshot)
+    # An unprotected itinerary remains a supported registration offer if all segments are reviewed.
+    item["checkout_ref"].pop("return_departure_at")
+    item["checkout_ref"].update({"is_round_trip":False,"is_multi_pnr":True,"checkout_parts":[{"offer_hash":"part1"},{"offer_hash":"part2"}]})
+    item["legs"][1]["label"]="outbound"
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    assert payload["offer_summary"]["self_transfer"] is True
+    assert _supports_saved_checkout(item)
+    _,_,snapshot=web._booking_selection(profiles,data,payload)
+    assert snapshot["summary"]["self_transfer"]
+    assert snapshot["offer"]["offer_hash"]==item["checkout_ref"]["offer_hash"]
+    assert "checkout_parts" not in snapshot["offer"]
