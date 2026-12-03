@@ -28,6 +28,7 @@ from bot.utils.parsers import _parse_date
 
 logger = logging.getLogger(__name__)
 router = Router()
+_active_carousel_updates = set()
 
 
 @router.message(Command("tutu"))
@@ -314,6 +315,22 @@ async def _show_carousel_page(
     sort_mode: str,
     flight_mode=None,
 ):
+    message=callback.message
+    if message is None:
+        await callback.answer("Карточка недоступна.",show_alert=True)
+        return
+    key=(message.chat.id,getattr(message,"message_id",None))
+    if key in _active_carousel_updates:
+        await callback.answer("Карточка обновляется.")
+        return
+    _active_carousel_updates.add(key)
+    try:
+        await _show_carousel_page_locked(callback,search_key,index,sort_mode,flight_mode=flight_mode)
+    finally:
+        _active_carousel_updates.discard(key)
+
+
+async def _show_carousel_page_locked(callback,search_key,index,sort_mode,flight_mode=None):
     if flight_mode not in (None,"compact","detailed") or sort_mode not in ("price", "stops") or index < 0:
         await callback.answer("Некорректная страница.", show_alert=True)
         return
@@ -395,7 +412,7 @@ def _format_carousel_card(offer: dict, index: int, total: int, sort_mode: str) -
     sort_label = "по пересадкам" if sort_mode == "stops" else "по цене"
     return (
         f"<b>Вариант {index + 1} из {total}</b> · сортировка {sort_label}\n\n"
-        f"{_format_complex_offer(offer) if _complex_offer(offer) else _format_offer(offer)}\n\n"
+        f"{_format_complex_offer(offer) if _complex_offer(offer) or 0<_transfer_count(offer)<10**9 else _format_offer(offer)}\n\n"
         "⚠️ Цена на момент поиска; Туту может изменить цену и доступность. "
         "Проверьте итог перед оплатой."
     )
@@ -403,8 +420,8 @@ def _format_carousel_card(offer: dict, index: int, total: int, sort_mode: str) -
 
 def _supports_saved_checkout(offer: dict) -> bool:
     ref = offer.get("checkout_ref") or {}
-    summary = offer.get("booking_summary") or _booking_summary(offer)
     try:
+        summary = offer.get("booking_summary") or _booking_summary(offer)
         if (ref.get("product_type") or ref.get("transport") or "avia") != "avia":
             return False
         from bot.services.tutu_mcp import avia_party_counts
@@ -494,7 +511,7 @@ def _carousel_keyboard(
     legs=offer.get("legs") or []
     if isinstance(legs,list) and all(isinstance(leg,dict) and isinstance(leg.get("segments"),list) for leg in legs):
         segment_count=sum(len(leg["segments"]) for leg in legs)
-        if segment_count>=2 and _transfer_count(offer)>0:
+        if segment_count>=3 or (segment_count>=2 and (not checkout_ref.get("return_departure_at") or _transfer_count(offer)>0)):
             from bot.services.flight_card_view import AUTO_COMPACT_FROM_SEGMENTS
             mode=flight_mode or ("compact" if segment_count>=AUTO_COMPACT_FROM_SEGMENTS else "detailed")
             target="detailed" if mode=="compact" else "compact"
@@ -994,7 +1011,7 @@ def _format_complex_offer(offer):
         price_label=format_price(amount) if not isinstance(price,bool) and math.isfinite(amount) and amount>0 else "Цена не указана"
     except (ValueError,TypeError,OverflowError):
         price_label="Цена не указана"
-    label="Туда и обратно" if summary.get("return_departure_at") else "Маршрут с самостоятельной пересадкой"
+    label=("Туда и обратно" if summary.get("return_departure_at") else "Маршрут с самостоятельной пересадкой" if summary.get("self_transfer") else "Рейс с пересадкой")
     lines=[f"<b>{label} · {html.escape(price_label)}</b>"]
     for seg in summary.get("segments") or []:
         lines.append(f"{html.escape(str(seg.get('flight') or '—'))} · {html.escape(str(seg.get('from') or '—'))} → {html.escape(str(seg.get('to') or '—'))}\n{html.escape(_format_datetime(seg.get('departure_at')))} → {html.escape(_format_datetime(seg.get('arrival_at')))}")
