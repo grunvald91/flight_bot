@@ -86,3 +86,38 @@ async def test_failed_callback_answer_releases_active_lock(monkeypatch):
     await rail_seats.rail_action(cb)
     assert "old" not in rail_seats._active
     assert s["selected"]==[]
+
+
+def provider_rules():
+    return [{"passenger_type":"ADULT","max_age":200,"needs_ticket":True,"chargeable":True},
+            {"passenger_type":"CHILD","max_age":10,"needs_ticket":True,"chargeable":True},
+            {"passenger_type":"BABY","max_age":5,"needs_ticket":True,"chargeable":False}]
+
+
+def test_ticketed_child_category_uses_provider_rules():
+    from bot.services.rail_seatmap import ticketed_category
+    rules=provider_rules()
+    assert [ticketed_category(a,rules) for a in (0,5,10,11,18)]==["CHILD","CHILD","CHILD","ADULT","ADULT"]
+    with pytest.raises(ValueError):
+        ticketed_category(5,[])
+    with pytest.raises(ValueError):
+        ticketed_category(-1,rules)
+    with pytest.raises(ValueError):
+        ticketed_category(5,rules+[rules[1]])
+
+
+def test_child_price_depends_on_actual_assigned_seat():
+    from bot.services.rail_seatmap import ticketed_fares
+    c=car()
+    for i,group in enumerate(c["seat_groups"]):
+        group["is_gender"]=False
+        for fare in group["fares"]:
+            fare["child_price"]={"amount":300+i*100,"currency":"RUB"}
+    assert ticketed_fares(c,[("1","ADULT"),("2","CHILD")])=={"REFUNDABLE":Decimal("1400")}
+    assert ticketed_fares(c,[("1","CHILD"),("2","ADULT")])=={"REFUNDABLE":Decimal("1400")}
+    c["seat_groups"][1]["fares"][0]["child_price"]["amount"]=500
+    assert ticketed_fares(c,[("1","ADULT"),("2","CHILD")])=={"REFUNDABLE":Decimal("1500")}
+    assert ticketed_fares(c,[("1","CHILD"),("2","ADULT")])=={"REFUNDABLE":Decimal("1400")}
+    del c["seat_groups"][1]["fares"][0]["child_price"]
+    assert not ticketed_fares(c,[("1","ADULT"),("2","CHILD")])
+    assert not ticketed_fares(c,[("1","ADULT"),("1","CHILD")])
