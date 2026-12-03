@@ -190,3 +190,38 @@ def test_rail_summary_must_match_provider_trip():
     p["offer_summary"]["seat_numbers"]=["?"]
     with pytest.raises(ValueError):
         checked_ground_payload(p)
+
+
+def sample_bus(hash="old",amount=3400,stop=11):
+    ref={"offer_hash":hash,"departure_id":"1447874","arrival_id":"1447624",
+         "departure_at":DEP,"passengers":2,"passengers_adult":2,"passengers_child":0,
+         "departure_stop_id":stop,"arrival_stop_id":22,"city_from":"Москва","city_to":"Санкт-Петербург"}
+    seg={"from":"Автовокзал","to":"Вокзал","carrier":"TEST","voyage_no":None,
+         "departure_at":DEP,"arrival_at":ARR,"from_geo_point_id":stop,"to_geo_point_id":22}
+    return {"checkout_ref":ref,"price":{"amount":amount,"currency":"RUB"},"legs":[{"segments":[seg]}]}
+
+
+@pytest.mark.asyncio
+async def test_bus_refresh_without_service_number_and_changed_hash():
+    from bot.services.ground_booking import refresh_bus
+    from types import SimpleNamespace
+    p=bus_payload(sample_bus(),{"party":{"adults":2,"children":0,"infants":0}})
+    assert p["offer_summary"]["service"]=="Номер не указан"
+    fresh=sample_bus("new")
+    api=SimpleNamespace(search_bus=AsyncMock(return_value={"offers":[fresh,sample_bus("different",stop=12)],"meta":{"has_more":False}}))
+    ref=await refresh_bus(p,api)
+    assert ref["offer_hash"]=="new"
+    api.search_bus.assert_awaited_once_with("Москва","Санкт-Петербург",DAY,adults=2,children=0,page=1,page_size=30)
+    p2=bus_payload(fresh,{"party":{"adults":2,"children":0,"infants":0}})
+    assert _checkout_hash(p)==_checkout_hash(p2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offers",[[sample_bus("new",3500)],[sample_bus("other",stop=12)],[sample_bus("a"),sample_bus("b")],[]])
+async def test_bus_refresh_rejects_price_change_missing_or_ambiguous_offer(offers):
+    from bot.services.ground_booking import refresh_bus
+    from types import SimpleNamespace
+    p=bus_payload(sample_bus(),{"party":{"adults":2,"children":0,"infants":0}})
+    api=SimpleNamespace(search_bus=AsyncMock(return_value={"offers":offers,"meta":{"has_more":False}}))
+    with pytest.raises(ValueError):
+        await refresh_bus(p,api)
