@@ -106,6 +106,15 @@ def can_open_result(payload: dict, callback) -> bool:
     return not any(offer.get("checkout_ref") for offer in payload.get("offers") or [])
 
 
+def _card_segment_conditions(conditions):
+    result={k:_scalar(conditions[k]) for k in ("refundable","changeable","exchangeable") if k in conditions}
+    for key in ("baggage","cabin_baggage","carry_on"):
+        bag=conditions.get(key)
+        if isinstance(bag,dict):
+            result[key]={k:_scalar(bag[k]) for k in ("included","pieces","kg","weight_kg") if k in bag}
+    return result
+
+
 def _display_offer(offer: dict, summary: dict | None = None) -> dict:
     """Persist visible fields and narrowly allowlisted non-PII provider link data."""
     price = offer.get("price") or {}
@@ -124,16 +133,22 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
         "duration_min": offer.get("duration_min"),
         "carriers": [str(value) for value in (offer.get("carriers") or [])],
         "checkout_ref": _link_ref(offer.get("checkout_ref") or {}),
+        "has_self_transfer": offer.get("has_self_transfer") is True or offer.get("is_multi_pnr") is True,
         "booking_summary": _offer_summary(summary or {}),
     }
     result["legs"] = [({
         "from": _flight_value(leg.get("from")),
         "to": _flight_value(leg.get("to")),
+        **{k:_scalar(leg[k]) for k in ("label","departure_at","arrival_at","duration_min") if k in leg},
         # Preserve empty/malformed positions as empty dicts: the transfer-count
         # validator must reach the same result before and after a restart.
         "segments": [({"voyage_no": _scalar(segment.get("voyage_no")),
                        "departure_at": _scalar(segment.get("departure_at")),
-                       "arrival_at": _scalar(segment.get("arrival_at"))}
+                       "arrival_at": _scalar(segment.get("arrival_at")),
+                       **{k:_scalar(segment[k]) for k in ("carrier","airline","flight_number","duration_min","service_class","cabin","from_geo_point_id","to_geo_point_id") if k in segment},
+                       **{k:_flight_value(segment[k]) for k in ("from","to") if k in segment},
+                       **({"connection":{k:_scalar(segment["connection"][k]) for k in ("self_transfer","layover_min") if k in segment["connection"]}} if isinstance(segment.get("connection"),dict) else {}),
+                       **({"conditions":_card_segment_conditions(segment["conditions"])} if isinstance(segment.get("conditions"),dict) else {})}
                       if isinstance(segment, dict) and segment else {})
                      for segment in (leg.get("segments") or [])]
                      if isinstance(leg.get("segments"), list) else [],
