@@ -70,3 +70,49 @@ async def test_invalid_page_cannot_become_different_ticket(monkeypatch):
     await tutu._show_carousel_page(callback,"testkey",9,"price")
     message.edit_text.assert_not_awaited()
     assert callback.answer.await_args.kwargs["show_alert"] is True
+
+
+def test_archive_scope_requires_both_owner_and_chat():
+    from bot.services.discovery_archive import can_open_result
+    payload = {"meta":{"owner_id":42,"chat_id":-100},"offers":[{"checkout_ref":{"offer_hash":"synthetic"}}]}
+    def cb(user,chat):
+        return SimpleNamespace(from_user=SimpleNamespace(id=user),
+                               message=SimpleNamespace(chat=SimpleNamespace(id=chat)))
+    assert can_open_result(payload,cb(42,-100))
+    assert not can_open_result(payload,cb(42,42))
+    assert not can_open_result(payload,cb(99,-100))
+    payload["meta"]={"chat_id":42}
+    assert not can_open_result(payload,cb(42,42))
+
+
+def test_indicative_normalizer_rejects_foreign_currency():
+    from bot.handlers.search import _normalize
+    day = (date.today()+timedelta(days=1)).isoformat()
+    row = {"origin":"AER","destination":"MOW","departure_at":day,"price":100}
+    assert len(_normalize([row,{**row,"currency":"USD"},{**row,"currency":"EUR"}],"AER","MOW",day)) == 1
+    assert not _normalize([{**row,"currency":"USD"}],"AER","MOW",day)
+
+
+def test_live_card_accepts_numeric_string_price_and_location():
+    offer = {"price":{"amount":"1234.50","currency":"RUB"},
+             "legs":[{"from":{"name":"Сочи"},"to":{"name":"Москва"},"segments":[{"voyage_no":"TEST"}]}]}
+    text = tutu._format_offer(offer)
+    assert "1 234" in text
+    assert "Сочи" in text and "Москва" in text
+    assert "{'name'" not in text
+
+
+@pytest.mark.asyncio
+async def test_fare_history_failure_does_not_replace_success(monkeypatch):
+    from bot.handlers import search
+    from bot.services import search_orchestrator
+    day = (date.today()+timedelta(days=1)).isoformat()
+    message = SimpleNamespace(chat=SimpleNamespace(type="private",id=42),
+                              from_user=SimpleNamespace(id=42),edit_text=AsyncMock(),message_id=7)
+    monkeypatch.setattr(search_orchestrator,"indicative_flights",AsyncMock(return_value=(
+        [{"origin":"AER","destination":"MOW","departure_at":day,"price":1234}],[])))
+    monkeypatch.setattr(search,"_store_result",lambda *a:None)
+    monkeypatch.setattr(search,"save_air_route_search",AsyncMock(side_effect=RuntimeError("test history unavailable")))
+    await search._do_search(message,"AER","MOW",day,owner_id=42,replace=True)
+    assert "1 234" in message.edit_text.await_args.args[0]
+    assert "Не удалось получить билеты" not in message.edit_text.await_args.args[0]
