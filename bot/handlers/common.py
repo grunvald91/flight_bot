@@ -1,6 +1,7 @@
 import html
 import logging
 import os
+import time
 
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
@@ -64,16 +65,20 @@ def _private_telegram_id(message: Message) -> int | None:
 async def _assistant_access(telegram_id: int) -> bool:
     from bot.handlers.admin import ADMIN_IDS
     return bool(pairing_bot_username() and (
-        telegram_id in ADMIN_IDS or (guest_invites_enabled() and await assistant_pairing.guest_allowed(telegram_id))
+        telegram_id in ADMIN_IDS
+        or (guest_invites_enabled() and await assistant_pairing.guest_allowed(telegram_id))
+        or await assistant_pairing.self_service_allowed(telegram_id)
     ))
 
 
-def _dot_guide(*, allowed: bool, issue: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
+def _dot_guide(*, allowed: bool, issue: bool = False, self_open: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
     prompt = (f"Открой {PASSENGER_WEBAPP_URL}/assistant и нажми «Начать подключение». "
               "Покажи мне ссылку на подтверждение и шестизначный код. Я подтвержу связь в Telegram. "
               "Мой паспорт и коды в чате не запрашивай. Оформление и оплату без моего подтверждения не запускай.")
     if allowed:
         status = "Твой аккаунт допущен к подключению."
+    elif self_open:
+        status = "Нажми «Получить ссылку для Dot». Бот выдаст её сразу."
     elif guest_invites_enabled():
         status = "Подключение по приглашению. Сначала открой персональную ссылку от владельца."
     else:
@@ -90,7 +95,11 @@ def _dot_guide(*, allowed: bool, issue: bool = False) -> tuple[str, InlineKeyboa
         "\n\n<b>Фраза для Dot:</b>\n<pre>" + html.escape(prompt) + "</pre>"
     )
     buttons = []
-    notice = guest_privacy_url() if guest_invites_enabled() else None
+    if self_open:
+        buttons.append([InlineKeyboardButton(text="Получить ссылку для Dot", callback_data="assistant:self_request")])
+    notice = f"{PASSENGER_WEBAPP_URL}/privacy" if self_open else (
+        guest_privacy_url() if guest_invites_enabled() else None
+    )
     if notice:
         buttons.append([InlineKeyboardButton(text="Как хранятся данные", url=notice)])
     if issue:
@@ -105,9 +114,90 @@ async def show_dot_guide(message: Message):
     telegram_id = _private_telegram_id(message)
     if telegram_id is None:
         return
-    guide, markup = _dot_guide(allowed=await _assistant_access(telegram_id),
-                               issue=guest_invites_enabled() and telegram_id in ADMIN_IDS)
+    guide, markup = _dot_guide(
+        allowed=await _assistant_access(telegram_id),
+        issue=guest_invites_enabled() and telegram_id in ADMIN_IDS,
+        self_open=bool(pairing_bot_username() and await assistant_pairing.self_service_enabled()),
+    )
     await message.answer(guide, reply_markup=markup, disable_web_page_preview=True)
+
+
+def _own_private_callback(callback: CallbackQuery) -> bool:
+    return (isinstance(callback.message, Message) and callback.message.chat.type == "private"
+            and callback.message.chat.id == callback.from_user.id)
+
+
+@router.callback_query(F.data == "assistant:self_request")
+async def request_dot_link(callback: CallbackQuery):
+    if not _own_private_callback(callback):
+        await callback.answer("Открой личный чат с ботом.", show_alert=True)
+        return
+    if not pairing_bot_username() or not await assistant_pairing.request_self_service(callback.from_user.id):
+        await callback.answer("Автоматическая выдача сейчас выключена.", show_alert=True)
+        return
+    url = f"{PASSENGER_WEBAPP_URL}/assistant"
+    prompt = (f"Открой {url} в своём браузере, нажми «Начать подключение» "
+              "и покажи мне ссылку и код для сверки. Я подтвержу связь в Telegram.")
+    await callback.answer("Ссылка готова")
+    await callback.message.answer(
+        "Ссылка для твоего Dot:\n<pre>" + html.escape(prompt) + "</pre>"
+        "Подтверди связь с того же Telegram-аккаунта. Личную ссылку, которую бот пришлёт после "
+        "подтверждения, открывай только сам. Не отправляй паспорт и коды в чат с Dot.",
+        disable_web_page_preview=True,
+    )
+
+
+async def _show_dot_access_settings(message: Message, *, enabling: bool = False):
+    enabled = await assistant_pairing.self_service_enabled()
+    rows = []
+    if not enabled and enabling:
+        text = ("<b>Открыть автовыдачу ссылок?</b>\n\n"
+                "Любой, кто попросит ссылку в личном чате с ботом, сможет подключить свой Dot. "
+                "Это не семейный режим. Перед включением убедись, что сервис готов принимать "
+                "данные посторонних пользователей. "
+                f'<a href="{html.escape(PASSENGER_WEBAPP_URL, quote=True)}/privacy">Политика обработки данных</a>.')
+        rows.append([InlineKeyboardButton(text="Подтверждаю, включить", callback_data="assistant:self_enable")])
+        back = "assistant:self_settings"
+    else:
+        text = ("<b>Автовыдача ссылок на Dot</b>\n\n"
+                f"Сейчас: <b>{'включена' if enabled else 'выключена'}</b>. "
+                "Ссылки выдаются только по запросу в личном чате. Выключение остановит новые "
+                "запросы и отзовёт связи, созданные через автовыдачу. Уже созданные брони не отменяются.")
+        rows.append([InlineKeyboardButton(
+            text="Выключить автовыдачу" if enabled else "Включить автовыдачу",
+            callback_data="assistant:self_disable" if enabled else "assistant:self_preview",
+        )])
+        back = "settings:main"
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=back)])
+    await message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+                            disable_web_page_preview=True)
+
+
+@router.callback_query(F.data.in_({"assistant:self_settings", "assistant:self_preview",
+                                  "assistant:self_enable", "assistant:self_disable"}))
+async def manage_dot_self_service(callback: CallbackQuery, state: FSMContext):
+    from bot.handlers.admin import ADMIN_IDS
+    if not _own_private_callback(callback) or callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Настройка доступна только владельцу.", show_alert=True)
+        return
+    action = callback.data
+    if action == "assistant:self_enable" and not pairing_bot_username():
+        await callback.answer("Подключение Dot недоступно.", show_alert=True)
+        return
+    now = time.time()
+    if action == "assistant:self_preview":
+        await state.update_data(dot_enable_message=callback.message.message_id, dot_enable_until=now + 300)
+    if action == "assistant:self_enable":
+        recent = await state.get_data()
+        if (recent.get("dot_enable_message") != callback.message.message_id
+                or recent.get("dot_enable_until", 0) <= now):
+            await callback.answer("Подтверждение устарело. Открой настройку заново.", show_alert=True)
+            return
+    if action in {"assistant:self_enable", "assistant:self_disable"}:
+        await state.update_data(dot_enable_message=None, dot_enable_until=0)
+        await assistant_pairing.set_self_service_enabled(action == "assistant:self_enable", callback.from_user.id)
+    await callback.answer()
+    await _show_dot_access_settings(callback.message, enabling=action == "assistant:self_preview")
 
 
 @router.callback_query(F.data == "assistant:issue_guest")
@@ -191,8 +281,11 @@ async def confirm_assistant_pairing(callback: CallbackQuery):
         await callback.answer("Подключение недоступно", show_alert=True)
         return
     approval = callback.data.removeprefix("assistant:allow:")
+    telegram_id = callback.from_user.id
+    guest = (telegram_id not in ADMIN_IDS and guest_invites_enabled()
+             and await assistant_pairing.guest_allowed(telegram_id))
     invitation = await assistant_pairing.approve_for_owner_browser(
-        approval, callback.from_user.id, guest=callback.from_user.id not in ADMIN_IDS,
+        approval, telegram_id, guest=guest, self_service=telegram_id not in ADMIN_IDS and not guest,
     )
     await callback.answer("Браузер подключён" if invitation else "Запрос истёк или уже использован", show_alert=True)
     if invitation:

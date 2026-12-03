@@ -228,3 +228,97 @@ async def test_guest_tg_start_uses_verified_private_identity_and_is_disabled_by_
     await common._start_guest_invitation(private, "a" * 32)
     record.assert_awaited_once_with("a" * 32, 200)
     help_message.assert_awaited_once_with(private)
+
+
+@pytest.mark.asyncio
+async def test_self_service_switch_off_revokes_only_automatic_links(tmp_path):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'self-service.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        pairing = AssistantPairing(sessions)
+        other_process = AssistantPairing(sessions)
+        assert not await pairing.self_service_enabled()
+        assert not await pairing.request_self_service(100)
+        challenge = await pairing.start()
+        assert not await pairing.approve_for_owner_browser(challenge.approval_token, 100, self_service=True)
+        await pairing.set_self_service_enabled(True, 999)
+        assert await other_process.self_service_enabled()
+        assert await other_process.request_self_service(100)
+        assert not await pairing.self_service_allowed(200)
+        assert not await pairing.approve_for_owner_browser(challenge.approval_token, 200, self_service=True)
+        invite = await pairing.approve_for_owner_browser(challenge.approval_token, 100, self_service=True)
+        owner = await pairing.redeem_owner_invitation(invite)
+        assert (await pairing.review_binding(owner))[0] == 100
+        assert await other_process.owner_for_checkout(challenge.browser_token) == 100
+        legacy = await pairing.start()
+        assert await pairing.approve(legacy.approval_token, 999)
+        await other_process.set_self_service_enabled(False, 999)
+        assert not await pairing.request_self_service(100)
+        assert not await pairing.owner_for_checkout(challenge.browser_token)
+        assert not await pairing.review_binding(owner)
+        assert await pairing.owner_for_checkout(legacy.browser_token) == 999
+        await pairing.set_self_service_enabled(True, 999)
+        assert await pairing.request_self_service(100)
+        assert not await pairing.owner_for_checkout(challenge.browser_token)
+    finally:
+        await engine.dispose()
+
+
+def test_self_service_buttons_show_only_for_open_mode_and_owner_settings(monkeypatch):
+    from bot.handlers.common import _dot_guide
+    from bot.handlers.settings import _settings_keyboard
+
+    monkeypatch.delenv("ASSISTANT_GUEST_INVITES", raising=False)
+    assert _dot_guide(allowed=False)[1] is None
+    text, markup = _dot_guide(allowed=False, self_open=True)
+    assert "Получить ссылку для Dot" in text
+    assert markup.inline_keyboard[0][0].callback_data == "assistant:self_request"
+    assert markup.inline_keyboard[1][0].url.endswith("/privacy")
+    def callbacks(manager):
+        return {button.callback_data for row in _settings_keyboard(dot_access=manager).inline_keyboard for button in row}
+    assert "assistant:self_settings" not in callbacks(False)
+    assert "assistant:self_settings" in callbacks(True)
+
+
+@pytest.mark.asyncio
+async def test_owner_button_rejects_nonowner_and_stale_enable(monkeypatch):
+    from datetime import timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from aiogram.types import Chat, Message
+    from bot.handlers import admin, common
+
+    monkeypatch.setattr(admin, "ADMIN_IDS", {999})
+    monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
+    flip = AsyncMock()
+    monkeypatch.setattr(common.assistant_pairing, "set_self_service_enabled", flip)
+    monkeypatch.setattr(common, "_show_dot_access_settings", AsyncMock())
+    state_data = {}
+
+    async def patch(**changes):
+        state_data.update(changes)
+
+    async def state_read():
+        return dict(state_data)
+
+    def cb(identity, command):
+        return SimpleNamespace(
+            message=Message(message_id=7, chat=Chat(id=identity, type="private"), date=datetime.now(timezone.utc)),
+            from_user=SimpleNamespace(id=identity), data="assistant:" + command, answer=AsyncMock(),
+        )
+
+    state = SimpleNamespace(get_data=state_read, update_data=patch)
+    await common.manage_dot_self_service(cb(500, "self_enable"), state)
+    await common.manage_dot_self_service(cb(999, "self_enable"), state)
+    flip.assert_not_awaited()
+    await common.manage_dot_self_service(cb(999, "self_preview"), state)
+    flip.assert_not_awaited()
+    await common.manage_dot_self_service(cb(999, "self_enable"), state)
+    flip.assert_awaited_once_with(True, 999)
+    await common.manage_dot_self_service(cb(999, "self_enable"), state)
+    assert flip.await_count == 1
+    await common.manage_dot_self_service(cb(999, "self_disable"), state)
+    flip.assert_awaited_with(False, 999)

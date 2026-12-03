@@ -5,7 +5,7 @@ import secrets
 
 from sqlalchemy import select, update
 
-from bot.services.assistant_pairing import _SCOPE, _digest, _now, _valid
+from bot.services.assistant_pairing import _digest, _now, _valid, checkout_scope_condition
 from bot.services.passenger_profile_store import _hash
 from database.models import AssistantBrowserGrant, AssistantFlightQuote, PassengerWebLaunch
 
@@ -31,7 +31,7 @@ class AssistantBooking:
             AssistantBrowserGrant.browser_hash == AssistantFlightQuote.browser_hash,
         ).where(
             AssistantFlightQuote.id == quote, AssistantFlightQuote.browser_hash == browser_hash,
-            AssistantBrowserGrant.scope == _SCOPE,
+            checkout_scope_condition(now),
             AssistantBrowserGrant.telegram_id.is_not(None), AssistantBrowserGrant.expires_at > now,
         )
 
