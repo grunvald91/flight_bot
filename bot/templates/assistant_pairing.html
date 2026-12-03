@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Подключение помощника</title>
+  <script defer src="/assets/assistant-pairing.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Подключение помощника</h1>
+    <p>Подтвердите в личном чате с ботом. Доступ можно отозвать командой /disconnect_assistant.</p>
+    <p id="status" role="status">Проверяю подключение…</p>
+    <button id="pair" type="button" disabled>Начать подключение</button>
+    <p><a id="telegram" hidden target="_blank" rel="noopener noreferrer">Подтвердить в Telegram</a></p>
+    <button id="check" type="button">Проверить подключение</button>
+  </main>
+</body>
+</html>
