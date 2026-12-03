@@ -1,6 +1,8 @@
 """Dispatch provider requests without changing booking or Telegram state."""
 import asyncio
-from datetime import date
+from datetime import date, timedelta
+from dataclasses import replace
+from bot.services.price_calendar import daily_fares
 
 from bot.services.unified_search import MODES, SearchContext, provider_for
 
@@ -70,3 +72,35 @@ async def compare_transport(ctx, tutu):
         tutu.search_multitransport(*route, optimize_for="time"),
         return_exceptions=True,
     )
+
+
+async def nearby_flight_prices(ctx, aviasales, *, today=None, timeout=5.0):
+    """Two adjacent days only, indicative single-adult minima including connections."""
+    if ctx.intent != "tickets" or ctx.mode != "plane" or ctx.party != (1, 0, 0) or not ctx.departure_day:
+        return []
+    if provider_for(replace(ctx, intent="nearby")) != "aviasales":
+        return []
+    today = today or date.today()
+    days = [ctx.departure_day + timedelta(days=n) for n in (-1, 1)]
+    days = [day for day in days if day >= today]
+
+    async def one(day):
+        try:
+            rows = await asyncio.wait_for(aviasales.search_prices_for_dates(
+                origin=ctx.origin, destination=ctx.destination, depart_date=day.isoformat(),
+                direct=False, limit=50), timeout=timeout)
+            valid = []
+            for row in rows:
+                if not isinstance(row, dict) or row.get("origin") not in (None, "", ctx.origin) or row.get("destination") not in (None, "", ctx.destination):
+                    continue
+                if row.get("return_at") or row.get("return_date") or str(row.get("currency") or "RUB").upper() != "RUB":
+                    continue
+                valid.append({**row, "destination":ctx.destination,
+                              "price":row.get("price", row.get("value")),
+                              "departure_at":row.get("departure_at") or row.get("depart_date")})
+            prices = daily_fares(valid, day, 1)[day]
+            return {"day":day.isoformat(), "price":str(prices[ctx.destination]) if ctx.destination in prices else None}
+        except Exception:
+            return {"day":day.isoformat(), "price":None}
+
+    return list(await asyncio.gather(*(one(day) for day in days)))
