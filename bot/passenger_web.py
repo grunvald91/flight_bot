@@ -586,6 +586,17 @@ async def index():
     return HTMLResponse(path.read_text(encoding="utf-8"))
 
 
+@app.get("/privacy", response_class=HTMLResponse)
+async def passenger_privacy_page():
+    path = Path(__file__).parent / "templates" / "passenger_privacy.html"
+    return HTMLResponse(path.read_text(encoding="utf-8"))
+
+
+@app.get("/assets/passenger-privacy.css")
+async def passenger_privacy_css():
+    return FileResponse(Path(__file__).parent / "static" / "passenger_privacy.css", media_type="text/css")
+
+
 @app.get("/assets/app.css")
 async def app_css():
     return FileResponse(Path(__file__).parent / "static" / "passenger_profile.css", media_type="text/css")

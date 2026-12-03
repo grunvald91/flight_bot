@@ -14,6 +14,7 @@ on:
       - 'bot/services/privacy.py'
       - 'bot/static/**'
       - 'bot/templates/passenger_profile.html'
+      - 'bot/templates/passenger_privacy.html'
       - 'bot/templates/assistant_*.html'
       - 'database/**'
       - 'tests/test_*profile*.py'
@@ -37,12 +38,13 @@ on:
       - 'bot/services/privacy.py'
       - 'bot/static/**'
       - 'bot/templates/passenger_profile.html'
+      - 'bot/templates/passenger_privacy.html'
 
 permissions:
   contents: read
 
 env:
-  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html,bot/handlers/common.py,bot/services/assistant_pairing.py,bot/services/assistant_quotes.py,bot/services/assistant_rail.py,bot/services/assistant_booking.py,bot/static/assistant_pairing.js,bot/static/assistant_owner_review.js,bot/static/assistant_owner_review.css,bot/templates/assistant_pairing.html,bot/templates/assistant_owner_review.html,database/models.py"
+  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_privacy.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html,bot/templates/passenger_privacy.html,bot/handlers/common.py,bot/services/assistant_pairing.py,bot/services/assistant_quotes.py,bot/services/assistant_rail.py,bot/services/assistant_booking.py,bot/static/assistant_pairing.js,bot/static/assistant_owner_review.js,bot/static/assistant_owner_review.css,bot/templates/assistant_pairing.html,bot/templates/assistant_owner_review.html,database/models.py"
 
 jobs:
   test:
@@ -254,3 +256,5 @@ jobs:
         run: |
           curl --fail --silent --show-error --retry 2 --max-time 15 https://flight-profile.bandbook.site/health | python -c 'import json,sys; assert json.load(sys.stdin)["status"] == "ok"'
           curl --fail --silent --show-error --max-time 15 https://flight-profile.bandbook.site/assets/app.js | cmp -s - bot/static/passenger_profile.js
+          curl --fail --silent --show-error --max-time 15 https://flight-profile.bandbook.site/privacy | cmp -s - bot/templates/passenger_privacy.html
+          curl --fail --silent --show-error --max-time 15 https://flight-profile.bandbook.site/assets/passenger-privacy.css | cmp -s - bot/static/passenger_privacy.css
