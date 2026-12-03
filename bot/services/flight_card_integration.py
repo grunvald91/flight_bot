@@ -4,6 +4,7 @@ Only public display data crosses this boundary. Do not copy checkout refs,
 passenger documents or session tokens into the HTML.
 """
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 import math
 import re
 from pathlib import Path
@@ -103,16 +104,23 @@ def to_flight_card(row, ctx):
     ref=_mapping(row.get("checkout_ref"))
     summary=_mapping(row.get("booking_summary"))
     price=_mapping(row.get("price"))
-    amount=_number(price.get("amount"),10_000_000)
-    if amount is None or amount<=0 or price.get("currency")!="RUB":
-        raise ValueError("Unverified flight price")
+    try:
+        value=price.get("amount")
+        if type(value) not in (int,float,str) or (isinstance(value,str) and len(value)>64):
+            raise ValueError("Invalid price")
+        amount=Decimal(str(value))
+        if not amount.is_finite() or not 0<amount<=10_000_000 or price.get("currency")!="RUB":
+            raise ValueError("Invalid price")
+        amount=float(amount)
+    except (ValueError,InvalidOperation,OverflowError):
+        raise ValueError("Unverified flight price") from None
     if not ref or avia_party_counts(ref)!=ctx.party:
         raise ValueError("Unverified flight party")
     legs=row.get("legs")
     if not isinstance(legs,list) or not legs or any(not isinstance(leg,dict) or not isinstance(leg.get("segments"),list) or not leg["segments"] or any(not isinstance(s,dict) or not s for s in leg["segments"]) for leg in legs):
         raise ValueError("Incomplete itinerary")
     round_trip=bool(ref.get("return_departure_at"))
-    if ref.get("is_round_trip") and not round_trip:
+    if (ref.get("is_round_trip") or any(leg.get("label")=="return" for leg in legs)) and not round_trip:
         raise ValueError("Missing return")
     raw_segments=[s for leg in legs for s in leg["segments"]]
     if len(raw_segments)>12:
@@ -154,8 +162,13 @@ def to_flight_card(row, ctx):
                        if leg["segments"][0].get("departure_at")==group[0].get("departure_at")
                        and leg["segments"][-1].get("arrival_at")==group[-1].get("arrival_at")),None)
         directions.append({"duration_min":duration,"segments":[_segment(s,conditions,ref.get("service_class") if len(raw_segments)==1 else None) for s in group]})
-    if ctx.departure_day and datetime.fromisoformat(raw_segments[0]["departure_at"]).date()!=ctx.departure_day:
+    first=datetime.fromisoformat(raw_segments[0]["departure_at"])
+    if ctx.departure_day and first.date()!=ctx.departure_day:
         raise ValueError("Departure date mismatch")
+    if ref.get("departure_at"):
+        selected=datetime.fromisoformat(ref["departure_at"])
+        if selected.tzinfo is None or selected!=first:
+            raise ValueError("Departure reference mismatch")
     global_self_transfer=bool(ref.get("is_multi_pnr") or ref.get("checkout_parts") or row.get("has_self_transfer") or row.get("is_multi_pnr") or summary.get("self_transfer"))
     return {"price":{"amount":amount,"currency":price["currency"]},
             "passengers":dict(zip(("adults","children","infants"),ctx.party)),
