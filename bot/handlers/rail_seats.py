@@ -3,6 +3,7 @@ import html
 import logging
 from datetime import datetime
 from aiogram import F, Router
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile, InputMediaPhoto
 from bot.services.tutu_mcp import tutu_mcp, SearchResultCache
 from bot.services.rail_seatmap import (seat_id, available_seats, full_car, nearby_groups,
@@ -70,13 +71,22 @@ async def _show(cb,s,text,rows,diagram=None):
                 try:
                     await msg.edit_media(InputMediaPhoto(media=photo,caption=text,parse_mode="HTML"),reply_markup=markup)
                     new=msg
-                except Exception:
-                    new=await msg.answer_photo(photo,caption=text,parse_mode="HTML",reply_markup=markup)
-                    await retire(msg)
+                except TelegramBadRequest as exc:
+                    if "message is not modified" in str(exc).lower():
+                        new=msg
+                    elif not msg.photo:
+                        new=await msg.answer_photo(photo,caption=text,parse_mode="HTML",reply_markup=markup)
+                        await retire(msg)
+                    else:
+                        raise
         except Exception:
             logger.warning("Rail diagram unavailable; retaining seat list")
     if new is None:
-        new=await replace_text(msg,text,reply_markup=markup,disable_web_page_preview=True)
+        try:
+            new=await replace_text(msg,text,reply_markup=markup,disable_web_page_preview=True)
+        except Exception:
+            sessions.discard(next_key)
+            raise
     s["message_id"]=new.message_id
     s["key"]=next_key
     if old_key:
@@ -252,17 +262,19 @@ async def rail_action(cb):
         await cb.answer("Обновляю места…")
         return
     _active.add(key)
-    await cb.answer()
+    # Work on an independent selection until the replacement screen is published.
+    s={**s,"selected":list(s["selected"])}
     try:
+        await cb.answer()
         if action=="cars":
             await _cars(cb,key,s,int(arg))
-        elif action=="car" and arg.isdecimal() and int(arg)<len(s["cars"]):
+        elif action=="car" and arg.isascii() and arg.isdecimal() and int(arg)<len(s["cars"]):
             s["car"]=await _load_car(s,s["cars"][int(arg)]["number"])
             s["selected"]=[]
             await _seats(cb,key,s)
         elif action=="near" and 2<=s["count"]<=6:
             await _groups(cb,key,s)
-        elif action=="group" and arg.isdecimal() and int(arg)<len(s["groups"]):
+        elif action=="group" and arg.isascii() and arg.isdecimal() and int(arg)<len(s["groups"]):
             g=s["groups"][int(arg)]
             car=await _load_car(s,g["car"])
             s["car"]=car
