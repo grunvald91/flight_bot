@@ -1126,7 +1126,10 @@ async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page
         text,markup=_ground_card(key,data)
         await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
         if save and message.chat.type=="private" and message.chat.id==owner:
-            await save_ground_route(owner,mode,origin,destination)
+            try:
+                await save_ground_route(owner,mode,origin,destination)
+            except Exception:
+                logger.warning("Could not save ground route history; results retained")
     except Exception:
         logger.warning("Ground search failed; details suppressed")
         await status.edit_text("Не удалось получить результаты Туту. Повторите поиск.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Новый поиск",callback_data="menu:search")]]))
