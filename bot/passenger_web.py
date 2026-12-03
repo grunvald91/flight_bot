@@ -34,7 +34,8 @@ from bot.services.passenger_profile_store import (
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
 from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
-from database.database import init_db
+from database.database import async_session_maker, init_db
+from bot.services.assistant_pairing import AssistantPairing, GRANT_TTL, pairing_bot_username
 
 logger = logging.getLogger("passenger_web")
 EXPECTED_ORIGIN = f"{urlparse(PASSENGER_WEBAPP_URL).scheme}://{urlparse(PASSENGER_WEBAPP_URL).netloc}"
@@ -573,6 +574,55 @@ async def telegram_web_app_js() -> FileResponse:
     return FileResponse(Path(__file__).parent / "static" / "telegram-web-app.js", media_type="application/javascript")
 
 
+assistant_pairing = AssistantPairing(async_session_maker)
+ASSISTANT_COOKIE = "__Host-aticket_assistant_checkout"
+
+
+def _enabled_pairing_bot() -> str:
+    name = pairing_bot_username()
+    if name is None:
+        raise HTTPException(404, "Подключение пока недоступно")
+    return name
+
+
+@app.get("/assistant", response_class=HTMLResponse)
+async def assistant_pairing_page():
+    _enabled_pairing_bot()
+    path = Path(__file__).parent / "templates" / "assistant_pairing.html"
+    return HTMLResponse(path.read_text(encoding="utf-8"))
+
+
+@app.get("/assets/assistant-pairing.js")
+async def assistant_pairing_js():
+    _enabled_pairing_bot()
+    return FileResponse(Path(__file__).parent / "static" / "assistant_pairing.js", media_type="application/javascript")
+
+
+@app.post("/api/assistant/pair")
+async def assistant_pair_start(request: Request, response: Response):
+    bot = _enabled_pairing_bot()
+    _rate_limit(f"assistant-pair:{request.client.host if request.client else 'unknown'}", 40)
+    cookie = request.cookies.get(ASSISTANT_COOKIE, "")
+    if await assistant_pairing.owner_for_checkout(cookie):
+        raise HTTPException(409, "Браузер уже подключён")
+    challenge = await assistant_pairing.start()
+    response.set_cookie(
+        ASSISTANT_COOKIE, challenge.browser_token, secure=True, httponly=True, samesite="strict",
+        path="/", max_age=int(GRANT_TTL.total_seconds()),
+    )
+    return {
+        "telegram_url": f"https://t.me/{bot}?start=ap_{challenge.approval_token}",
+        "code": challenge.display_code,
+    }
+
+
+@app.get("/api/assistant/status")
+async def assistant_pair_status(request: Request):
+    _enabled_pairing_bot()
+    owner = await assistant_pairing.owner_for_checkout(request.cookies.get(ASSISTANT_COOKIE, ""))
+    return {"connected": owner is not None}
+
+
 @app.post("/api/session/exchange")
 async def api_exchange(data: SessionExchange, response: Response, request: Request):
     # The TLS stream dispatcher may hide the real client IP. Keep this a broad
@@ -950,3 +1000,4 @@ if __name__ == "__main__":
         access_log=False,
         log_level="warning",
     )
+
