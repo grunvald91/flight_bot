@@ -15,12 +15,13 @@ def ground_ref(mode, ref):
     if any(k not in clean or clean[k] in ("",None,[]) for k in keys):
         raise ValueError("Incomplete ground offer")
     if mode=="bus":
-        if tuple(clean[k] for k in ("passengers","passengers_adult","passengers_child"))!=(1,1,0):
-            raise ValueError("Single adult bus only")
+        total,adults,children=(clean[k] for k in ("passengers","passengers_adult","passengers_child"))
+        if any(type(n) is not int for n in (total,adults,children)) or not 1<=adults==total<=8 or children!=0:
+            raise ValueError("Adult bus party required")
     else:
         seats=clean["seat_numbers"]
-        if not isinstance(seats,list) or len(seats)!=1 or not str(seats[0]).strip() or clean["fare_type"] not in ("REFUNDABLE","NON_REFUNDABLE"):
-            raise ValueError("Single confirmed adult rail seat only")
+        if not isinstance(seats,list) or not 1<=len(seats)<=9 or any(type(n) not in (str,int) or not str(n).strip() for n in seats) or len(set(map(str,seats)))!=len(seats) or clean["fare_type"] not in ("REFUNDABLE","NON_REFUNDABLE"):
+            raise ValueError("Confirmed distinct rail seats required")
     departure=datetime.fromisoformat(clean["departure_at"])
     if departure <= datetime.now(departure.tzinfo):
         raise ValueError("Departure passed")
@@ -46,9 +47,9 @@ def label(value):
 
 
 def bus_payload(item, meta):
-    if meta.get("party")!={"adults":1,"children":0,"infants":0}:
-        raise ValueError("Single adult only")
     ref=ground_ref("bus",item.get("checkout_ref"))
+    if meta.get("party")!={"adults":ref["passengers_adult"],"children":0,"infants":0}:
+        raise ValueError("Party mismatch")
     legs=item.get("legs") or []
     if len(legs)!=1:
         raise ValueError("One bus trip required")
@@ -68,8 +69,8 @@ def bus_payload(item, meta):
 
 
 def rail_payload(s):
-    if s.get("count")!=1:
-        raise ValueError("Single adult only")
+    if type(s.get("count")) is not int or not 1<=s["count"]<=9 or len(s["selected"])!=s["count"]:
+        raise ValueError("Seat count mismatch")
     ref=ground_ref("rail",{**s["checkout"],"car_number":str(s["car"]["car_number"]),"seat_numbers":list(s["selected"]),"fare_type":s["fare"]})
     details=s["details"]
     if any(str(ref[k])!=str(details.get(k)) for k in ("train_number","departure_at","departure_station_code","arrival_station_code")):
@@ -95,3 +96,8 @@ def checked_ground_payload(payload):
     elif not summary.get("carrier"):
         raise ValueError("Bus carrier unknown")
     return ref
+
+
+def ground_count(payload):
+    ref=checked_ground_payload(payload)
+    return len(ref["seat_numbers"]) if payload["product"]=="rail" else ref["passengers"]
