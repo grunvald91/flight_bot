@@ -1063,3 +1063,34 @@ def test_explicit_utc_consent_and_compatible_db_timestamp():
     now=_utc_now()
     assert now.tzinfo is None
     assert before<=now<=datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@pytest.mark.asyncio
+async def test_per_segment_fare_change_rejected_even_with_same_price(monkeypatch):
+    from copy import deepcopy
+    from bot.handlers.tutu import _booking_summary,_with_avia_party
+    from bot.services.discovery_archive import _offer_summary
+    profiles,payload,item=aviation_group_fixture()
+    segment=item["legs"][0]["segments"][0]
+    segment["conditions"]={"baggage":{"included":True,"weight_kg":23},"refundable":True,"changeable":True}
+    segment["service_class"]="ECONOMIC"
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    summary=payload["offer_summary"]
+    assert summary["segments"][0]["fare_conditions"]["baggage"]["weight_kg"]==23
+    assert "23 кг" in summary["segments"][0]["baggage"]
+    archived=_offer_summary(summary)
+    assert archived["segments"]==summary["segments"]
+    data=web.BookingPrepare(profile_ids=["primary","child","infant"],family_review=True,review_full=True,expected_version=1)
+    _,_,snapshot=web._booking_selection(profiles,data,payload)
+    provider=AsyncMock(return_value={"offers":[item]})
+    monkeypatch.setattr(web.tutu_mcp,"search_avia_all",provider)
+    assert await web._recheck_group_avia(snapshot)==item["checkout_ref"]
+    changed=deepcopy(item)
+    changed["legs"][0]["segments"][0]["conditions"]["baggage"]["weight_kg"]=10
+    provider.return_value={"offers":[changed]}
+    with pytest.raises(HTTPException):
+        await web._recheck_group_avia(snapshot)
+    malformed=deepcopy(item)
+    malformed["legs"][0]["segments"]=[None]
+    provider.return_value={"offers":[malformed,item]}
+    assert await web._recheck_group_avia(snapshot)==item["checkout_ref"]
