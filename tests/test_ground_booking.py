@@ -57,7 +57,7 @@ async def test_prepare_confirm_ground_keeps_document_spelling(monkeypatch,mode):
     profile=web._validated_profile(web.ProfileInput(first_name="ТЕСТ",last_name="ПАССАЖИР",birthday="1990-01-01",
         sex="MALE",document_type="RUSSIAN_PASSPORT",document_number="0000000000",
         email="synthetic@example.invalid",phone="+79990001122",storage_consent=True))
-    collection=web._pack_profiles({"test":profile})
+    collection=web._pack_profiles({"primary":profile})
     p=payload(mode)
     session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":p}
     monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
@@ -77,10 +77,10 @@ async def test_prepare_confirm_ground_keeps_document_spelling(monkeypatch,mode):
     monkeypatch.setattr(web,"finish_booking",AsyncMock())
     provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
     monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
-    result=await web.api_prepare_booking(web.BookingPrepare(profile_id="test",review_full=True,expected_version=1),None)
+    result=await web.api_prepare_booking(web.BookingPrepare(profile_id="primary",review_full=True,expected_version=1),None)
     assert result["review"]["first_name"]=="ТЕСТ"
     provider.assert_not_awaited()
-    data={"profile_id":"test","reviewed_full":True,"confirmation_token":result["confirmation_token"]}
+    data={"profile_id":"primary","reviewed_full":True,"confirmation_token":result["confirmation_token"]}
     with pytest.raises(HTTPException):
         await web.api_confirm_booking(web.BookingConfirmation(**data,confirmed=False),None)
     provider.assert_not_awaited()
