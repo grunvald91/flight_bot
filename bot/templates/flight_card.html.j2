@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<style>
+  :root {
+    --outer: #0B1320;
+    --card-top: #1D2D45;
+    --card-bot: #142238;
+    --text: #F3F6FB;
+    --muted: #8FA2BC;
+    --accent: #7DB7FF;
+    --warn: #FFB866;
+    --good: #6FD8A0;
+    --line: rgba(143,162,188,.28);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--outer); width: 600px; }
+  .frame { background: var(--outer); padding: 16px; color: var(--text);
+           font-family: "Inter", "Roboto", "Noto Sans", "DejaVu Sans", sans-serif;
+           font-feature-settings: "tnum" 1, "cv11" 1; }
+  svg { display: block; }
+  .unk { color: var(--muted); font-weight: 500; }
+
+  .card { position: relative; border-radius: 30px; overflow: hidden;
+          background: linear-gradient(165deg, var(--card-top), var(--card-bot)); }
+  .card::before { content: ""; position: absolute; top: -140px; right: -120px; width: 360px; height: 360px;
+                  background: radial-gradient(closest-side, var(--accent), transparent); opacity: .12; pointer-events: none; }
+  .sec { position: relative; padding: 26px 32px; }
+  .sec + .sec { border-top: 1.5px solid var(--line); }
+
+  /* ---------- верх: цена ---------- */
+  .top { padding-top: 30px; padding-bottom: 24px; }
+  .price-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .price { font-size: 54px; font-weight: 750; letter-spacing: -.02em; line-height: 1; }
+  .price.unk { font-size: 32px; letter-spacing: 0; }
+  .price small { font-size: .78em; font-weight: 650; margin-left: 4px; color: var(--muted); }
+  .chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px 7px 11px; border-radius: 999px;
+          font-size: 18px; font-weight: 600; color: var(--accent); background: rgba(125,183,255,.14); white-space: nowrap; }
+  .chip svg { width: 20px; height: 20px; }
+  .price-note { margin-top: 12px; font-size: 18px; color: var(--muted); }
+  .pax { margin-top: 6px; font-size: 21px; font-weight: 600; }
+  .pax span { color: var(--muted); font-weight: 500; }
+
+  /* ---------- направление ---------- */
+  .dir-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 4px 16px; }
+  .dir-head .dl { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .dir-head b { font-size: 21px; font-weight: 700; color: var(--accent); }
+  .dir-head .date { font-size: 20px; color: var(--text); font-weight: 500; }
+  .dir-head .dd { font-size: 18px; color: var(--muted); }
+
+  /* крупный обзор: время — линия — время */
+  .route { display: grid; grid-template-columns: minmax(0,1fr) 120px minmax(0,1fr); column-gap: 8px; margin-top: 22px; align-items: start; }
+  .point .time { font-size: 52px; font-weight: 750; letter-spacing: -.03em; line-height: 1; white-space: nowrap; }
+  .point .time.unk { font-size: 20px; letter-spacing: 0; line-height: 1.2; padding-top: 8px; }
+  .time sup { font-size: 17px; font-weight: 700; letter-spacing: 0; color: var(--accent); margin-left: 3px; vertical-align: top; position: relative; top: 2px; }
+  .point .city { margin-top: 14px; font-size: 24px; font-weight: 650; line-height: 1.15; overflow-wrap: break-word; }
+  .point .place { margin-top: 8px; font-size: 18px; color: var(--muted); line-height: 1.3; }
+  .point .aname { margin-top: 3px; font-size: 17px; color: var(--muted); line-height: 1.3; opacity: .9; overflow-wrap: anywhere; }
+  .point.to { text-align: right; }
+
+  .mid { text-align: center; padding-top: 2px; }
+  .mid .dur { font-size: 18px; color: var(--muted); min-height: 24px; }
+  .path { display: flex; align-items: center; margin-top: 12px; height: 34px; }
+  .path .seg { flex: 1; height: 2px; background: var(--line); border-radius: 2px; }
+  .path .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+  .path .dot.stop { width: 13px; height: 13px; background: var(--card-bot); border: 2px solid var(--accent); }
+  .path .dot.stop.self { border-color: var(--warn); }
+  .path .veh { flex: none; width: 32px; height: 32px; margin: 0 4px; color: var(--accent); }
+  .path .veh svg { width: 100%; height: 100%; }
+  .mid .kind { margin-top: 8px; font-size: 18px; font-weight: 600; color: var(--muted); }
+  .mid .kind.direct { color: var(--good); }
+
+  .flights { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 18px; color: var(--muted); }
+  .flights span { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .flights span svg { width: 20px; height: 20px; color: var(--accent); flex: none; }
+  .flights span.unk { white-space: normal; }
+
+  .hops { margin-top: 16px; display: grid; gap: 8px; }
+  .hop { display: flex; align-items: flex-start; gap: 10px; font-size: 18px; color: var(--muted); line-height: 1.35; }
+  .hop svg { width: 20px; height: 20px; flex: none; margin-top: 2px; color: var(--muted); }
+  .hop.warn { color: var(--warn); }
+  .hop.warn svg { color: var(--warn); }
+  .hop b { color: var(--text); font-weight: 600; }
+  .hop.warn b { color: var(--warn); }
+
+  .warnbox { margin-top: 14px; padding: 12px 16px; border-radius: 14px; font-size: 18px; font-weight: 600; line-height: 1.35;
+             color: var(--warn); background: rgba(255,184,102,.12); border: 1.5px solid rgba(255,184,102,.45); }
+
+  /* ---------- вертикальная линия маршрута ---------- */
+  .tl { margin-top: 20px; }
+  .stop, .flight-row, .conn-row { display: grid; grid-template-columns: 96px 24px minmax(0,1fr); column-gap: 14px; }
+  .rail { position: relative; }
+  .rail::before { content: ""; position: absolute; left: 50%; width: 2px; margin-left: -1px; top: 0; bottom: 0;
+                  background: rgba(125,183,255,.5); }
+  .stop.dep .rail::before { top: 22px; }
+  .stop.arr .rail::before { bottom: auto; height: 22px; }
+  .node { position: absolute; left: 50%; top: 14px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
+          background: var(--accent); box-shadow: 0 0 0 4px rgba(125,183,255,.16); z-index: 1; }
+  .node.hollow { background: var(--card-bot); border: 3px solid var(--accent); box-shadow: none; }
+  .stop .t { text-align: right; }
+  .stop .t .tm { font-size: 34px; font-weight: 750; letter-spacing: -.02em; line-height: 1.15; white-space: nowrap; }
+  .stop .t .tm.unk { font-size: 18px; letter-spacing: 0; line-height: 1.5; }
+  .stop .t .off { font-size: 17px; font-weight: 700; color: var(--accent); }
+  .stop .info { padding-bottom: 4px; }
+  .stop.arr .info { padding-bottom: 2px; }
+  .stop .info .city { font-size: 24px; font-weight: 650; line-height: 1.2; overflow-wrap: anywhere; }
+  .stop .info .place { margin-top: 4px; font-size: 18px; color: var(--muted); }
+  .stop .info .aname { margin-top: 2px; font-size: 17px; color: var(--muted); opacity: .9; overflow-wrap: anywhere; }
+
+  .flight-row .info { padding: 8px 0; display: flex; align-items: center; gap: 10px; font-size: 19px; line-height: 1.3; }
+  .flight-row .txt { display: flex; flex-wrap: wrap; gap: 0 12px; }
+  .flight-row .info svg { width: 22px; height: 22px; color: var(--accent); flex: none; }
+  .flight-row .info b { font-weight: 600; }
+  .flight-row .info span { color: var(--muted); }
+
+  .conn-row .rail::before { background: none; border-left: 2px dashed rgba(143,162,188,.55); width: 0; margin-left: -1px; }
+  .conn-row.self .rail::before { border-left-color: var(--warn); }
+  .conn-row .info { padding: 10px 0 12px; }
+  .conn { padding: 12px 16px; border-radius: 14px; background: rgba(143,162,188,.10); font-size: 18px; line-height: 1.35; }
+  .conn b { font-weight: 650; font-size: 19px; }
+  .conn .l2 { margin-top: 3px; color: var(--muted); }
+  .conn.self { background: rgba(255,184,102,.12); border: 1.5px solid rgba(255,184,102,.45); }
+  .conn.self .warn { margin-top: 6px; color: var(--warn); font-weight: 650; }
+  .conn .chg { margin-top: 4px; color: var(--warn); font-weight: 600; }
+
+  /* ---------- нижняя часть ---------- */
+  .tear { position: relative; height: 0; border-top: 2px dashed var(--line); margin: 0 30px; }
+  .tear::before, .tear::after { content: ""; position: absolute; top: -17px; width: 32px; height: 32px; border-radius: 50%; background: var(--outer); }
+  .tear::before { left: -46px; }
+  .tear::after { right: -46px; }
+  .bottom { position: relative; padding: 26px 32px 28px; }
+
+  .conds { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 18px; }
+  .cond { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+  .cond svg { width: 26px; height: 26px; flex: none; margin-top: 2px; color: var(--muted); }
+  .cond .cl { display: block; font-size: 17px; color: var(--muted); }
+  .cond .cv { display: block; margin-top: 2px; font-size: 20px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+  .cond.yes svg, .cond.yes .cv { color: var(--good); }
+  .cond.no .cv, .cond.unknown .cv { color: var(--muted); font-weight: 500; }
+  .cond.mixed svg, .cond.mixed .cv { color: var(--warn); }
+
+  .fare { margin-top: 22px; font-size: 19px; line-height: 1.4; display: grid; gap: 4px; }
+  .fare span { color: var(--muted); }
+  .fare .mixed { color: var(--warn); font-weight: 600; }
+  .hint { margin-top: 14px; font-size: 18px; color: var(--warn); line-height: 1.35; }
+
+  .rows { margin-top: 22px; padding-top: 18px; border-top: 1.5px dashed var(--line); }
+  .rows-title { font-size: 18px; font-weight: 650; color: var(--warn); }
+  .srow { margin-top: 14px; }
+  .srow .rt { font-size: 18px; font-weight: 600; line-height: 1.3; }
+  .srow .ri { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 2px 16px; font-size: 18px; line-height: 1.4; }
+  .srow .ri i { font-style: normal; color: var(--muted); }
+  .srow .ri .yes { color: var(--good); }
+  .srow .ri .no, .srow .ri .unknown { color: var(--muted); }
+
+  .notes { margin-top: 22px; font-size: 17px; color: var(--muted); line-height: 1.45; }
+</style></head>
+<body><div class="frame"><div class="card">
+
+{# ===================== макросы ===================== #}
+{% macro ico(name, stroke=1.8) -%}
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{{ stroke }}" stroke-linecap="round" stroke-linejoin="round">{{ icons[name]|safe }}</svg>
+{%- endmacro %}
+
+{% macro time_big(p) -%}
+{% if p.time %}<div class="time">{{ p.time }}{% if p.offset %}<sup>+{{ p.offset }}</sup>{% endif %}</div>
+{% else %}<div class="time unk">Не указано</div>{% endif %}
+{%- endmacro %}
+
+{% macro place_block(p) -%}
+{% if p.place_line %}<div class="place">{{ p.place_line }}</div>{% endif %}
+{% if p.show_airport %}<div class="aname">{{ p.airport }}</div>{% endif %}
+{% if not p.place_line and not p.airport %}<div class="place">Не указано</div>{% endif %}
+{%- endmacro %}
+
+{% macro city_block(p) -%}
+<div class="city {{ 'unk' if p.city == unknown else '' }}">{{ p.city }}</div>
+{%- endmacro %}
+
+{% macro cond(icon, label, c) -%}
+<div class="cond {{ c.state }}">{{ ico(icon) }}<div><span class="cl">{{ label }}</span><span class="cv">{{ c.value }}</span></div></div>
+{%- endmacro %}
+
+{% macro overview(d) -%}
+<div class="route">
+  <div class="point from">{{ time_big(d.first) }}{{ city_block(d.first) }}{{ place_block(d.first) }}</div>
+  <div class="mid">
+    <div class="dur">{% if d.duration != unknown %}{{ d.duration }}{% else %}&nbsp;{% endif %}</div>
+    <div class="path">
+      <i class="dot"></i><span class="seg"></span>
+      {% if d.direct %}
+        <span class="veh" style="transform: rotate(45deg)">{{ ico('plane', 1.7) }}</span><span class="seg"></span>
+      {% else %}
+        {% for c in d.connections %}<i class="dot stop {{ 'self' if c.self_transfer else '' }}"></i><span class="seg"></span>{% endfor %}
+      {% endif %}
+      <i class="dot"></i>
+    </div>
+    <div class="kind {{ 'direct' if d.direct else '' }}">{{ d.stops_label }}</div>
+  </div>
+  <div class="point to">{{ time_big(d.last) }}{{ city_block(d.last) }}{{ place_block(d.last) }}</div>
+</div>
+{%- endmacro %}
+
+{% macro stop(p, kind) -%}
+<div class="stop {{ kind }}">
+  <div class="t">
+    {% if p.time %}<div class="tm">{{ p.time }}</div>{% if p.offset %}<div class="off">+{{ p.offset }} {{ 'день' if p.offset == 1 else 'дня' if p.offset < 5 else 'дней' }}</div>{% endif %}
+    {% else %}<div class="tm unk">Не указано</div>{% endif %}
+  </div>
+  <div class="rail"><i class="node {{ 'hollow' if kind == 'arr' else '' }}"></i></div>
+  <div class="info">{{ city_block(p) }}{{ place_block(p) }}</div>
+</div>
+{%- endmacro %}
+
+{# ===================== верх ===================== #}
+<div class="sec top">
+  <div class="price-row">
+    {% if view.price != unknown %}
+      <div class="price">{{ view.price }}<small>{{ view.currency }}</small></div>
+    {% else %}
+      <div class="price unk">Цена: Не указано</div>
+    {% endif %}
+    <div class="chip">{{ ico('plane', 1.8) }}{{ view.trip_label }}</div>
+  </div>
+  <div class="price-note">{{ view.price_scope }}</div>
+  <div class="pax">
+    {% if view.pax_total == unknown and view.cabin.state == 'unknown' %}Пассажиры и класс: <span>Не указано</span>
+    {% else %}
+      {% if view.pax_total == unknown %}Пассажиры: <span>Не указано</span>{% else %}{{ view.pax_total }}{% endif %}
+      <span>·</span>
+      {% if view.cabin.state == 'mixed' %}<span>Классы различаются</span>{% elif view.cabin.state == 'unknown' %}Класс: <span>Не указано</span>{% else %}{{ view.cabin.value }}{% endif %}
+    {% endif %}
+  </div>
+</div>
+
+{# ===================== направления ===================== #}
+{% for d in view.directions %}
+<div class="sec dir">
+  <div class="dir-head">
+    <div class="dl"><b>{{ d.label }}</b><span class="date">{{ d.date_label }}</span></div>
+    {% if not (d.direct or view.mode == 'compact') %}<div class="dd">в пути{{ ': Не указано' if d.duration == unknown else ' ' ~ d.duration }}</div>{% endif %}
+  </div>
+
+  {% if d.direct or view.mode == 'compact' %}
+    {{ overview(d) }}
+    <div class="flights">
+      {% for s in d.segments[:4] %}
+        <span class="{{ 'unk' if s.flight_label == unknown else '' }}">{{ ico('plane') }}{{ s.flight_label }}</span>
+      {% endfor %}
+      {% if d.segments|length > 4 %}<span>ещё {{ d.segments|length - 4 }}</span>{% endif %}
+    </div>
+    {% if not d.direct %}
+    <div class="hops">
+      {% for c in d.connections[:3] %}
+        <div class="hop {{ 'warn' if c.self_transfer else '' }}">{{ ico('swap') }}
+          <div><b>{{ c.city }}{% if c.iata %} · {{ c.iata }}{% endif %}</b> · {% if c.layover_known %}{{ c.layover }}{% else %}ожидание: Не указано{% endif %}{% if c.airport_change %} · смена аэропорта {{ c.airport_change }}{% endif %}</div>
+        </div>
+      {% endfor %}
+      {% if d.connections|length > 3 %}<div class="hop">{{ ico('swap') }}<div>ещё {{ d.connections|length - 3 }} {{ 'пересадка' if d.connections|length - 3 == 1 else 'пересадки' if d.connections|length - 3 < 5 else 'пересадок' }}</div></div>{% endif %}
+    </div>
+    {% if d.has_self_transfer %}<div class="warnbox">{{ warning }}</div>{% endif %}
+    {% endif %}
+  {% else %}
+    <div class="tl">
+      {% for s in d.segments %}
+        {{ stop(s.dep, 'dep') }}
+        <div class="flight-row"><div></div><div class="rail"></div>
+          <div class="info"><span style="display:block;transform:rotate(135deg);width:22px;height:22px;flex:none">{{ ico('plane') }}</span>
+            <div class="txt">{% if s.flight_label == unknown %}<span>Рейс: Не указано</span>{% else %}<b>{{ s.flight_label }}</b>{% endif %}{% if s.duration != unknown %}<span>{{ s.duration }}</span>{% endif %}</div>
+          </div>
+        </div>
+        {{ stop(s.arr, 'arr') }}
+        {% if not loop.last %}
+          {% set c = d.connections[loop.index0] %}
+          <div class="conn-row {{ 'self' if c.self_transfer else '' }}"><div></div><div class="rail"></div>
+            <div class="info"><div class="conn {{ 'self' if c.self_transfer else '' }}">
+              <b>Пересадка · {{ c.city }}{% if c.iata %} · {{ c.iata }}{% endif %}</b>
+              <div class="l2">{% if c.layover_known %}Ожидание {{ c.layover }}{% else %}Ожидание: Не указано{% endif %}</div>
+              {% if c.airport_change %}<div class="chg">Смена аэропорта: {{ c.airport_change }}</div>{% endif %}
+              {% if c.self_transfer %}<div class="warn">{{ warning }}</div>{% endif %}
+            </div></div>
+          </div>
+        {% endif %}
+      {% endfor %}
+    </div>
+  {% endif %}
+</div>
+{% endfor %}
+
+<div class="tear"></div>
+
+{# ===================== низ: условия ===================== #}
+<div class="bottom">
+  <div class="conds">
+    {{ cond('carry', 'Ручная кладь', view.carry_on) }}
+    {{ cond('baggage', 'Багаж', view.baggage) }}
+    {{ cond('refund', 'Возврат', view.refund) }}
+    {{ cond('swap', 'Обмен', view.exchange) }}
+  </div>
+
+  <div class="fare">
+    <div><span>Класс:</span> {% if view.cabin.state == 'mixed' %}<b class="mixed">Различается по сегментам</b>{% elif view.cabin.state == 'unknown' %}Не указано{% else %}{{ view.cabin.value }}{% endif %}</div>
+    <div><span>Пассажиры:</span> {{ view.pax_composition }}</div>
+  </div>
+
+  {% if view.segment_rows %}
+    {% if view.mode == 'detailed' %}
+    <div class="rows">
+      <div class="rows-title">Условия различаются по сегментам</div>
+      {% for r in view.segment_rows %}
+        <div class="srow"><div class="rt">{{ r.title }}</div>
+          <div class="ri">{% for lab, c in r.items %}<span class="{{ c.state }}"><i>{{ lab }}:</i> {{ c.value }}</span>{% endfor %}</div>
+        </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="hint">Условия различаются по сегментам. Откройте «Подробнее».</div>
+    {% endif %}
+  {% endif %}
+
+  <div class="notes">{{ view.price_note }}<br>Время вылета и прилёта указано местное.</div>
+</div>
+
+</div></div></body></html>
