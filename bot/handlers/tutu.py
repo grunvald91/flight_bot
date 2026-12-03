@@ -354,13 +354,7 @@ def _sort_offers(offers: list[dict], sort_mode: str) -> list[dict]:
 
 
 def _format_carousel_card(offer: dict, index: int, total: int, sort_mode: str) -> str:
-    sort_label = "по пересадкам" if sort_mode == "stops" else "по цене"
-    return (
-        f"<b>Вариант {index + 1} из {total}</b> · сортировка {sort_label}\n\n"
-        f"{_format_offer(offer)}\n\n"
-        "⚠️ Цена на момент поиска; Туту может изменить цену и доступность. "
-        "Проверьте итог перед оплатой."
-    )
+    return f"{_format_offer(offer)}\n\n<i>Цена на момент поиска · проверьте перед оплатой</i>"
 
 
 def _supports_saved_checkout(offer: dict) -> bool:
@@ -673,41 +667,50 @@ def _booking_summary(offer: dict) -> dict:
 
 
 def _format_offer(offer: dict) -> str:
+    esc = lambda value: html.escape(str(value))
     price = (offer.get("price") or {}).get("amount", 0)
     legs = offer.get("legs") or []
-    outbound = legs[0] if legs else {}
-    segments = outbound.get("segments") or []
-    flight_numbers = ", ".join(
-        str(segment.get("voyage_no")) for segment in segments if segment.get("voyage_no")
-    ) or "—"
-    carriers = ", ".join(str(x) for x in offer.get("carriers") or []) or "—"
-    transfer_count = max(0, len(segments) - 1)
-    transfers = "прямой" if transfer_count == 0 else f"пересадок: {transfer_count}"
-
+    carriers = ", ".join(str(x) for x in offer.get("carriers") or [])
+    lines = [f"<b>{esc(format_price(price))}</b>" + (f" · {esc(carriers)}" if carriers else "")]
+    for leg in legs or [{}]:
+        segments = leg.get("segments") or []
+        first = segments[0] if segments else {}
+        last = segments[-1] if segments else {}
+        departure = leg.get("departure_at") or first.get("departure_at") or (offer.get("departure_at") if len(legs) <= 1 else None)
+        arrival = leg.get("arrival_at") or last.get("arrival_at") or (offer.get("arrival_at") if len(legs) <= 1 else None)
+        try:
+            dep = datetime.fromisoformat(departure.replace("Z", "+00:00"))
+            arr = datetime.fromisoformat(arrival.replace("Z", "+00:00"))
+            offset = (arr.date() - dep.date()).days
+            day = f" ({offset:+d} дн.)" if offset else ""
+            times = f"<b>{dep:%H:%M} → {arr:%H:%M}</b>{day} · {dep:%d.%m.%Y}"
+        except (ValueError, AttributeError, TypeError):
+            times = f"<b>{esc(_format_datetime(departure))} → {esc(_format_datetime(arrival))}</b>"
+        count = len(segments) - 1
+        stops = "Без пересадок" if count == 0 else (f"Пересадок: {count}" if count > 0 else "Пересадки не указаны")
+        duration = leg.get("duration_min")
+        if duration is None and len(legs) <= 1:
+            duration = offer.get("duration_min")
+        numbers = ", ".join(str(seg.get("voyage_no") or seg.get("flight_number")) for seg in segments if seg.get("voyage_no") or seg.get("flight_number"))
+        lines.extend(["", times,
+                      f"<b>{esc(_plain_location(leg.get('from') or first.get('from')))} → {esc(_plain_location(leg.get('to') or last.get('to')))}</b>",
+                      " · ".join(filter(None, [esc(_format_duration(duration)) if duration is not None else "", stops, esc(numbers)]))])
+        if count > 0:
+            lines.append("Через: " + esc(", ".join(_plain_location(seg.get("to")) for seg in segments[:-1])))
     variants = offer.get("variants") or []
-    cheapest = variants[0] if variants else {}
-    conditions = cheapest.get("conditions") or {}
-    fare_family = conditions.get("fare_family") or "тариф не указан"
-    refundable = conditions.get("refundable")
-    changeable = conditions.get("changeable")
-    refund_text = "возвратный" if refundable is True else ("невозвратный" if refundable is False else "возврат не указан")
-    change_text = "изменяемый" if changeable is True else ("без изменений" if changeable is False else "изменения не указаны")
-
-    review = offer.get("review_summary") or {}
-    review_line = f"\n⭐ {html.escape(str(review.get('label')))}" if review.get("label") else ""
-
-    return (
-        f"<b>{format_price(price)}</b> · {html.escape(carriers)}\n"
-        f"✈️ Рейс: {html.escape(flight_numbers)} · {transfers}\n"
-        f"🛫 {html.escape(str(outbound.get('from', '—')))}\n"
-        f"🕒 {_format_datetime(offer.get('departure_at'))}\n"
-        f"🛬 {html.escape(str(outbound.get('to', '—')))}\n"
-        f"🕒 {_format_datetime(offer.get('arrival_at'))}\n"
-        f"⏱ {_format_duration(offer.get('duration_min'))}\n"
-        f"🎫 {html.escape(str(fare_family))}: {html.escape(_format_baggage(conditions))}\n"
-        f"↩️ {refund_text}; {change_text}"
-        f"{review_line}"
-    )
+    conditions = (variants[0].get("conditions") or {}) if variants else {}
+    lines.extend(["", esc(_format_baggage(conditions))])
+    if conditions.get("fare_family"):
+        lines.append(esc(conditions["fare_family"]))
+    if conditions.get("refundable") is False:
+        lines.append("Невозвратный")
+    elif conditions.get("refundable") is True:
+        lines.append("Возвратный")
+    if conditions.get("changeable") is False:
+        lines.append("Без изменений")
+    elif conditions.get("changeable") is True:
+        lines.append("Изменяемый")
+    return "\n".join(lines)
 
 
 @router.callback_query(F.data.startswith("tutufare:"))
