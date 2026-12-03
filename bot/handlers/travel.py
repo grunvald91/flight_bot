@@ -1183,6 +1183,28 @@ async def ground_buy(callback: CallbackQuery):
         return
     item=data["offers"][int(parts[2])]
     await callback.answer()
+    if data["meta"]["mode"]=="bus":
+        try:
+            from bot.services.ground_booking import bus_payload
+            from bot.services.passenger_profile_store import create_web_launch
+            from bot.config import PASSENGER_WEBAPP_URL
+            from aiogram.types import WebAppInfo
+            from urllib.parse import quote
+            payload=bus_payload(item,data["meta"])
+            token=await create_web_launch(callback.from_user.id,"booking",payload=payload)
+            await callback.message.answer(
+                "Проверьте пассажира и рейс в защищённой форме. Автооформление автобуса не выбирает конкретное место; для выбора места откройте сайт Туту.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="Оформить с профилем",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={quote(token,safe='')}"))],
+                    [InlineKeyboardButton(text="Оформить на сайте",callback_data=f"groundsite:{parts[1]}:{parts[2]}")],
+                ]))
+            return
+        except Exception:
+            logger.warning("Bus profile launch unavailable; site fallback retained")
+    await _ground_site_link(callback,data,item)
+
+
+async def _ground_site_link(callback,data,item):
     url=_ground_url(item.get("checkout_url"))
     if not url and isinstance(item.get("checkout_ref"),dict) and item["checkout_ref"]:
         try:
@@ -1196,6 +1218,19 @@ async def ground_buy(callback: CallbackQuery):
         return
     party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
     await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+
+
+@router.callback_query(F.data.startswith("groundsite:"))
+async def ground_site(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=tutu_search_cache.get(parts[1]) if len(parts)==3 else None
+    meta=(data or {}).get("meta") or {}
+    markup=getattr(callback.message,"reply_markup",None)
+    if not data or not _private_callback(callback) or meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=callback.message.chat.id or meta.get("mode")!="bus" or not _ground_day(meta.get("departure_date")) or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["offers"]) or not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Предложение устарело.",show_alert=True)
+        return
+    await callback.answer()
+    await _ground_site_link(callback,data,data["offers"][int(parts[2])])
 
 
 # Keep counts, not passport details, in Telegram FSM and search cache.
