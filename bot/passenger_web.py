@@ -35,7 +35,7 @@ from bot.services.passenger_profile_store import (
 from bot.services.telegram_web_auth import validate_telegram_init_data
 from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
 from bot.services.ground_booking import checked_ground_payload, ground_count, refresh_bus
-from bot.services.rail_seatmap import full_car, common_fares, ticketed_category, ticketed_fares
+from bot.services.rail_seatmap import full_car, common_fares, ticketed_category, ticketed_fares, free_infant_eligible
 from database.database import init_db
 
 logger = logging.getLogger("passenger_web")
@@ -118,6 +118,7 @@ class BookingRecovery(BaseModel):
 class BookingPrepare(ProfileSelection):
     profile_ids: list[str] | None = None
     family_review: bool = False
+    rail_infant: bool = False
     review_full: bool = False
     expected_version: int
 
@@ -125,6 +126,7 @@ class BookingPrepare(ProfileSelection):
 class BookingConfirmation(ProfileSelection):
     profile_ids: list[str] | None = None
     family_review: bool = False
+    rail_infant: bool = False
     confirmed: bool
     reviewed_full: bool = False
     confirmation_token: str
@@ -600,6 +602,11 @@ def _booking_selection(collection, data, payload):
             raise HTTPException(409,"Предложение устарело.") from None
     else:
         count=1
+    infant=data.rail_infant
+    if infant:
+        if mode!="rail" or not data.family_review or count>=9:
+            raise HTTPException(422,"Бесплатный билет без места доступен только в семейном оформлении поезда.")
+        count+=1
     ids=data.profile_ids if data.profile_ids is not None else [data.profile_id]
     if len(ids)!=count or len(set(ids))!=count or (count==1 and ids[0]!=data.profile_id):
         raise HTTPException(422,"Выберите отдельного пассажира для каждого места.")
@@ -617,7 +624,7 @@ def _booking_selection(collection, data, payload):
     ages=[_age_on(date.fromisoformat(p["passenger"]["birthday"]),departure) for p in profiles]
     if ages[0]<18:
         raise HTTPException(422,"Первым выберите взрослого получателя билетов.")
-    family_rail=mode=="rail" and any(age<18 for age in ages)
+    family_rail=mode=="rail" and (infant or any(age<18 for age in ages))
     documents=set()
     for profile in profiles:
         _validate_booking_passenger(profile,payload,allow_rail_minor=family_rail)
@@ -633,6 +640,8 @@ def _booking_selection(collection, data, payload):
         if not data.family_review:
             raise HTTPException(409,"Обновите форму, чтобы увидеть детский тариф и подтвердить все места.")
         snapshot["family_rail"]=True
+        if infant:
+            snapshot["rail_infant"]=True
     return ids,profiles,snapshot
 
 
@@ -658,6 +667,13 @@ async def _quote_family_rail(snapshot,payload):
             if amount is None:
                 raise ValueError("Seat/category fare unavailable")
             per_seat.append(str(amount))
+        if snapshot.get("rail_infant"):
+            baby=passengers[-1]
+            age=_age_on(date.fromisoformat(baby["birthday"]),departure)
+            if not free_infant_eligible(age,raw.get("passenger_requirements")):
+                raise ValueError("Free infant fare unavailable")
+            baby["voyager_type"]="INFANT"
+            per_seat.append("0")
         total=ticketed_fares(car,assignments).get(ref["fare_type"])
         if total is None:
             raise ValueError("Common fare unavailable")
@@ -904,7 +920,8 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     passengers=snapshot.get("passengers") or [snapshot["passenger"]]
     reviews=[_review_profile(p,passenger,snapshot["customer"]) for p,passenger in zip(profiles,passengers)]
     for i,review in enumerate(reviews):
-        review["seat_number"]=(snapshot["offer"].get("seat_numbers") or [None]*len(reviews))[i]
+        seats=snapshot["offer"].get("seat_numbers") or []
+        review["seat_number"]=seats[i] if i<len(seats) else None
         review["buyer"]=i==0
         review["voyager_type"]=passengers[i]["voyager_type"]
         if snapshot.get("family_rail"):
