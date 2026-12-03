@@ -522,7 +522,7 @@ async def _recheck_ground(payload: dict) -> dict | None:
 def _validate_air_passenger(profile: dict, payload: dict, *, group=False) -> None:
     _validate_saved_profile(profile)
     if _document_type(profile) == "BIRTH_CERTIFICATE":
-        raise HTTPException(409, "Свидетельство сохранено. Для ребёнка используйте групповое оформление, когда оно станет доступно, или сайт Туту. Текущий режим одного взрослого не поддерживает этот документ.")
+        raise HTTPException(409, "Свидетельство сохранено. Для авиабилета с этим документом оформите поездку на сайте Туту: допустимость зависит от маршрута и перевозчика.")
     try:
         ref = payload["checkout_ref"]
         departure = date.fromisoformat(ref["departure_at"][:10])
@@ -1175,8 +1175,9 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     await _quote_family_rail(snapshot,session["payload"])
     snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
     if snapshot.get("group_avia"):
-        await _recheck_group_avia(snapshot)
-    fresh_ref = None if snapshot.get("family_rail") or snapshot.get("group_avia") else await _recheck_ground(session["payload"])
+        fresh_ref = await _recheck_group_avia(snapshot)
+    else:
+        fresh_ref = None if snapshot.get("family_rail") else await _recheck_ground(session["payload"])
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
@@ -1188,7 +1189,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         result = await tutu_mcp.register_checkout_passengers(
             passengers=snapshot.get("passengers") or [snapshot["passenger"]],
             customer=snapshot["customer"],
-            **{f"{snapshot.get('product', 'avia')}_offer": fresh_ref if isinstance(fresh_ref,dict) and snapshot.get("product")=="bus" else snapshot["offer"]},
+            **{f"{snapshot.get('product', 'avia')}_offer": fresh_ref if isinstance(fresh_ref,dict) and snapshot.get("product") in ("bus","avia") else snapshot["offer"]},
         )
         phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))
