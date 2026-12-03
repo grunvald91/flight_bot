@@ -96,6 +96,8 @@ async def main():
     dp.include_router(inline_mode.router)
     dp.include_router(tutu.router)
     dp.include_router(travel.router)
+    from bot.handlers import rail_seats
+    dp.include_router(rail_seats.router)
     dp.include_router(discover.router)
     dp.include_router(entry.router)
     dp.include_router(browse.router)
