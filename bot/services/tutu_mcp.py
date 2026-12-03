@@ -301,6 +301,35 @@ class TutuMCPClient:
             },
         )
 
+    async def get_rail_details(self, details_ref: dict) -> dict:
+        if not isinstance(details_ref, dict) or not details_ref:
+            raise ValueError("Rail details_ref required")
+        return await self._call("get_offer_details", {
+            "product_type": "rail", "details_ref": dict(details_ref),
+        })
+
+    async def get_rail_seatmap(
+        self, details_ref: dict, *, car_number: str | None = None,
+        view: str = "compact", task: str | None = None, seats_together: int = 2,
+    ) -> dict:
+        required = ("departure_station_code", "arrival_station_code", "departure_at", "train_number")
+        if not isinstance(details_ref, dict) or any(not details_ref.get(k) for k in required):
+            raise ValueError("Incomplete rail details_ref")
+        if view not in ("compact", "full") or task not in (None, "summary", "together", "far_from_wc", "female"):
+            raise ValueError("Invalid rail seatmap options")
+        if task == "together" and (type(seats_together) is not int or not 2 <= seats_together <= 6):
+            raise ValueError("Together requires 2–6 passengers")
+        args = {"details_ref": dict(details_ref), "view": view}
+        if car_number is not None:
+            if not isinstance(car_number, str) or not car_number.strip():
+                raise ValueError("Invalid car number")
+            args["car_number"] = car_number
+        if task is not None:
+            args["task"] = task
+        if task == "together":
+            args["seats_together"] = seats_together
+        return await self._call("get_rail_seatmap", args)
+
     async def create_checkout_link(self, checkout_ref: dict) -> dict:
         return await self._call("create_checkout_link", dict(checkout_ref))
 
