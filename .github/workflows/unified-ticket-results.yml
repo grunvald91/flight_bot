@@ -13,6 +13,12 @@ on:
       - 'tests/test_unified_review.py'
       - 'tests/test_ticket_card.py'
       - 'tests/test_rail_seatmap.py'
+      - 'tests/test_ground_booking.py'
+      - 'bot/services/ground_booking.py'
+      - 'bot/services/passenger_profile_store.py'
+      - 'bot/passenger_web.py'
+      - 'bot/static/passenger_profile.js'
+      - 'bot/templates/passenger_profile.html'
       - 'bot/services/rail_seatmap.py'
       - 'bot/services/ticket_*.py'
       - 'requirements.txt'
@@ -37,7 +43,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
-      - run: python -m pip install pytest pytest-asyncio aiosqlite greenlet
+      - run: python -m pip install pytest pytest-asyncio aiosqlite greenlet httpx
       - name: Model and regression tests
         env:
           DB_TYPE: sqlite
@@ -45,6 +51,7 @@ jobs:
           PYTHONPATH: .
           ADMIN_IDS: ""
         run: |
+          node --check bot/static/passenger_profile.js
           python -m compileall -q bot database tests
           python -m pytest -q tests
   mcp-inventory:
