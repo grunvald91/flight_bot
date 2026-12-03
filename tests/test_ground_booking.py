@@ -166,3 +166,27 @@ def test_group_rejects_duplicate_document_across_unlinked_profiles(mode):
     collection=web._pack_profiles({"primary":a,"second":b})
     with pytest.raises(HTTPException,match="Один документ"):
         web._booking_selection(collection,web.BookingPrepare(profile_ids=["primary","second"],review_full=True,expected_version=1),group_payload(mode))
+
+
+@pytest.mark.parametrize("mode",["rail","bus"])
+def test_ground_summary_rejects_arrival_before_departure(mode):
+    p=payload(mode)
+    p["offer_summary"]["arrival_at"]=DAY+"T09:00:00+03:00"
+    with pytest.raises(ValueError):
+        checked_ground_payload(p)
+
+
+def test_rail_summary_must_match_provider_trip():
+    p=payload("rail")
+    p["offer_summary"]["service"]="OTHER"
+    with pytest.raises(ValueError):
+        checked_ground_payload(p)
+    p=payload("rail")
+    p["offer_summary"]["arrival_at"]=DAY+"T13:00:00+03:00"
+    with pytest.raises(ValueError):
+        checked_ground_payload(p)
+    p=payload("rail")
+    p["checkout_ref"]["seat_numbers"]=["?"]
+    p["offer_summary"]["seat_numbers"]=["?"]
+    with pytest.raises(ValueError):
+        checked_ground_payload(p)
