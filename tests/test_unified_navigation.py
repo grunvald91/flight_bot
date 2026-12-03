@@ -1,4 +1,5 @@
-from unittest.mock import AsyncMock, SimpleNamespace
+from unittest.mock import AsyncMock
+from types import SimpleNamespace
 import pytest
 from bot.keyboards.common_kb import main_menu_keyboard, cheap_menu_keyboard, more_menu_keyboard
 from bot.handlers.common import persistent_cheap
