@@ -1,7 +1,7 @@
 """Ground booking contract, shared by Telegram launch and protected web form."""
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from math import isfinite
+from bot.services.rail_seatmap import seat_id
 
 RAIL_KEYS=("offer_hash","segment_hash","train_number","departure_at","departure_geo_point_id","arrival_geo_point_id","departure_station_code","arrival_station_code","car_number","seat_numbers","fare_type")
 BUS_KEYS=("offer_hash","departure_id","arrival_id","departure_at","passengers","passengers_adult","passengers_child")
@@ -14,13 +14,18 @@ def ground_ref(mode, ref):
     clean={k:ref[k] for k in keys if k in ref and ref[k] is not None}
     if any(k not in clean or clean[k] in ("",None,[]) for k in keys):
         raise ValueError("Incomplete ground offer")
+    identifiers=("offer_hash","departure_id","arrival_id") if mode=="bus" else ("offer_hash","segment_hash","train_number","departure_geo_point_id","arrival_geo_point_id","departure_station_code","arrival_station_code","car_number")
+    if any(type(clean[k]) not in (str,int) or not str(clean[k]).strip() for k in identifiers):
+        raise ValueError("Invalid reference")
+    if not isinstance(clean["departure_at"],str):
+        raise ValueError("Invalid departure")
     if mode=="bus":
         total,adults,children=(clean[k] for k in ("passengers","passengers_adult","passengers_child"))
         if any(type(n) is not int for n in (total,adults,children)) or not 1<=adults==total<=8 or children!=0:
             raise ValueError("Adult bus party required")
     else:
         seats=clean["seat_numbers"]
-        if not isinstance(seats,list) or not 1<=len(seats)<=9 or any(type(n) not in (str,int) or not str(n).strip() for n in seats) or len(set(map(str,seats)))!=len(seats) or clean["fare_type"] not in ("REFUNDABLE","NON_REFUNDABLE"):
+        if not isinstance(seats,list) or not 1<=len(seats)<=9 or any(seat_id(n) is None for n in seats) or len(set(map(str,seats)))!=len(seats) or clean["fare_type"] not in ("REFUNDABLE","NON_REFUNDABLE"):
             raise ValueError("Confirmed distinct rail seats required")
     departure=datetime.fromisoformat(clean["departure_at"])
     if departure <= datetime.now(departure.tzinfo):
@@ -87,11 +92,15 @@ def checked_ground_payload(payload):
     if summary.get("product")!=mode or not all(summary.get(k) for k in ("from","to","service","arrival_at")) or summary.get("departure_at")!=ref["departure_at"] or summary.get("price_currency")!="RUB" or summary.get("price_preliminary") is not True:
         raise ValueError("Incomplete ground summary")
     _money(summary.get("price_amount"))
+    departure=datetime.fromisoformat(ref["departure_at"])
+    arrival=datetime.fromisoformat(summary["arrival_at"])
+    if (departure.tzinfo is None)!=(arrival.tzinfo is None) or arrival<=departure:
+        raise ValueError("Invalid arrival")
     if mode=="rail":
         details=payload.get("details_ref") or {}
         if any(str(ref[k])!=str(details.get(k)) for k in ("train_number","departure_at","departure_station_code","arrival_station_code")):
             raise ValueError("Rail reference mismatch")
-        if summary.get("car_number")!=ref["car_number"] or summary.get("seat_numbers")!=ref["seat_numbers"] or summary.get("fare_family")!=ref["fare_type"]:
+        if summary.get("service")!=ref["train_number"] or summary.get("arrival_at")!=details.get("arrival_at") or summary.get("car_number")!=ref["car_number"] or summary.get("seat_numbers")!=ref["seat_numbers"] or summary.get("fare_family")!=ref["fare_type"]:
             raise ValueError("Seat or fare mismatch")
     elif not summary.get("carrier") or summary.get("passenger_count",1)!=ref["passengers"]:
         raise ValueError("Bus carrier or party mismatch")
