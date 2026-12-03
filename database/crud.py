@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, date
+from datetime import datetime, date, timezone
 
 from sqlalchemy import select, delete, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -315,7 +315,7 @@ async def update_subscription_price(sub_id: int, price: int):
         await session.execute(
             update(PriceSubscription)
             .where(PriceSubscription.id == sub_id)
-            .values(last_price=price, last_checked_at=datetime.utcnow())
+            .values(last_price=price, last_checked_at=datetime.now(timezone.utc).replace(tzinfo=None))
         )
         await session.commit()
 
@@ -400,7 +400,7 @@ async def log_request(telegram_id: int, username: str | None, first_name: str | 
 async def get_request_stats(days: int = 7, limit: int = 50) -> dict:
     """Получает статистику запросов за N дней."""
     from sqlalchemy import func, desc
-    since = datetime.utcnow() - __import__("datetime").timedelta(days=days)
+    since = datetime.now(timezone.utc).replace(tzinfo=None) - __import__("datetime").timedelta(days=days)
 
     async with async_session_maker() as session:
         # Общее количество запросов
@@ -493,7 +493,7 @@ async def get_user_count_stats(days: int | None) -> dict:
         if days is None:
             new_in_period = total
         else:
-            since = _dt.datetime.utcnow() - _dt.timedelta(days=days)
+            since = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) - _dt.timedelta(days=days)
             new_q = await session.execute(
                 select(func.count(User.id)).where(User.created_at >= since)
             )
@@ -504,7 +504,7 @@ async def get_user_count_stats(days: int | None) -> dict:
                 select(func.count(func.distinct(RequestLog.telegram_id)))
             )
         else:
-            since = _dt.datetime.utcnow() - _dt.timedelta(days=days)
+            since = _dt.datetime.now(_dt.timezone.utc).replace(tzinfo=None) - _dt.timedelta(days=days)
             active_q = await session.execute(
                 select(func.count(func.distinct(RequestLog.telegram_id)))
                 .where(RequestLog.created_at >= since)
@@ -795,7 +795,7 @@ async def update_user_settings(telegram_id: int, **kwargs) -> bool:
         result = await session.execute(
             update(UserSettings)
             .where(UserSettings.user_id == user.id)
-            .values(**kwargs, updated_at=datetime.utcnow())
+            .values(**kwargs, updated_at=datetime.now(timezone.utc).replace(tzinfo=None))
         )
 
         if result.rowcount == 0:
