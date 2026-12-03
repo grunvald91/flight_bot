@@ -6,12 +6,13 @@ from hashlib import sha256
 import re
 import secrets
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, or_, select, update
 
-from database.models import AssistantBrowserGrant
+from database.models import AssistantBrowserGrant, AssistantFlightQuote, AssistantOwnerReviewGrant
 
 APPROVAL_TTL = timedelta(minutes=5)
 GRANT_TTL = timedelta(days=14)
+OWNER_INVITATION_TTL = timedelta(minutes=10)
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{32}")
 _SCOPE = "prepare_passenger_checkout"
 
@@ -58,6 +59,9 @@ class AssistantPairing:
             await s.execute(delete(AssistantBrowserGrant).where(
                 AssistantBrowserGrant.expires_at <= now
             ))
+            await s.execute(delete(AssistantOwnerReviewGrant).where(
+                AssistantOwnerReviewGrant.expires_at <= now
+            ))
             s.add(AssistantBrowserGrant(
                 browser_hash=_digest("browser", browser),
                 approval_hash=_digest("approval", approval),
@@ -77,12 +81,16 @@ class AssistantPairing:
         return _code(raw_approval) if approval else None
 
     async def approve(self, raw_approval: str, verified_telegram_id: int) -> bool:
-        """Call only from an explicit confirmation by the private Telegram sender."""
+        return bool(await self.approve_for_owner_browser(raw_approval, verified_telegram_id))
+
+    async def approve_for_owner_browser(self, raw_approval: str, verified_telegram_id: int) -> str | None:
+        """Explicit private Telegram approval, minting a separate owner-only invitation."""
         if not _valid(raw_approval) or type(verified_telegram_id) is not int or verified_telegram_id <= 0:
-            return False
+            return None
         now = self.clock()
+        invitation = _token()
         async with self.sessions.begin() as s:
-            outcome = await s.execute(update(AssistantBrowserGrant).where(
+            browser = await s.scalar(update(AssistantBrowserGrant).where(
                 AssistantBrowserGrant.approval_hash == _digest("approval", raw_approval),
                 AssistantBrowserGrant.telegram_id.is_(None),
                 AssistantBrowserGrant.expires_at > now,
@@ -90,8 +98,56 @@ class AssistantPairing:
                 approval_hash=None,
                 telegram_id=verified_telegram_id,
                 expires_at=now + GRANT_TTL,
+            ).returning(AssistantBrowserGrant.browser_hash))
+            if browser is None:
+                return None
+            s.add(AssistantOwnerReviewGrant(
+                browser_hash=browser, telegram_id=verified_telegram_id,
+                invitation_hash=_digest("owner-invitation", invitation),
+                expires_at=now + OWNER_INVITATION_TTL,
             ))
-        return outcome.rowcount == 1
+        return invitation
+
+    def _active_owner_grant(self, now):
+        return select(AssistantBrowserGrant.browser_hash).where(
+            AssistantBrowserGrant.browser_hash == AssistantOwnerReviewGrant.browser_hash,
+            AssistantBrowserGrant.telegram_id == AssistantOwnerReviewGrant.telegram_id,
+            AssistantBrowserGrant.scope == _SCOPE, AssistantBrowserGrant.expires_at > now,
+        ).exists()
+
+    async def redeem_owner_invitation(self, invitation: str) -> str | None:
+        if not _valid(invitation):
+            return None
+        now = self.clock()
+        session_token = _token()
+        async with self.sessions.begin() as s:
+            result = await s.execute(update(AssistantOwnerReviewGrant).where(
+                AssistantOwnerReviewGrant.invitation_hash == _digest("owner-invitation", invitation),
+                AssistantOwnerReviewGrant.session_hash.is_(None),
+                AssistantOwnerReviewGrant.expires_at > now,
+                self._active_owner_grant(now),
+            ).values(
+                invitation_hash=None, session_hash=_digest("owner-session", session_token),
+                expires_at=now + GRANT_TTL,
+            ))
+            if result.rowcount != 1:
+                return None
+        return session_token
+
+    async def review_binding(self, raw_owner_session: str) -> tuple[int, str] | None:
+        """Server-only result. Never return the owner ID or browser hash to clients."""
+        if not _valid(raw_owner_session):
+            return None
+        now = self.clock()
+        async with self.sessions() as s:
+            result = await s.execute(select(
+                AssistantOwnerReviewGrant.telegram_id, AssistantOwnerReviewGrant.browser_hash
+            ).where(
+                AssistantOwnerReviewGrant.session_hash == _digest("owner-session", raw_owner_session),
+                AssistantOwnerReviewGrant.expires_at > now, self._active_owner_grant(now),
+            ))
+            row = result.first()
+            return (row.telegram_id, row.browser_hash) if row else None
 
     async def owner_for_checkout(self, raw_browser: str) -> int | None:
         if not _valid(raw_browser):
@@ -104,10 +160,23 @@ class AssistantPairing:
                 AssistantBrowserGrant.expires_at > self.clock(),
             ))
 
+    async def purge(self) -> None:
+        now = self.clock()
+        async with self.sessions.begin() as s:
+            await s.execute(delete(AssistantOwnerReviewGrant).where(AssistantOwnerReviewGrant.expires_at <= now))
+            await s.execute(delete(AssistantBrowserGrant).where(AssistantBrowserGrant.expires_at <= now))
+            await s.execute(delete(AssistantFlightQuote).where(or_(
+                AssistantFlightQuote.receipt_expires_at <= now,
+                (AssistantFlightQuote.receipt_expires_at.is_(None)) & (AssistantFlightQuote.expires_at <= now),
+            )))
+
     async def revoke_owner(self, verified_telegram_id: int) -> int:
         if type(verified_telegram_id) is not int or verified_telegram_id <= 0:
             return 0
         async with self.sessions.begin() as s:
+            await s.execute(delete(AssistantOwnerReviewGrant).where(
+                AssistantOwnerReviewGrant.telegram_id == verified_telegram_id
+            ))
             deleted = await s.execute(delete(AssistantBrowserGrant).where(
                 AssistantBrowserGrant.telegram_id == verified_telegram_id
             ))

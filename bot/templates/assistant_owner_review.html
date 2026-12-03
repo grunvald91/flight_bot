@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Личное подтверждение билета</title>
+  <script defer src="/assets/assistant-owner-review.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Личное подтверждение билета</h1>
+    <p id="owner-status" role="status">Проверяю подключение…</p>
+    <section id="owner-quote" hidden>
+      <h2>Проверка рейса</h2>
+      <p id="owner-trip"></p>
+      <ul id="owner-legs"></ul>
+      <label>Документ пассажира <select id="owner-document"></select></label>
+      <button id="owner-prepare" type="button">Показать данные для сверки</button>
+      <section id="owner-private" hidden>
+        <h2>Перед отправкой в Туту</h2>
+        <dl id="owner-fields"></dl>
+        <label><input id="owner-confirmed" type="checkbox"> Я сверил рейс, цену и данные пассажира</label>
+        <button id="owner-send" type="button" disabled>Создать неоплаченную бронь</button>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

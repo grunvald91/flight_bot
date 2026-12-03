@@ -44,3 +44,34 @@ async def test_gated_search_rejects_cross_origin_unlinked_and_sensitive_inputs(m
         response = await client.post("/api/profile/read", headers=headers, json={"profile_id": "primary"})
         assert response.status_code in {401, 403}
         assert "document_number" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_owner_redeem_is_separate_and_never_exposes_cookie_or_identity(monkeypatch):
+    redeem = AsyncMock(return_value="private-token")
+    review = AsyncMock(return_value=(123, "fingerprint"))
+    monkeypatch.setattr(web.assistant_pairing, "redeem_owner_invitation", redeem)
+    monkeypatch.setattr(web.assistant_pairing, "review_binding", review)
+    monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+    monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
+    kwargs = dict(transport=httpx.ASGITransport(app=web.app), base_url=web.EXPECTED_ORIGIN)
+    headers = {"Origin": web.EXPECTED_ORIGIN}
+    invite = {"invitation": "a" * 32}
+    domain = web.urlparse(web.EXPECTED_ORIGIN).hostname
+    async with httpx.AsyncClient(**kwargs) as assistant, httpx.AsyncClient(**kwargs) as owner:
+        assistant.cookies.set(web.ASSISTANT_COOKIE, "assistant-only", domain=domain)
+        assert (await assistant.get("/assistant/review")).status_code == 403
+        assert (await assistant.get("/api/assistant/owner/status")).status_code == 403
+        assert (await assistant.post("/api/assistant/owner/redeem", json=invite, headers=headers)).status_code == 403
+        redeem.assert_not_awaited()
+
+        reply = await owner.post("/api/assistant/owner/redeem", json=invite, headers=headers)
+        assert reply.status_code == 200 and reply.json() == {"connected": True}
+        cookie = reply.headers["set-cookie"]
+        assert web.OWNER_REVIEW_COOKIE in cookie and web.COOKIE_NAME not in cookie
+        for safety in ("Secure", "HttpOnly", "SameSite=strict"):
+            assert safety in cookie
+        assert "private-token" not in reply.text
+        assert (await owner.get("/api/assistant/owner/status")).json() == {"connected": True}
+        assert (await owner.post("/api/assistant/pair", json={}, headers=headers)).status_code == 403
+        assert (await owner.post("/api/profile/read", headers=headers, json={"profile_id": "primary"})).status_code == 401

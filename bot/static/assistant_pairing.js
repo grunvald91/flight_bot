@@ -78,6 +78,11 @@ flightForm.addEventListener("submit", async (event) => {
             row.textContent = q.from + " → " + q.to + ", " + q.departure_at +
                 ", " + q.segments.map((seg) => seg.flight).join(" / ") +
                 ", " + q.price_amount + " " + q.price_currency;
+            const select = document.createElement("button");
+            select.type = "button";
+            select.textContent = "Подготовить подтверждение";
+            select.addEventListener("click", () => prepareReview(q.quote_id, row, select));
+            row.append(" ", select);
             flightQuotes.append(row);
         }
     } catch {
@@ -86,3 +91,52 @@ flightForm.addEventListener("submit", async (event) => {
         flightButton.disabled = false;
     }
 });
+
+async function quoteRequest(path, quoteId) {
+    const res = await fetch(path, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({quote_id: quoteId}),
+    });
+    if (!res.ok) throw new Error();
+    return res.json();
+}
+async function prepareReview(quoteId, row, button) {
+    button.disabled = true;
+    try {
+        const data = await quoteRequest("/api/assistant/select", quoteId);
+        const link = document.createElement("a");
+        link.href = data.review_url;
+        link.textContent = "Личная ссылка на сверку";
+        link.rel = "noopener noreferrer";
+        const check = document.createElement("button");
+        check.type = "button";
+        check.textContent = "Проверить оплату";
+        const output = document.createElement("span");
+        output.setAttribute("role", "status");
+        check.addEventListener("click", async () => {
+            check.disabled = true;
+            output.replaceChildren();
+            try {
+                const state = await quoteRequest("/api/assistant/receipt", quoteId);
+                if (state.state === "ready") {
+                    const pay = document.createElement("a");
+                    pay.href = state.pay_url;
+                    pay.textContent = "Оплатить на Туту";
+                    pay.rel = "noopener noreferrer";
+                    output.append(pay);
+                } else {
+                    output.textContent = {unknown: "Итог не подтверждён. Не бронируйте повторно.",
+                        failed: "Бронь не отправлена.", waiting: "Ожидается личное подтверждение."}[state.state];
+                }
+            } catch {
+                output.textContent = "Не удалось получить статус.";
+            } finally {
+                check.disabled = false;
+            }
+        });
+        row.append(" ", link, " ", check, " ", output);
+    } catch {
+        flightStatus.textContent = "Не удалось подготовить сверку. Проверьте подключение и актуальность рейса.";
+        button.disabled = false;
+    }
+}

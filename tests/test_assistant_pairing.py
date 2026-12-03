@@ -80,3 +80,39 @@ class AssistantPairingTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(outcomes.count(True), 1)
         self.assertEqual(await self.pairing.owner_for_checkout(grant.browser_token), (100, 200)[outcomes.index(True)])
+
+    async def test_owner_session_uses_separate_private_one_time_invitation(self):
+        grant = await self.pairing.start()
+        self.assertIsNone(await self.pairing.redeem_owner_invitation(grant.approval_token))
+        invitation = await self.pairing.approve_for_owner_browser(grant.approval_token, 100)
+        self.assertIsNotNone(invitation)
+        self.assertIsNone(await self.pairing.review_binding(grant.browser_token))
+        self.assertIsNone(await self.pairing.review_binding(invitation))
+        owner_browser = await self.pairing.redeem_owner_invitation(invitation)
+        self.assertIsNotNone(owner_browser)
+        self.assertEqual((await self.pairing.review_binding(owner_browser))[0], 100)
+        self.assertIsNone(await self.pairing.owner_for_checkout(owner_browser))
+        self.assertIsNone(await self.pairing.redeem_owner_invitation(invitation))
+        await self.pairing.revoke_owner(100)
+        self.assertIsNone(await self.pairing.review_binding(owner_browser))
+
+    async def test_owner_invitation_expires_and_cannot_redeem_after_revocation(self):
+        from bot.services.assistant_pairing import OWNER_INVITATION_TTL
+        first = await self.pairing.start()
+        expired = await self.pairing.approve_for_owner_browser(first.approval_token, 100)
+        self.now += OWNER_INVITATION_TTL
+        self.assertIsNone(await self.pairing.redeem_owner_invitation(expired))
+        second = await self.pairing.start()
+        revoked = await self.pairing.approve_for_owner_browser(second.approval_token, 100)
+        await self.pairing.revoke_owner(100)
+        self.assertIsNone(await self.pairing.redeem_owner_invitation(revoked))
+
+    async def test_owner_invitation_has_single_winner_even_on_concurrent_redeem(self):
+        import asyncio
+        grant = await self.pairing.start()
+        invitation = await self.pairing.approve_for_owner_browser(grant.approval_token, 100)
+        outcomes = await asyncio.gather(
+            self.pairing.redeem_owner_invitation(invitation),
+            self.pairing.redeem_owner_invitation(invitation),
+        )
+        self.assertEqual(outcomes.count(None), 1)

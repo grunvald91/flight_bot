@@ -1,11 +1,12 @@
 """Short-lived, server-sourced air quotes for a paired assistant browser."""
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+import hashlib
 import json
 import re
 import secrets
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 
 from bot.services.assistant_pairing import _SCOPE, _digest, _now, _valid
 from database.models import AssistantBrowserGrant, AssistantFlightQuote
@@ -81,6 +82,7 @@ def normalize_offer(offer, expected_day):
             "from": _label(segment["from"]),
             "to": _label(segment["to"]),
             "flight": _label(segment.get("voyage_no") or segment.get("flight_number"), 30),
+            "carrier": _label(segment.get("carrier") or segment.get("airline") or "—"),
             "departure_at": departure,
             "arrival_at": arrival,
         })
@@ -103,12 +105,21 @@ def normalize_offer(offer, expected_day):
     if len(json.dumps(clean, ensure_ascii=False)) > 4096:
         raise ValueError("Provider reference too large")
     service_class = _label(ref.get("service_class") or "Y", 12)
+    variants = offer.get("variants") or []
+    conditions = variants[0].get("conditions") or {} if variants else {}
+    fare = conditions.get("fare_family")
+    if fare is not None:
+        fare = _label(fare)
+    encoded_terms = json.dumps(conditions, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    if len(encoded_terms) > 8192:
+        raise ValueError("Provider fare rules too large")
+    fare_hash = hashlib.sha256(encoded_terms.encode()).hexdigest()
     summary = {
         "from": out[0]["from"], "to": out[-1]["to"], "departure_at": departure,
-        "arrival_at": out[-1]["arrival_at"], "price_amount": str(amount),
-        "price_currency": currency, "service_class": service_class, "segments": out,
+        "arrival_at": out[-1]["arrival_at"], "price_amount": format(amount.normalize(), "f"),
+        "price_currency": currency, "service_class": service_class, "fare_family": fare, "segments": out,
     }
-    return {"checkout_ref": clean, "offer_summary": summary}
+    return {"checkout_ref": clean, "offer_summary": summary, "fare_hash": fare_hash}
 
 
 class AssistantQuotes:
@@ -138,12 +149,16 @@ class AssistantQuotes:
             # The search may have been running while the owner revoked the grant.
             if await s.scalar(self._active(browser_hash, self.clock())) != owner:
                 raise PermissionError
-            await s.execute(delete(AssistantFlightQuote).where(AssistantFlightQuote.expires_at <= self.clock()))
+            await s.execute(delete(AssistantFlightQuote).where(or_(
+                AssistantFlightQuote.receipt_expires_at <= self.clock(),
+                (AssistantFlightQuote.receipt_expires_at.is_(None)) & (AssistantFlightQuote.expires_at <= self.clock()),
+            )))
             for offer in (provider.get("offers") or [])[:20]:
                 try:
                     payload = normalize_offer(offer, departure_date)
                 except (KeyError, TypeError, ValueError, AttributeError, InvalidOperation):
                     continue
+                payload["search"] = list(args)
                 quote_id = secrets.token_urlsafe(24)
                 s.add(AssistantFlightQuote(id=quote_id, browser_hash=browser_hash,
                                            payload=payload, expires_at=expires_at))
@@ -164,3 +179,21 @@ class AssistantQuotes:
                 AssistantFlightQuote.expires_at > now,
                 self._active(browser_hash, now).exists(),
             ))
+
+    async def reprice(self, payload):
+        """A search's reference may rotate; only match an exact, unambiguous fare."""
+        origin, destination, day = payload["search"]
+        result = await self.search_avia(origin, destination, day, adults=1, page_size=20)
+        expected = {k: v for k, v in payload["offer_summary"].items() if k != "price_amount"}
+        matches = []
+        for offer in (result.get("offers") or [])[:20]:
+            try:
+                current = normalize_offer(offer, day)
+            except (KeyError, TypeError, ValueError, AttributeError, InvalidOperation):
+                continue
+            actual = {k: v for k, v in current["offer_summary"].items() if k != "price_amount"}
+            if actual == expected and current["fare_hash"] == payload["fare_hash"]:
+                matches.append(current)
+        if len(matches) != 1:
+            return None
+        return {**matches[0], "search": list(payload["search"])}

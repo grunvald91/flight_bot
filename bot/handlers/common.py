@@ -8,6 +8,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKe
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
+from bot.config import PASSENGER_WEBAPP_URL
 from bot.services.assistant_pairing import AssistantPairing, pairing_bot_username
 from bot.keyboards.common_kb import (main_menu_keyboard, cheap_menu_keyboard, more_menu_keyboard, search_input_keyboard, trip_menu_keyboard)
 from database.database import async_session_maker
@@ -57,8 +58,9 @@ assistant_pairing = AssistantPairing(async_session_maker)
 async def _start_assistant_pairing(message: Message, approval: str) -> None:
     if message.chat.type != "private":
         return
-    if not pairing_bot_username():
-        await message.answer("Подключение помощника пока недоступно.")
+    from bot.handlers.admin import ADMIN_IDS
+    if not pairing_bot_username() or not message.from_user or message.from_user.id not in ADMIN_IDS:
+        await message.answer("Подключение помощника пока недоступно для этого аккаунта.")
         return
     code = await assistant_pairing.approval_preview(approval)
     if code is None:
@@ -78,19 +80,33 @@ async def _start_assistant_pairing(message: Message, approval: str) -> None:
 
 @router.callback_query(F.data.startswith("assistant:allow:"))
 async def confirm_assistant_pairing(callback: CallbackQuery):
+    from bot.handlers.admin import ADMIN_IDS
     if (
         not isinstance(callback.message, Message)
         or callback.message.chat.type != "private"
         or callback.message.chat.id != callback.from_user.id
+        or callback.from_user.id not in ADMIN_IDS
         or not pairing_bot_username()
     ):
         await callback.answer("Подключение недоступно", show_alert=True)
         return
     approval = callback.data.removeprefix("assistant:allow:")
-    linked = await assistant_pairing.approve(approval, callback.from_user.id)
-    await callback.answer("Браузер подключён" if linked else "Запрос истёк или уже использован", show_alert=True)
-    if linked:
-        await callback.message.edit_text("Браузер подключён. Отозвать разрешение: /disconnect_assistant.")
+    invitation = await assistant_pairing.approve_for_owner_browser(approval, callback.from_user.id)
+    await callback.answer("Браузер подключён" if invitation else "Запрос истёк или уже использован", show_alert=True)
+    if invitation:
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="Открыть личное подтверждение",
+                url=f"{PASSENGER_WEBAPP_URL}/assistant/review#invite={invitation}",
+            )
+        ]])
+        await callback.message.edit_text(
+            "Браузер помощника подключён. Теперь один раз откройте личное подтверждение на своём устройстве. "
+            "Не пересылайте эту ссылку и не открывайте её в браузере помощника. Она действует 10 минут. "
+            "Отозвать доступ: /disconnect_assistant.",
+            reply_markup=keyboard,
+        )
+
 
 
 @router.message(Command("disconnect_assistant"))

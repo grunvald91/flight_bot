@@ -1,0 +1,115 @@
+"""Private approval bridge; does not expose the passenger profile or call the provider."""
+from datetime import timedelta
+import json
+import secrets
+
+from sqlalchemy import select, update
+
+from bot.services.assistant_pairing import _SCOPE, _digest, _now, _valid
+from bot.services.passenger_profile_store import _hash
+from database.models import AssistantBrowserGrant, AssistantFlightQuote, PassengerWebLaunch
+
+
+def _stable_hold_key(payload):
+    # Tutu rotates search refs; an updated hash must never permit a duplicate hold.
+    route = payload["offer_summary"]["segments"]
+    return _hash("assistant-air:v1:" + json.dumps(route, sort_keys=True, ensure_ascii=False))
+
+
+class _ConcurrentSelection(Exception):
+    pass
+
+
+class AssistantBooking:
+    def __init__(self, sessions, clock=_now):
+        self.sessions, self.clock = sessions, clock
+
+    def _mine(self, quote, browser_hash, now):
+        return select(AssistantFlightQuote, AssistantBrowserGrant.telegram_id).join(
+            AssistantBrowserGrant,
+            AssistantBrowserGrant.browser_hash == AssistantFlightQuote.browser_hash,
+        ).where(
+            AssistantFlightQuote.id == quote, AssistantFlightQuote.browser_hash == browser_hash,
+            AssistantBrowserGrant.scope == _SCOPE,
+            AssistantBrowserGrant.telegram_id.is_not(None), AssistantBrowserGrant.expires_at > now,
+        )
+
+    async def select(self, browser_token, quote):
+        if not _valid(browser_token) or not _valid(quote):
+            return False
+        now = self.clock()
+        browser = _digest("browser", browser_token)
+        try:
+            async with self.sessions.begin() as s:
+                existing = (await s.execute(self._mine(quote, browser, now).where(
+                    AssistantFlightQuote.expires_at > now
+                ))).first()
+                if not existing:
+                    return False
+                selected, owner = existing
+                if selected.launch_id:
+                    return True
+                booking = PassengerWebLaunch(
+                    token_hash=_hash(secrets.token_urlsafe(32)),
+                    session_hash=_hash(secrets.token_urlsafe(32)),
+                    telegram_id=owner, purpose="booking", payload_json=selected.payload,
+                    checkout_hash=_stable_hold_key(selected.payload), checkout_state="DRAFT",
+                    expires_at=selected.expires_at, session_expires_at=selected.expires_at,
+                )
+                s.add(booking)
+                await s.flush()
+                linked = await s.execute(update(AssistantFlightQuote).where(
+                    AssistantFlightQuote.id == quote, AssistantFlightQuote.browser_hash == browser,
+                    AssistantFlightQuote.launch_id.is_(None), AssistantFlightQuote.expires_at > now,
+                ).values(launch_id=booking.id, receipt_expires_at=selected.expires_at + timedelta(hours=1)))
+                if linked.rowcount != 1:
+                    raise _ConcurrentSelection
+        except _ConcurrentSelection:
+            # The unlinked launch is rolled back; the winner remains authoritative.
+            return await self.owner_session(browser, owner, quote) is not None
+        return True
+
+    async def _get(self, browser_hash, quote, *, owner=None, receipt=False):
+        if not _valid(quote):
+            return None
+        now = self.clock()
+        async with self.sessions() as s:
+            stmt = self._mine(quote, browser_hash, now).where(
+                (AssistantFlightQuote.receipt_expires_at if receipt else AssistantFlightQuote.expires_at) > now
+            )
+            if owner is not None:
+                stmt = stmt.where(AssistantBrowserGrant.telegram_id == owner)
+            row = (await s.execute(stmt)).first()
+            if not row or not row[0].launch_id:
+                return None
+            booking = await s.scalar(select(PassengerWebLaunch).where(
+                PassengerWebLaunch.id == row[0].launch_id, PassengerWebLaunch.telegram_id == row[1],
+                PassengerWebLaunch.purpose == "booking", PassengerWebLaunch.session_hash.is_not(None),
+            ))
+            if booking is None:
+                return None
+            return {
+                "purpose": "booking", "telegram_id": booking.telegram_id, "launch_id": booking.id,
+                "payload": booking.payload_json, "checkout_hash": booking.checkout_hash,
+                "checkout_state": booking.checkout_state, "result_encrypted": booking.result_encrypted,
+                "assistant_browser_hash": browser_hash,
+            }
+
+    async def replace_review_price(self, session, payload):
+        """Reprice a draft, invalidating any earlier confirmation without reopening a hold."""
+        async with self.sessions.begin() as s:
+            changed = await s.execute(update(PassengerWebLaunch).where(
+                PassengerWebLaunch.id == session["launch_id"],
+                PassengerWebLaunch.telegram_id == session["telegram_id"],
+                PassengerWebLaunch.checkout_state.in_(["DRAFT", "READY"]),
+                PassengerWebLaunch.expires_at > self.clock(),
+            ).values(payload_json=payload, checkout_state="DRAFT", confirmation_hash=None))
+        return changed.rowcount == 1
+
+    async def owner_session(self, browser_hash, owner, quote):
+        return await self._get(browser_hash, quote, owner=owner)
+
+    async def receipt(self, browser_token, quote):
+        if not _valid(browser_token):
+            return None
+        return await self._get(_digest("browser", browser_token), quote, receipt=True)

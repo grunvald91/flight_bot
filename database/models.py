@@ -228,5 +228,18 @@ class AssistantFlightQuote(Base):
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     browser_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    launch_id: Mapped[int | None] = mapped_column(Integer, nullable=True, unique=True)
+    receipt_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
 
+
+
+class AssistantOwnerReviewGrant(Base):
+    """The owner can review a quote independently of the assistant browser."""
+    __tablename__ = "assistant_owner_review_grants"
+
+    browser_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    invitation_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    session_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

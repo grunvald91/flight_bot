@@ -37,6 +37,7 @@ from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
 from database.database import async_session_maker, init_db
 from bot.services.assistant_pairing import AssistantPairing, GRANT_TTL, pairing_bot_username
 from bot.services.assistant_quotes import AssistantQuotes
+from bot.services.assistant_booking import AssistantBooking
 
 logger = logging.getLogger("passenger_web")
 EXPECTED_ORIGIN = f"{urlparse(PASSENGER_WEBAPP_URL).scheme}://{urlparse(PASSENGER_WEBAPP_URL).netloc}"
@@ -134,6 +135,7 @@ async def startup() -> None:
     await init_db()
     await ensure_checkout_unique_index()
     await purge_expired_web_data()
+    await assistant_pairing.purge()
     _purge_task = asyncio.create_task(_purge_loop())
 
 
@@ -142,6 +144,7 @@ async def _purge_loop() -> None:
         await asyncio.sleep(3600)
         try:
             await purge_expired_web_data()
+            await assistant_pairing.purge()
         except Exception:
             logger.error("Passenger profile retention purge failed; details suppressed")
 
@@ -579,7 +582,9 @@ async def telegram_web_app_js() -> FileResponse:
 
 assistant_pairing = AssistantPairing(async_session_maker)
 assistant_quotes = AssistantQuotes(async_session_maker, tutu_mcp.search_avia)
+assistant_booking = AssistantBooking(async_session_maker)
 ASSISTANT_COOKIE = "__Host-aticket_assistant_checkout"
+OWNER_REVIEW_COOKIE = "__Host-aticket_owner_review"
 
 
 def _enabled_pairing_bot() -> str:
@@ -602,9 +607,56 @@ async def assistant_pairing_js():
     return FileResponse(Path(__file__).parent / "static" / "assistant_pairing.js", media_type="application/javascript")
 
 
+class AssistantOwnerInvitation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    invitation: str = Field(min_length=32, max_length=32)
+
+
+@app.get("/assistant/review", response_class=HTMLResponse)
+async def assistant_owner_review_page(request: Request):
+    _enabled_pairing_bot()
+    if request.cookies.get(ASSISTANT_COOKIE):
+        raise HTTPException(403, "Откройте подтверждение в своём браузере, не в браузере помощника")
+    path = Path(__file__).parent / "templates" / "assistant_owner_review.html"
+    return HTMLResponse(path.read_text(encoding="utf-8"))
+
+
+@app.get("/assets/assistant-owner-review.js")
+async def assistant_owner_review_js():
+    _enabled_pairing_bot()
+    return FileResponse(Path(__file__).parent / "static" / "assistant_owner_review.js", media_type="application/javascript")
+
+
+@app.post("/api/assistant/owner/redeem")
+async def assistant_owner_redeem(data: AssistantOwnerInvitation, request: Request, response: Response):
+    _enabled_pairing_bot()
+    if request.cookies.get(ASSISTANT_COOKIE):
+        raise HTTPException(403, "Откройте ссылку в своём браузере")
+    _rate_limit(f"assistant-owner-redeem:{request.client.host if request.client else 'unknown'}", 40)
+    token = await assistant_pairing.redeem_owner_invitation(data.invitation)
+    if token is None:
+        raise HTTPException(401, "Ссылка истекла или уже использована")
+    response.set_cookie(
+        OWNER_REVIEW_COOKIE, token, secure=True, httponly=True, samesite="strict",
+        path="/", max_age=int(GRANT_TTL.total_seconds()),
+    )
+    return {"connected": True}
+
+
+@app.get("/api/assistant/owner/status")
+async def assistant_owner_status(request: Request):
+    _enabled_pairing_bot()
+    if request.cookies.get(ASSISTANT_COOKIE):
+        raise HTTPException(403, "Откройте подтверждение в своём браузере")
+    binding = await assistant_pairing.review_binding(request.cookies.get(OWNER_REVIEW_COOKIE, ""))
+    return {"connected": binding is not None}
+
+
 @app.post("/api/assistant/pair")
 async def assistant_pair_start(request: Request, response: Response):
     bot = _enabled_pairing_bot()
+    if request.cookies.get(OWNER_REVIEW_COOKIE):
+        raise HTTPException(403, "Пары создаются в браузере помощника")
     _rate_limit(f"assistant-pair:{request.client.host if request.client else 'unknown'}", 40)
     cookie = request.cookies.get(ASSISTANT_COOKIE, "")
     if await assistant_pairing.owner_for_checkout(cookie):
@@ -656,6 +708,133 @@ async def assistant_search_flights(data: AssistantFlightSearch, request: Request
         logger.warning("Assistant flight search failed; details suppressed")
         raise HTTPException(502, "Не удалось получить предложения Туту") from None
     return {"quotes": quotes}
+
+
+class AssistantQuoteSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote_id: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
+
+
+class AssistantOwnerPrepare(AssistantQuoteSelection):
+    profile_id: str = Field(min_length=1, max_length=80)
+    expected_version: int
+
+
+class AssistantOwnerConfirm(AssistantQuoteSelection):
+    profile_id: str = Field(min_length=1, max_length=80)
+    confirmation_token: str = Field(min_length=32, max_length=64)
+    confirmed: bool
+    reviewed_full: bool
+
+
+@app.post("/api/assistant/select")
+async def assistant_select_quote(data: AssistantQuoteSelection, request: Request):
+    _enabled_pairing_bot()
+    token = request.cookies.get(ASSISTANT_COOKIE, "")
+    owner = await assistant_pairing.owner_for_checkout(token)
+    if owner is None:
+        raise HTTPException(401, "Сначала подключите браузер")
+    _rate_limit(f"assistant-selection-owner:{owner}", 6)
+    if not await assistant_booking.select(token, data.quote_id):
+        raise HTTPException(409, "Предложение истекло или принадлежит другому браузеру")
+    return {"review_url": f"{EXPECTED_ORIGIN}/assistant/review#quote={data.quote_id}"}
+
+
+async def _assistant_owner_session(request: Request, quote_id: str) -> dict:
+    _enabled_pairing_bot()
+    if request.cookies.get(ASSISTANT_COOKIE):
+        raise HTTPException(403, "Откройте подтверждение в своём браузере")
+    binding = await assistant_pairing.review_binding(request.cookies.get(OWNER_REVIEW_COOKIE, ""))
+    if not binding:
+        raise HTTPException(401, "Подключите личный браузер")
+    owner, browser = binding
+    _rate_limit(f"assistant-owner-review:{owner}", 20)
+    session = await assistant_booking.owner_session(browser, owner, quote_id)
+    if session is None:
+        raise HTTPException(409, "Предложение истекло или принадлежит другой сессии")
+    return session
+
+
+@app.post("/api/assistant/owner/quote")
+async def assistant_owner_quote(data: AssistantQuoteSelection, request: Request):
+    session = await _assistant_owner_session(request, data.quote_id)
+    loaded = await _load_profile(session["telegram_id"])
+    collection, version = loaded or ({}, 0)
+    return {
+        "offer": session["payload"]["offer_summary"], "profile_version": version,
+        "state": session["checkout_state"],
+        "profiles": [{"id": key, **_mask_profile(profile)} for key, profile in _profiles(collection).items()],
+    }
+
+
+async def _reprice_assistant_offer(payload):
+    try:
+        current = await asyncio.wait_for(assistant_quotes.reprice(payload), timeout=25)
+    except Exception:
+        raise HTTPException(502, "Не удалось обновить предложение. Бронь не отправлена.") from None
+    if current is None:
+        raise HTTPException(409, "Не удалось однозначно сверить рейс и тариф. Бронь не отправлена.")
+    return current
+
+
+@app.post("/api/assistant/owner/prepare")
+async def assistant_owner_prepare(data: AssistantOwnerPrepare, request: Request):
+    session = await _assistant_owner_session(request, data.quote_id)
+    if session["checkout_state"] not in {"DRAFT", "READY"}:
+        raise HTTPException(409, "Бронь уже начала оформляться")
+    current = await _reprice_assistant_offer(session["payload"])
+    session = await _assistant_owner_session(request, data.quote_id)
+    if not await assistant_booking.replace_review_price(session, current):
+        raise HTTPException(409, "Предложение истекло или оформление уже началось")
+    session = {**session, "payload": current, "checkout_state": "DRAFT"}
+    return await _prepare_saved_booking(
+        BookingPrepare(profile_id=data.profile_id, expected_version=data.expected_version, review_full=True),
+        session,
+    )
+
+
+@app.post("/api/assistant/owner/confirm")
+async def assistant_owner_confirm(data: AssistantOwnerConfirm, request: Request):
+    session = await _assistant_owner_session(request, data.quote_id)
+    if not data.confirmed or not data.reviewed_full:
+        raise HTTPException(422, "Подтвердите проверенные данные")
+    if session["checkout_state"] != "READY":
+        raise HTTPException(409, "Оформление уже начато или завершено")
+    current = await _reprice_assistant_offer(session["payload"])
+    if current["offer_summary"] != session["payload"]["offer_summary"]:
+        raise HTTPException(409, {"code": "PRICE_CHANGED", "message": "Цена изменилась. Сверьте её заново."})
+    updated = await _assistant_owner_session(request, data.quote_id)
+    if updated["payload"] != session["payload"] or updated["checkout_state"] != "READY":
+        raise HTTPException(409, "Данные сверки изменились")
+    await _confirm_saved_booking(
+        BookingConfirmation(profile_id=data.profile_id, confirmation_token=data.confirmation_token,
+                            confirmed=True, reviewed_full=True),
+        updated, refreshed_assistant_ref=current["checkout_ref"],
+    )
+    return {"ok": True}
+
+
+@app.post("/api/assistant/receipt")
+async def assistant_receipt(data: AssistantQuoteSelection, request: Request):
+    _enabled_pairing_bot()
+    token = request.cookies.get(ASSISTANT_COOKIE, "")
+    owner = await assistant_pairing.owner_for_checkout(token)
+    if owner is None:
+        raise HTTPException(401, "Сначала подключите браузер")
+    _rate_limit(f"assistant-receipt:{owner}", 30)
+    session = await assistant_booking.receipt(token, data.quote_id)
+    if session is None:
+        raise HTTPException(404, "Оформление не найдено или истекло")
+    state = session["checkout_state"]
+    if state == "SUCCEEDED" and session.get("result_encrypted"):
+        result = _profile_crypto().decrypt(
+            session["result_encrypted"], owner_id=owner, purpose="checkout-result"
+        )
+        return {"state": "ready", "pay_url": _validate_payment_url(result["pay_url"]),
+                "expires_at": result.get("expires_at")}
+    if state in {"UNKNOWN", "FAILED_DEFINITE"}:
+        return {"state": "unknown" if state == "UNKNOWN" else "failed"}
+    return {"state": "waiting"}
 
 
 @app.post("/api/session/exchange")
@@ -805,6 +984,10 @@ async def api_booking_site_link(request: Request):
 @app.post("/api/booking/prepare")
 async def api_prepare_booking(data: BookingPrepare, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
+    return await _prepare_saved_booking(data, session)
+
+
+async def _prepare_saved_booking(data: BookingPrepare, session: dict):
     if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"}:
         raise HTTPException(409, "Создание или повторное подтверждение брони недоступно")
     await _require_no_previous_attempt(session)
@@ -959,6 +1142,10 @@ async def api_delete_profile(data: DeleteProfiles, request: Request, response: R
 @app.post("/api/booking/confirm")
 async def api_confirm_booking(data: BookingConfirmation, request: Request):
     session = await _session(request, csrf=True, rate_limit=True)
+    return await _confirm_saved_booking(data, session)
+
+
+async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, refreshed_assistant_ref: dict | None = None):
     _rate_limit(f"confirm-user:{session['telegram_id']}", 4)
     if session["purpose"] != "booking" or not data.confirmed or not data.reviewed_full:
         raise HTTPException(422, "Нужно явно подтвердить пассажира, контакты, рейс и цену")
@@ -986,6 +1173,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
+        **({"assistant_browser_hash": session["assistant_browser_hash"]} if session.get("assistant_browser_hash") else {}),
     )
     if not started:
         raise HTTPException(409, "Подтверждение устарело или данные изменились. Перечитайте сведения заново.")
@@ -994,7 +1182,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         result = await tutu_mcp.register_checkout_passengers(
             passengers=[snapshot["passenger"]],
             customer=snapshot["customer"],
-            avia_offer=snapshot["offer"],
+            avia_offer=_safe_avia_offer(refreshed_assistant_ref) if refreshed_assistant_ref else snapshot["offer"],
         )
         phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))
