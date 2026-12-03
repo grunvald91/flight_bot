@@ -122,6 +122,8 @@ async def main():
         await dp.start_polling(bot, allowed_updates=updates)
     finally:
         scheduler.shutdown(wait=False)
+        from bot.services.ticket_images import ticket_images
+        await ticket_images.close()
         await bot.session.close()
 
 
