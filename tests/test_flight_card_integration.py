@@ -270,3 +270,58 @@ def test_split_leg_confirmation_summary_uses_full_outbound_destination():
     assert summary["to"]=="Сочи, AER"
     assert summary["return_arrival_at"]==RETURN+"T12:00:00+03:00"
     assert summary["self_transfer"] is True
+
+
+def test_archive_keeps_bag_flags_weight_and_original_booking_summary():
+    from bot.handlers import tutu
+    row=offer()
+    row["variants"][0]["conditions"]={"baggage":{"included":True,"weight_kg":23},
+        "carry_on":{"included":False},"exchangeable":True}
+    row["booking_summary"]={**tutu._booking_summary(row),"search_origin":"MOW","search_destination":"AER"}
+    saved=_display_offer(row)
+    assert saved["booking_summary"]["search_origin"]=="MOW"
+    assert saved["booking_summary"]["segments"]==row["booking_summary"]["segments"]
+    assert build_view(to_flight_card(saved,CTX)).fingerprint()==build_view(to_flight_card(row,CTX)).fingerprint()
+    text=tutu._format_baggage(row["variants"][0]["conditions"])
+    assert "23 кг" in text and "1 мест." not in text and "без ручной клади" in text
+    assert "без ручной клади" in tutu._format_baggage({"cabin_baggage":{"pieces":0}})
+    assert "багаж не указан" in tutu._format_baggage({"baggage":{"pieces":0,"included":True}})
+
+
+def test_wrong_day_and_return_offers_do_not_mix_with_requested_scope():
+    from bot.handlers import tutu
+    row=offer()
+    assert tutu._matches_requested_dates(row,DAY)
+    row["checkout_ref"]["departure_at"]=RETURN+"T10:00:00+03:00"
+    assert not tutu._matches_requested_dates(row,DAY)
+    row=round_trip()
+    assert not tutu._matches_requested_dates(row,DAY)
+    assert not tutu._matches_requested_dates(row,DAY,DAY)
+    assert tutu._matches_requested_dates(row,DAY,RETURN)
+    row["legs"][0]["segments"].extend(row["legs"][1]["segments"])
+    row["legs"].pop()
+    assert tutu._matches_requested_dates(row,DAY,RETURN)
+    row["legs"][0]["segments"].pop()
+    assert not tutu._matches_requested_dates(row,DAY,RETURN)
+    assert not tutu._nearby_rows({"party":{"adults":1,"children":0,"infants":0},
+        "departure_date":DAY,"return_date":RETURN,"nearby":[{"day":"2027-01-11","price":1500}]})
+
+
+def test_malformed_return_fallback_does_not_invent_self_transfer():
+    from bot.handlers import tutu
+    row=round_trip()
+    row["legs"][1]["segments"]=[None]
+    assert not tutu._supports_saved_checkout(row)
+    text=tutu._format_complex_offer(row)
+    assert "Туда и обратно" in text and "неполные" in text
+    assert "стыковка не защищена" not in text
+
+
+def test_sort_does_not_crash_on_mixed_provider_date_types():
+    from bot.handlers import tutu
+    first=offer()
+    second=deepcopy(first)
+    first["departure_at"]=123
+    second["departure_at"]=DAY+"T10:00:00+03:00"
+    assert len(tutu._sort_offers([first,second],"price"))==2
+    assert not tutu._matches_requested_dates(first,DAY)
