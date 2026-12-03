@@ -192,7 +192,21 @@ async def _confirm(cb,key,s,fare):
     s["fare"]=fare
     s["confirmed_price"]=totals[fare]
     text=_header(s)+f"<b>Проверьте выбор</b>\nВагон {html.escape(str(car['car_number']))}\nМеста: {html.escape(', '.join(selected))}\n{FARES[fare]}\nОриентировочно {totals[fare]:.2f} ₽ за выбранные взрослые места.\nИтоговая цена в корзине. Бронь и оплата ещё не выполнены."
-    await _show(cb,s,text,[[btn("Подтвердить места и открыть Туту",f"rs:{key}:confirm:0")],[btn("Изменить места",f"rs:{key}:page:0")]])
+    rows=[]
+    if s["count"]==1:
+        try:
+            from bot.services.ground_booking import rail_payload
+            from bot.services.passenger_profile_store import create_web_launch
+            from bot.config import PASSENGER_WEBAPP_URL
+            from aiogram.types import WebAppInfo
+            from urllib.parse import quote
+            payload=rail_payload(s)
+            token=await create_web_launch(s["owner"],"booking",payload=payload)
+            rows.append([InlineKeyboardButton(text="Оформить с профилем",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={quote(token,safe='')}"))])
+        except Exception:
+            logger.warning("Rail profile launch unavailable")
+    rows.extend([[btn("Подтвердить места и открыть Туту",f"rs:{key}:confirm:0")],[btn("Изменить места",f"rs:{key}:page:0")]])
+    await _show(cb,s,text,rows)
     s["ground_meta"]["message_id"]=s["message_id"]
 
 
