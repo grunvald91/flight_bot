@@ -710,6 +710,7 @@ def _booking_summary(offer: dict) -> dict:
         "return_arrival_at":last_leg.get("arrival_at") if round_trip else None,
         "self_transfer":bool(checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or offer.get("has_self_transfer")),
         "fare_conditions": _stable_fare_conditions(conditions),
+        "domestic_ru": _domestic_avia_segments(segments),
         "price_amount": price.get("amount"),
         "price_currency": price.get("currency") or "RUB",
         "service_class": checkout_ref.get("service_class") or "Y",
@@ -929,3 +930,19 @@ def _with_avia_party(summary,ref):
 def _stable_fare_conditions(conditions):
     # Store only fare attributes, not provider tokens or arbitrary payloads.
     return {k:conditions.get(k) for k in ("fare_family","refundable","changeable","baggage","cabin_baggage") if k in conditions}
+
+
+def _domestic_avia_segments(segments):
+    from bot.services.city_resolver import city_resolver
+    if not segments:
+        return False
+    for segment in segments:
+        for field in ("from","to"):
+            value=segment.get(field)
+            if not isinstance(value,str):
+                return False
+            codes=re.findall(r"\(([A-Z]{3})\)|,\s*([A-Z]{3})(?:\s|,|$)",value)
+            codes={a or b for a,b in codes}
+            if len(codes)!=1 or city_resolver.airport_countries.get(next(iter(codes)))!="RU":
+                return False
+    return True
