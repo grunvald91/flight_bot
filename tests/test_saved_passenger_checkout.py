@@ -1010,6 +1010,10 @@ async def test_separate_ticket_site_links_are_complete_and_validated(monkeypatch
     assert result["parts"][0]["label"]=="Билет 1 из 2 · A → B"
     site.assert_awaited_once_with(ref)
     register.assert_not_awaited()
+    site.return_value={**site.return_value,"checkout_parts":parts[:1]}
+    with pytest.raises(HTTPException):
+        await web.api_booking_site_link(None)
+    site.return_value={**site.return_value,"checkout_parts":parts}
     parts[1]["checkout_url"]="https://example.invalid/synthetic"
     with pytest.raises(HTTPException):
         await web.api_booking_site_link(None)
