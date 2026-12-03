@@ -1,0 +1,32 @@
+name: Audit Tutu MCP passenger contract
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/audit_tutu_passenger_contract.py'
+      - '.github/workflows/audit-tutu-passenger-contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'mcp>=1.26,<2'
+      - name: Read public tool schemas only
+        run: |
+          set -o pipefail
+          python scripts/audit_tutu_passenger_contract.py | tee contract.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tutu-passenger-contract
+          path: contract.txt
+          retention-days: 7
