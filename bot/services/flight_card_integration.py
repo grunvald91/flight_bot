@@ -30,7 +30,11 @@ def _label(value, limit=180):
 
 
 def _number(value, maximum):
-    return value if type(value) in (int,float) and math.isfinite(value) and 0<=value<=maximum else None
+    return value if type(value) in (int,float) and 0<=value<=maximum and math.isfinite(value) else None
+
+
+def _iata(value):
+    return value.upper() if isinstance(value,str) and re.fullmatch(r"[A-Za-z]{3}",value) else ""
 
 
 def _point(value, local):
@@ -38,7 +42,7 @@ def _point(value, local):
     if isinstance(value,dict):
         result.update(city=_label(value.get("city_name") or value.get("city")),
                       airport=_label(value.get("airport") or value.get("name")),
-                      iata=_label(value.get("iata") or value.get("code"),3),
+                      iata=_iata(value.get("iata") or value.get("code")),
                       terminal=_label(value.get("terminal"),12))
         if not result["city"]:
             result["city"]=_label(value.get("name"))
@@ -66,7 +70,7 @@ def _bag(raw):
     included=raw.get("included")
     if type(included) is not bool:
         included=False if pieces==0 else True if (pieces or 0)>0 or (kg or 0)>0 else None
-    if included is None or (included is False and ((pieces or 0)>0 or (kg or 0)>0)):
+    if included is None or (included is False and ((pieces or 0)>0 or (kg or 0)>0)) or (included is True and pieces==0):
         return {}
     if pieces is not None and int(pieces)!=pieces:
         pieces=None
@@ -135,18 +139,21 @@ def to_flight_card(row, ctx):
         split=indices[0]
     groups=[raw_segments[:split]]+([raw_segments[split:]] if round_trip else [])
     directions=[]
+    previous=None
     for group in groups:
         if not all(s.get("from") and s.get("to") and s.get("departure_at") and s.get("arrival_at") for s in group):
             raise ValueError("Incomplete flight locations or times")
         for s in group:
-            for field in ("departure_at","arrival_at"):
-                t=datetime.fromisoformat(s[field])
-                if t.tzinfo is None:
-                    raise ValueError("Flight time without offset")
+            dep,arr=(datetime.fromisoformat(s[field]) for field in ("departure_at","arrival_at"))
+            if dep.tzinfo is None or arr.tzinfo is None:
+                raise ValueError("Flight time without offset")
+            if arr<=dep or (previous is not None and dep<previous):
+                raise ValueError("Invalid flight chronology")
+            previous=arr
         duration=next((_number(leg.get("duration_min"),10080) for leg in legs
                        if leg["segments"][0].get("departure_at")==group[0].get("departure_at")
                        and leg["segments"][-1].get("arrival_at")==group[-1].get("arrival_at")),None)
-        directions.append({"duration_min":duration,"segments":[_segment(s,conditions,ref.get("service_class")) for s in group]})
+        directions.append({"duration_min":duration,"segments":[_segment(s,conditions,ref.get("service_class") if len(raw_segments)==1 else None) for s in group]})
     if ctx.departure_day and datetime.fromisoformat(raw_segments[0]["departure_at"]).date()!=ctx.departure_day:
         raise ValueError("Departure date mismatch")
     global_self_transfer=bool(ref.get("is_multi_pnr") or ref.get("checkout_parts") or row.get("has_self_transfer") or row.get("is_multi_pnr") or summary.get("self_transfer"))
