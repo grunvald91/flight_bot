@@ -205,16 +205,16 @@ def _reply_menu(rows: list[list[str]]) -> ReplyKeyboardMarkup:
 
 def main_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
     return _reply_menu([
-        ["🔍 Найти билеты", "🚦 Сравнить транспорт"],
-        ["🔥 Дешёвые билеты", "🧭 Поездка целиком"],
-        ["⭐ Избранное", "☰ Ещё"],
+        ["🔍 Найти билеты", "🔥 Дешёвые билеты"],
+        ["🚦 Сравнить транспорт", "☰ Ещё"],
     ])
 
 
 def cheap_menu_keyboard() -> ReplyKeyboardMarkup:
     return _reply_menu([
-        ["⚡ За границу", "📅 На месяц"],
-        ["🌍 Подробный поиск", "⬅️ Назад"],
+        ["📅 Цены на месяц"],
+        ["⚡ Дешёвые за границу"],
+        ["⬅️ Назад"],
     ])
 
 
@@ -227,10 +227,11 @@ def trip_menu_keyboard() -> ReplyKeyboardMarkup:
 
 def more_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
     rows = [
-        ["🟣 Поиск через Туту", "🔔 Мои оповещения"],
-        ["👤 Пассажир", "📜 История"],
-        ["⚙️ Настройки", "📖 Инструкция"],
-        ["⬅️ Назад"],
+        ["👤 Пассажиры", "🔔 Мои оповещения"],
+        ["⭐ Избранное", "📜 История поиска"],
+        ["🏨 Найти отель", "🧳 Рассчитать поездку"],
+        ["⚙️ Настройки", "📖 Помощь"],
+        ["🏠 Главное меню"],
     ]
     if user_id is not None:
         from bot.handlers.admin import ADMIN_IDS
