@@ -1036,3 +1036,26 @@ def test_group_avia_rejects_bad_reference_and_impossible_chronology():
         broken["offer_summary"]["segments"][0]["arrival_at"]=value
         with pytest.raises(HTTPException):
             web._booking_selection(profiles,args,broken)
+
+
+@pytest.mark.asyncio
+async def test_passenger_lifespan_starts_and_stops_once(monkeypatch):
+    startup=AsyncMock()
+    shutdown=AsyncMock()
+    monkeypatch.setattr(web,"startup",startup)
+    monkeypatch.setattr(web,"shutdown",shutdown)
+    async with web.app.router.lifespan_context(web.app):
+        startup.assert_awaited_once()
+        shutdown.assert_not_awaited()
+    shutdown.assert_awaited_once()
+
+
+def test_explicit_utc_consent_and_compatible_db_timestamp():
+    from datetime import datetime, timezone
+    from database.models import _utc_now
+    profile=saved_profile()
+    assert datetime.fromisoformat(profile["consent"]["accepted_at"]).utcoffset().total_seconds()==0
+    before=datetime.now(timezone.utc).replace(tzinfo=None)
+    now=_utc_now()
+    assert now.tzinfo is None
+    assert before<=now<=datetime.now(timezone.utc).replace(tzinfo=None)
