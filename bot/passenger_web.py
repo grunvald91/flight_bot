@@ -34,7 +34,7 @@ from bot.services.passenger_profile_store import (
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
 from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
-from bot.services.ground_booking import checked_ground_payload
+from bot.services.ground_booking import checked_ground_payload, ground_count
 from bot.services.rail_seatmap import full_car, common_fares
 from database.database import init_db
 
@@ -116,11 +116,13 @@ class BookingRecovery(BaseModel):
 
 
 class BookingPrepare(ProfileSelection):
+    profile_ids: list[str] | None = None
     review_full: bool = False
     expected_version: int
 
 
 class BookingConfirmation(ProfileSelection):
+    profile_ids: list[str] | None = None
     confirmed: bool
     reviewed_full: bool = False
     confirmation_token: str
@@ -576,6 +578,53 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
     return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary}
 
 
+def _booking_selection(collection, data, payload):
+    """The submitted order is the seat assignment, not a set of passengers."""
+    mode=payload.get("product")
+    if mode in ("rail","bus"):
+        try:
+            count=ground_count(payload)
+        except (ValueError,TypeError,KeyError):
+            raise HTTPException(409,"Предложение устарело.") from None
+    else:
+        count=1
+    ids=data.profile_ids if data.profile_ids is not None else [data.profile_id]
+    if len(ids)!=count or len(set(ids))!=count or (count==1 and ids[0]!=data.profile_id):
+        raise HTTPException(422,"Выберите отдельного пассажира для каждого места.")
+    if count==1:
+        profile=_selected_profile(collection,ids[0])
+        _validate_booking_passenger(profile,payload)
+        snapshot=_booking_snapshot(profile,payload)
+        return ids,[profile],snapshot
+    if mode not in ("rail","bus"):
+        raise HTTPException(409,"Групповое оформление этого предложения недоступно.")
+    profiles=[_selected_profile(collection,key) for key in ids]
+    if len({_person_key(key,p) for key,p in zip(ids,profiles)})!=count:
+        raise HTTPException(422,"Выбран один человек с разными документами. Выберите разных пассажиров.")
+    for profile in profiles:
+        _validate_booking_passenger(profile,payload)
+    snapshot={"product":mode,"offer":checked_ground_payload(payload),
+              "summary":payload["offer_summary"],"passengers":[{**p["passenger"],"voyager_type":"ADULT"} for p in profiles],
+              "customer":dict(profiles[0]["customer"])}
+    return ids,profiles,snapshot
+
+
+def _selection_fingerprint(snapshot,ids,owner):
+    selection={"selected_profile_id":ids[0]} if len(ids)==1 else {"selected_profile_ids":ids}
+    return _profile_crypto().fingerprint({**snapshot,**selection},owner_id=owner,purpose="booking-snapshot")
+
+
+def _review_profile(profile,passenger,customer):
+    review=_flatten_profile(profile)
+    for key in ("first_name","last_name","middle_name"):
+        review[f"document_{key}"]=review[key]
+        review[key]=passenger.get(key) or ""
+        review[f"customer_{key}"]=customer.get(key) or ""
+    review["email"]=customer["email"]
+    review["phone"]=customer["phone"]
+    return review
+
+
 def _validate_payment_url(value: str) -> str:
     if not value or any(ord(char) < 32 for char in value):
         raise ValueError("Invalid payment URL")
@@ -780,10 +829,9 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     collection, profile_version = loaded
     if data.expected_version != profile_version:
         raise HTTPException(409, "Список изменился. Откройте форму заново.")
-    profile = _selected_profile(collection, data.profile_id)
-    _validate_booking_passenger(profile, session["payload"])
-    snapshot = _booking_snapshot(profile, session["payload"])
-    snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    ids,profiles,snapshot = _booking_selection(collection,data,session["payload"])
+    profile=profiles[0]
+    snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
     await _recheck_ground(session["payload"])
     confirmation_token = secrets.token_urlsafe(32)
     prepared = await prepare_booking(
@@ -792,19 +840,18 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     )
     if not prepared:
         raise HTTPException(409, "Состояние оформления изменилось. Откройте форму заново.")
-    review = _flatten_profile(profile)
-    # Even an older Mini App reads first_name/last_name/middle_name.
-    # Those fields MUST reflect the actual confirmed provider payload.
-    for key in ("first_name", "last_name", "middle_name"):
-        review[f"document_{key}"] = review[key]
-        review[key] = snapshot["passenger"].get(key) or ""
-        review[f"customer_{key}"] = snapshot["customer"].get(key) or ""
+    passengers=snapshot.get("passengers") or [snapshot["passenger"]]
+    reviews=[_review_profile(p,passenger,snapshot["customer"]) for p,passenger in zip(profiles,passengers)]
+    for i,review in enumerate(reviews):
+        review["seat_number"]=(snapshot["offer"].get("seat_numbers") or [None]*len(reviews))[i]
+        review["buyer"]=i==0
     return {
-        "booking_state": "READY",
-        "profile_masked": _mask_profile(profile),
-        "offer_summary": session["payload"].get("offer_summary"),
-        "confirmation_token": confirmation_token,
-        "review": review,
+        "booking_state":"READY",
+        "profile_masked":_mask_profile(profile),
+        "offer_summary":snapshot["summary"],
+        "confirmation_token":confirmation_token,
+        "review":reviews[0],
+        "reviews":reviews,
     }
 
 
@@ -940,14 +987,15 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
     collection, profile_version = loaded
-    profile = _selected_profile(collection, data.profile_id)
-    _validate_booking_passenger(profile, session["payload"])
+    ids,profiles,snapshot = _booking_selection(collection,data,session["payload"])
+    profile=profiles[0]
     if data.reviewed_profile is not None:
+        if len(ids)!=1:
+            raise HTTPException(422,"Сверьте весь состав пассажиров.")
         reviewed = _validated_profile(data.reviewed_profile)
         if _flatten_profile(reviewed) != _flatten_profile(profile):
             raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
-    snapshot = _booking_snapshot(profile, session["payload"])
-    snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
     await _recheck_ground(session["payload"])
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
@@ -958,7 +1006,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     phase = "provider_call"
     try:
         result = await tutu_mcp.register_checkout_passengers(
-            passengers=[snapshot["passenger"]],
+            passengers=snapshot.get("passengers") or [snapshot["passenger"]],
             customer=snapshot["customer"],
             **{f"{snapshot.get('product', 'avia')}_offer": snapshot["offer"]},
         )
