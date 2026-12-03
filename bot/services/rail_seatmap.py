@@ -200,3 +200,15 @@ def ticketed_fares(car, assignments):
                 prices[kind]=amount
         totals=prices if totals is None else {k:v+prices[k] for k,v in totals.items() if k in prices}
     return totals or {}
+
+
+def free_infant_eligible(age, requirements):
+    """Only an explicit provider BABY rule may authorize a free ticket."""
+    if type(age) is not int or age<0 or not isinstance(requirements,list):
+        return False
+    rules=[r for r in requirements if isinstance(r,dict) and r.get("passenger_type")=="BABY"]
+    if len(rules)!=1:
+        return False
+    rule=rules[0]
+    return (type(rule.get("max_age")) is int and age<=rule["max_age"]
+            and rule.get("needs_ticket") is True and rule.get("chargeable") is False)
