@@ -4,6 +4,8 @@ on:
     branches: [feature/unified-ticket-results-20261203]
   pull_request:
     paths:
+      - 'database/**'
+      - 'tests/test_saved_passenger_checkout.py'
       - 'bot/services/unified_search.py'
       - 'tests/test_unified_search.py'
       - 'tests/test_search_orchestrator.py'
@@ -39,8 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
@@ -54,12 +56,12 @@ jobs:
         run: |
           node --check bot/static/passenger_profile.js
           python -m compileall -q bot database tests
-          python -m pytest -q tests
+          python -m pytest -q -W error::DeprecationWarning -W error::pytest.PytestWarning tests
   mcp-inventory:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install 'mcp>=1.26,<2'
@@ -88,8 +90,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
       - run: python -m pip install 'playwright>=1.51,<2' 'jinja2>=3.1,<4'
@@ -127,7 +129,7 @@ jobs:
           PY
       - name: Exercise protected passenger form in Chromium (offline fixtures)
         run: python tests/browser_passenger_review.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: original-ticket-card-previews
           path: rendered-cards/
