@@ -110,6 +110,10 @@ class AssistantBooking:
     async def owner_session(self, browser_hash, owner, quote):
         return await self._get(browser_hash, quote, owner=owner)
 
+    async def owner_receipt(self, browser_hash, owner, quote):
+        result = await self._get(browser_hash, quote, owner=owner, receipt=True)
+        return result if result and result["checkout_state"] == "SUCCEEDED" else None
+
     async def receipt(self, browser_token, quote):
         if not _valid(browser_token):
             return None

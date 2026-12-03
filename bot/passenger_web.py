@@ -799,7 +799,7 @@ async def assistant_select_quote(data: AssistantQuoteSelection, request: Request
     return {"review_url": f"{EXPECTED_ORIGIN}/assistant/review#quote={data.quote_id}"}
 
 
-async def _assistant_owner_session(request: Request, quote_id: str) -> dict:
+async def _assistant_owner_session(request: Request, quote_id: str, *, allow_receipt: bool = False) -> dict:
     _enabled_pairing_bot()
     if request.cookies.get(ASSISTANT_COOKIE):
         raise HTTPException(403, "Откройте подтверждение в своём браузере")
@@ -808,15 +808,43 @@ async def _assistant_owner_session(request: Request, quote_id: str) -> dict:
         raise HTTPException(401, "Подключите личный браузер")
     owner, browser = binding
     _rate_limit(f"assistant-owner-review:{owner}", 20)
-    session = await assistant_booking.owner_session(browser, owner, quote_id)
+    session = None
+    if allow_receipt:
+        session = await assistant_booking.owner_receipt(browser, owner, quote_id)
+    if session is None:
+        session = await assistant_booking.owner_session(browser, owner, quote_id)
     if session is None:
         raise HTTPException(409, "Предложение истекло или принадлежит другой сессии")
     return session
 
 
+def _assistant_payment(session: dict) -> dict:
+    if session["checkout_state"] != "SUCCEEDED" or not session.get("result_encrypted"):
+        return {}
+    result = _profile_crypto().decrypt(
+        session["result_encrypted"], owner_id=session["telegram_id"], purpose="checkout-result",
+    )
+    expires = result.get("expires_at")
+    # Honor an explicit provider expiry without guessing a timezone/format.
+    if isinstance(expires, str):
+        try:
+            expiry = datetime.fromisoformat(expires)
+        except ValueError:
+            pass
+        else:
+            if expiry.utcoffset() is not None and expiry <= datetime.now(expiry.tzinfo):
+                return {"expires_at": expires}
+    return {"pay_url": _validate_payment_url(result["pay_url"]), "expires_at": expires}
+
+
 @app.post("/api/assistant/owner/quote")
 async def assistant_owner_quote(data: AssistantQuoteSelection, request: Request):
-    session = await _assistant_owner_session(request, data.quote_id)
+    session = await _assistant_owner_session(request, data.quote_id, allow_receipt=True)
+    if session["checkout_state"] == "SUCCEEDED":
+        return {
+            "offer": session["payload"]["offer_summary"], "profile_version": 0,
+            "state": "SUCCEEDED", "profiles": [], **_assistant_payment(session),
+        }
     loaded = await _load_profile(session["telegram_id"])
     collection, version = loaded or ({}, 0)
     return {
@@ -873,7 +901,13 @@ async def assistant_owner_confirm(data: AssistantOwnerConfirm, request: Request)
                             confirmed=True, reviewed_full=True),
         updated, refreshed_assistant_ref=current["checkout_ref"],
     )
-    return {"ok": True}
+    # The provider call can outlive the review or its grant. Release only the
+    # persisted result, after rechecking the same owner/browser binding.
+    receipt = await _assistant_owner_session(request, data.quote_id, allow_receipt=True)
+    payment = _assistant_payment(receipt)
+    return {
+        "ok": True, "state": "ready" if "pay_url" in payment else "unavailable", **payment,
+    }
 
 
 @app.post("/api/assistant/receipt")
@@ -888,12 +922,12 @@ async def assistant_receipt(data: AssistantQuoteSelection, request: Request):
     if session is None:
         raise HTTPException(404, "Оформление не найдено или истекло")
     state = session["checkout_state"]
-    if state == "SUCCEEDED" and session.get("result_encrypted"):
-        result = _profile_crypto().decrypt(
-            session["result_encrypted"], owner_id=owner, purpose="checkout-result"
-        )
-        return {"state": "ready", "pay_url": _validate_payment_url(result["pay_url"]),
-                "expires_at": result.get("expires_at")}
+    if state == "SUCCEEDED":
+        payment = _assistant_payment(session)
+        if "pay_url" in payment:
+            return {"state": "ready", **payment}
+        if "expires_at" in payment:
+            return {"state": "expired", **payment}
     if state in {"UNKNOWN", "FAILED_DEFINITE"}:
         return {"state": "unknown" if state == "UNKNOWN" else "failed"}
     return {"state": "waiting"}

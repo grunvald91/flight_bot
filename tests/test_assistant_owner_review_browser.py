@@ -41,7 +41,8 @@ def test_private_owner_review(monkeypatch, rail, width, height):
     confirm = []
     errors = []
 
-    with TestClient(web.app, base_url=HOST) as client, playwright.sync_playwright() as pw:
+    client = TestClient(web.app, base_url=HOST)
+    with playwright.sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("REVIEW_CHROMIUM") or None)
         page = browser.new_page(viewport={"width": width, "height": height}, is_mobile=rail, has_touch=rail)
         page.on("pageerror", lambda error: errors.append(str(error)))

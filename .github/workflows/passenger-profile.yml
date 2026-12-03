@@ -18,6 +18,7 @@ on:
       - 'database/**'
       - 'tests/test_*profile*.py'
       - 'tests/test_assistant*.py'
+      - 'tests/test_assistant*.js'
       - 'tests/test_saved_passenger_checkout.py'
       - 'tests/test_web_security.py'
       - 'tests/test_tutu_mcp.py'
@@ -81,6 +82,7 @@ jobs:
           node --check bot/static/passenger_profile.js
           node --check bot/static/assistant_pairing.js
           node --check bot/static/assistant_owner_review.js
+          node --test tests/test_assistant_pairing_ui.js
           pytest -q tests/test_passenger_profile.py tests/test_profile_callback.py tests/test_profile_crypto_v3.py tests/test_web_security.py tests/test_tutu_mcp.py tests/test_saved_passenger_checkout.py tests/test_assistant_pairing.py tests/test_assistant_quotes.py tests/test_assistant_web.py tests/test_assistant_checkout.py tests/test_assistant_rail.py
 
   owner-review-browser:

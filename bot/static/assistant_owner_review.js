@@ -102,6 +102,13 @@ function showPayment(result, focus = false) {
     if (focus) node("owner-ready-title").focus();
     return true;
 }
+function showPaymentUnavailable(result, focus = false) {
+    ownerPassenger.hidden = true;
+    const expiry = result.expires_at;
+    const expired = typeof expiry === "string" && /(?:Z|[+-]\d{2}:\d{2})$/i.test(expiry) && Date.parse(expiry) <= Date.now();
+    setStatus(expired ? "Срок ссылки на оплату истёк. Бронь повторно не отправлена." :
+        "Не удалось показать ссылку на оплату. Не повторяйте оформление без проверки статуса.", "error", focus);
+}
 async function post(path, body) {
     return fetch(path, {
         method: "POST", headers: {"Content-Type": "application/json"},
@@ -124,9 +131,10 @@ async function loadQuote(generation) {
     }
     const data = await res.json();
     if (generation !== viewGeneration) return;
-    if (data.state === "SUCCEEDED" && showPayment(data)) {
+    if (data.state === "SUCCEEDED") {
         renderOffer(data.offer);
         ownerQuote.hidden = false;
+        if (!showPayment(data)) showPaymentUnavailable(data);
         return;
     }
     if (data.state !== "DRAFT" && data.state !== "READY") {
@@ -251,10 +259,7 @@ ownerSend.addEventListener("click", async () => {
         if (res.ok) {
             const result = await res.json();
             if (generation !== viewGeneration) return;
-            if (!showPayment(result, true)) {
-                ownerPassenger.hidden = true;
-                setStatus("Ссылка на оплату готова. Вернитесь в чат с помощником.", "success", true);
-            }
+            if (!showPayment(result, true)) showPaymentUnavailable(result, true);
         } else if (res.status === 409) {
             const problem = await res.json();
             if (generation !== viewGeneration) return;
