@@ -11,6 +11,13 @@ const ownerDocument = node("owner-document");
 const ownerPrepare = node("owner-prepare");
 const ownerConfirmed = node("owner-confirmed");
 const ownerSend = node("owner-send");
+let transport = "avia";
+function routeText(o) {
+    const base = o.from + " → " + o.to + ", " + o.price_amount + " " +
+        o.price_currency + ", класс " + o.service_class + (o.fare_family ? ", " + o.fare_family : "");
+    return o.transport === "rail" ? base + "; вагон " + o.car_number +
+        ", место " + o.seat_number + ". " + o.price_note + ". Бельё отдельно не добавляется." : base;
+}
 async function post(path, body) {
     return fetch(path, {
         method: "POST", headers: {"Content-Type": "application/json"},
@@ -39,8 +46,9 @@ async function loadQuote(generation) {
     }
     profileVersion = data.profile_version;
     const o = data.offer;
-    node("owner-trip").textContent = o.from + " → " + o.to + ", " + o.price_amount + " " +
-        o.price_currency + ", класс " + o.service_class + (o.fare_family ? ", " + o.fare_family : "");
+    transport = o.transport || "avia";
+    node("owner-trip").textContent = routeText(o);
+    ownerSend.textContent = transport === "rail" ? "Удержать место и получить ссылку" : "Создать неоплаченную бронь";
     for (const leg of o.segments) {
         const li = document.createElement("li");
         li.textContent = leg.flight + ": " + leg.from + " " + leg.departure_at + " → " +
@@ -48,7 +56,7 @@ async function loadQuote(generation) {
         node("owner-legs").append(li);
     }
     for (const profile of data.profiles) {
-        if (!profile.avia_ready || !profile.single_booking_supported) continue;
+        if ((transport !== "rail" && !profile.avia_ready) || !profile.single_booking_supported) continue;
         const option = document.createElement("option");
         option.value = profile.id;
         option.textContent = profile.name + " · " + profile.document_type + " " + profile.document;
@@ -113,9 +121,7 @@ ownerPrepare.addEventListener("click", async () => {
         confirmationToken = result.confirmation_token;
         const r = result.review;
         const current = result.offer_summary;
-        node("owner-trip").textContent = current.from + " → " + current.to + ", актуальная цена " +
-            current.price_amount + " " + current.price_currency + ", класс " + current.service_class +
-            (current.fare_family ? ", " + current.fare_family : "");
+        node("owner-trip").textContent = routeText(current);
         const fullName = (prefix) => ["last_name", "first_name", "middle_name"]
             .map((key) => r[prefix + key]).filter(Boolean).join(" ");
         for (const [label, value] of [

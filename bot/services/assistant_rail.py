@@ -114,3 +114,106 @@ def rail_seat_payload(offer, seatmap, car_number, seat_number, *, includes_beddi
             "seat_price_amount": amount, "seat_price_currency": currency,
         },
     }
+
+
+def _train_key(value):
+    text = str(value).strip().upper()
+    match = re.fullmatch(r"([0-9]{1,3})([А-ЯЁA-Z])", text)
+    if not match:
+        raise RailSeatUnavailable("Invalid train number")
+    return str(int(match[1])) + match[2]
+
+
+def _strict_departure(value, expected_day):
+    departure = _rail_time(value)
+    if departure.tzinfo is None or departure.date().isoformat() != expected_day:
+        raise RailSeatUnavailable("Unexpected train departure date")
+    from datetime import timedelta, timezone
+    if departure <= datetime.now(timezone.utc) + timedelta(minutes=15):
+        raise RailSeatUnavailable("Departure is too close or already passed")
+    return departure
+
+
+class AssistantRailQuotes:
+    """One exact direct adult train seat, for the same protected quote workflow."""
+
+    def __init__(self, sessions, search, seatmap):
+        self.sessions, self.search_rail, self.seatmap = sessions, search, seatmap
+
+    async def _resolve(self, query):
+        origin, destination, day, train, wagon, seat = query
+        expected = _train_key(train)
+        answer = await self.search_rail(
+            origin, destination, day, passengers=1, page_size=20, train_numbers=[train],
+        )
+        choices = []
+        for offer in answer.get("offers", []):
+            ref = offer.get("checkout_ref") or {}
+            try:
+                if _train_key(ref.get("train_number")) != expected:
+                    continue
+                _strict_departure(ref.get("departure_at"), day)
+            except RailSeatUnavailable:
+                continue
+            if offer.get("details_ref"):
+                choices.append(offer)
+        if len(choices) != 1:
+            raise RailSeatUnavailable("Train not unique, sold out, or departed")
+        offer = choices[0]
+        chart = await self.seatmap(offer["details_ref"], str(wagon))
+        payload = rail_seat_payload(offer, chart, wagon, seat, includes_bedding=False)
+        review = payload["review"]
+        summary = {
+            "transport": "rail",
+            "from": review["from"], "to": review["to"], "departure_at": review["departure_at"],
+            "arrival_at": review["arrival_at"], "price_amount": review["seat_price_amount"],
+            "price_currency": review["seat_price_currency"], "service_class": review["service_class"],
+            "fare_family": review["fare_type"], "train_number": review["train_number"],
+            "car_number": review["car_number"], "seat_number": review["seat_number"],
+            "seat_type": review["seat_type"], "bedding_status": review["bedding_status"],
+            "price_note": "Цена места по схеме, без подтверждения окончательной суммы; итог у Туту",
+            "segments": [{"from": review["from"], "to": review["to"], "flight": review["train_number"],
+                          "departure_at": review["departure_at"], "arrival_at": review["arrival_at"]}],
+        }
+        return {"product_type": "rail", "checkout_ref": payload["rail_offer"],
+                "offer_summary": summary, "search": list(query)}
+
+    async def quote(self, browser_token, origin, destination, day, train, wagon, seat):
+        from datetime import timezone
+        from bot.services.assistant_pairing import _digest, _valid, _now, _SCOPE
+        from bot.services.assistant_quotes import validate_search, QUOTE_TTL
+        from database.models import AssistantBrowserGrant, AssistantFlightQuote
+        from sqlalchemy import select
+        import secrets
+
+        if not _valid(browser_token):
+            raise PermissionError
+        browser_hash = _digest("browser", browser_token)
+        def grant():
+            return select(AssistantBrowserGrant.telegram_id).where(
+                AssistantBrowserGrant.browser_hash == browser_hash,
+                AssistantBrowserGrant.scope == _SCOPE,
+                AssistantBrowserGrant.telegram_id.is_not(None), AssistantBrowserGrant.expires_at > _now(),
+            )
+        async with self.sessions() as s:
+            owner = await s.scalar(grant())
+            if owner is None:
+                raise PermissionError
+        args = validate_search(origin, destination, day, today=datetime.now(timezone.utc).date())
+        _train_key(train)
+        _id(wagon)
+        _id(seat)
+        payload = await self._resolve([*args, train.strip().upper(), wagon, seat])
+        qid = secrets.token_urlsafe(24)
+        async with self.sessions.begin() as s:
+            if await s.scalar(grant()) != owner:
+                raise PermissionError
+            s.add(AssistantFlightQuote(id=qid, browser_hash=browser_hash,
+                                       payload=payload, expires_at=_now()+QUOTE_TTL))
+        return {"quote_id": qid, **payload["offer_summary"]}
+
+    async def reprice(self, payload):
+        current = await self._resolve(payload["search"])
+        old = {k:v for k,v in payload["offer_summary"].items() if k != "price_amount"}
+        latest = {k:v for k,v in current["offer_summary"].items() if k != "price_amount"}
+        return current if old == latest else None

@@ -124,3 +124,94 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
             assert (await intruder.post("/api/assistant/receipt", json=ref)).status_code == 401
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_exact_rail_seat_private_review_and_single_pay_link(tmp_path, monkeypatch):
+    from bot.services.assistant_rail import AssistantRailQuotes
+    from tests.test_assistant_rail import fixture
+
+    monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
+    day = (datetime.now(timezone.utc).date() + timedelta(days=5)).isoformat()
+    rail, chart = fixture()
+    rail["details_ref"] = {"test": "exact public seat map"}
+    start, end = day + "T01:45:00+03:00", day + "T07:23:00+03:00"
+    rail["checkout_ref"]["departure_at"] = start
+    rail["legs"][0].update(departure_at=start, arrival_at=end)
+    search = AsyncMock(return_value={"offers": [rail]})
+    seats = AsyncMock(return_value=chart)
+    pay = "https://checkout.tutu.ru/synthetic-rail"
+    provider = AsyncMock(return_value={"pay_url": pay, "pay_url_expires_at": end})
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'rail-test.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        pairing = AssistantPairing(sessions)
+        monkeypatch.setattr(passenger_profile_store, "async_session_maker", sessions)
+        monkeypatch.setattr(web, "assistant_pairing", pairing)
+        monkeypatch.setattr(web, "assistant_rail_quotes", AssistantRailQuotes(sessions, search, seats))
+        monkeypatch.setattr(web, "assistant_booking", AssistantBooking(sessions))
+        monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+        monkeypatch.setattr(web, "crypto", ProfileCrypto(b"t" * 32))
+        monkeypatch.setattr(web.tutu_mcp, "register_checkout_passengers", provider)
+
+        synthetic = web._validated_profile(web.ProfileInput(
+            first_name="ТЕСТ", last_name="ПАССАЖИР", birthday="1990-01-01",
+            sex="MALE", document_type="RUSSIAN_PASSPORT", document_number="0000000000",
+            email="test@example.invalid", phone="+79990001122", storage_consent=True,
+        ))
+        await passenger_profile_store.save_profile_envelope(
+            101, web.crypto.encrypt(web._pack_profiles({"primary": synthetic}), owner_id=101)
+        )
+        challenge = await pairing.start()
+        invite = await pairing.approve_for_owner_browser(challenge.approval_token, 101)
+        kwargs = dict(transport=httpx.ASGITransport(app=web.app), base_url=web.EXPECTED_ORIGIN,
+                      headers={"Origin": web.EXPECTED_ORIGIN})
+        domain = web.urlparse(web.EXPECTED_ORIGIN).hostname
+        async with httpx.AsyncClient(**kwargs) as dot, httpx.AsyncClient(**kwargs) as owner:
+            dot.cookies.set(web.ASSISTANT_COOKIE, challenge.browser_token, domain=domain)
+            assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": invite})).status_code == 200
+            found = await dot.post("/api/assistant/rail-search", json={
+                "origin": "Москва", "destination": "Смоленск", "departure_date": day,
+                "train_number": "143Я", "car_number": "7", "seat_number": "14",
+            })
+            assert found.status_code == 200, found.text
+            result = found.json()["quotes"][0]
+            assert result["car_number"] == "07" and result["seat_number"] == "14"
+            assert "offer_hash" not in result and "document" not in result
+            ref = {"quote_id": result["quote_id"]}
+            assert (await dot.post("/api/assistant/select", json=ref)).status_code == 200
+            assert (await dot.post("/api/assistant/owner/quote", json=ref)).status_code == 403
+            quoted = await owner.post("/api/assistant/owner/quote", json=ref)
+            assert quoted.status_code == 200, quoted.text
+            prepared = await owner.post("/api/assistant/owner/prepare", json={
+                **ref, "profile_id": "primary", "expected_version": quoted.json()["profile_version"],
+            })
+            assert prepared.status_code == 200, prepared.text
+            assert prepared.json()["review"]["last_name"] == "ПАССАЖИР"
+            provider.assert_not_awaited()
+            confirm = {**ref, "profile_id": "primary", "confirmed": True, "reviewed_full": True,
+                       "confirmation_token": prepared.json()["confirmation_token"]}
+            seats.return_value["cars"][0]["seats"] = []
+            sold_out = await owner.post("/api/assistant/owner/confirm", json=confirm)
+            assert sold_out.status_code == 409, sold_out.text
+            provider.assert_not_awaited()
+            seats.return_value["cars"][0]["seats"] = fixture()[1]["cars"][0]["seats"]
+            # The carrier may rotate the offer ID, never the explicit seat or fare.
+            rail["checkout_ref"]["offer_hash"] = "fresh-rail-reference"
+            done = await owner.post("/api/assistant/owner/confirm", json=confirm)
+            assert done.status_code == 200 and done.json() == {"ok": True}, done.text
+            assert (await owner.post("/api/assistant/owner/confirm", json=confirm)).status_code == 409
+            provider.assert_awaited_once()
+            kwargs = provider.await_args.kwargs
+            assert "avia_offer" not in kwargs
+            assert kwargs["rail_offer"]["car_number"] == "07"
+            assert kwargs["rail_offer"]["seat_numbers"] == ["14"]
+            assert kwargs["rail_offer"]["offer_hash"] == "fresh-rail-reference"
+            assert kwargs["passengers"][0]["last_name"] == "ПАССАЖИР"
+            assert (await dot.post("/api/assistant/receipt", json=ref)).json() == {
+                "state": "ready", "pay_url": pay, "expires_at": end,
+            }
+    finally:
+        await engine.dispose()

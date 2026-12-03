@@ -1,18 +1,24 @@
 # Rail checkout and bedding
 
-Draft groundwork only, not a deployed checkout path. The current assistant pilot
-issues one-way airline orders only. No live reservation was attempted.
+The assistant can prepare an unpaid Tutu reservation for one adult on a direct
+one-way train, with one explicitly selected wagon and seat. Never assumes a
+seat, selects a gender-restricted compartment, or pays for the reservation.
 
-A selected railway seat must be checked against the exact route, departure, car,
-seat, fare group and tariff from a fresh Tutu seat map. Seat-map totals may not
-include the booking service fee; never present them as the final payable total.
-Saved passenger and document still need private owner review on the exact order.
+The exact train, wagon, seat, seat-map fare and adult document are bound to an
+isolated owner review. Re-read the train and seat map before both review and
+reservation. A sold seat, changed fare, expired departure or revoked connection
+must never result in a hold. The provider may rotate its internal quote; the
+user still reviews the same exact train, seat and fare. Keep the existing
+booking lock and segregated browser cookies. Rail uses the passenger name as
+written in the document (do not substitute the aviation transliteration for a
+Russian internal passport).
 
-Checked the authoritative Tutu MCP contract for register_checkout_passengers:
-rail_offer requires the route reference, car and seats; no parameter selects or
-confirms linen. The public seat map for the representative route contained an
-amenity BEDDING. That is not proof of inclusion, and selecting a tariff type is
-not proof either. The draft must not submit data or hold a seat when the request
-includes unconfirmed bedding. Extend only through a supported provider flow if
-it can explicitly add the item and expose a verified payable total. Do not send
-a checkout or seat selection URL as if it were the requested payment link.
+Seat-map prices are estimates; the exact amount is on the Tutu payment page.
+The current rail registration contract does not expose a bedding selection
+field. The rolling stock's BEDDING amenity is not proof of inclusion. No linen
+is added separately by this feature; no promise that an already included item
+can be removed. Do not enter this flow if the user requires guaranteed linen.
+
+Validation uses public read-only search/seat map and synthetic booking
+fixtures. Nothing calls a real reservation until an independently
+authenticated owner explicitly confirms the exact review.

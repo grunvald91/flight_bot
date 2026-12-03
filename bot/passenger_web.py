@@ -37,6 +37,7 @@ from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
 from database.database import async_session_maker, init_db
 from bot.services.assistant_pairing import AssistantPairing, GRANT_TTL, pairing_bot_username
 from bot.services.assistant_quotes import AssistantQuotes
+from bot.services.assistant_rail import AssistantRailQuotes, RailSeatUnavailable, _REQUIRED as _RAIL_REQUIRED, _REF_FIELDS as _RAIL_FIELDS
 from bot.services.assistant_booking import AssistantBooking
 
 logger = logging.getLogger("passenger_web")
@@ -517,6 +518,24 @@ def _safe_avia_offer(checkout_ref: dict) -> dict:
     return clean
 
 
+def _safe_rail_offer(ref: dict, summary: dict) -> dict:
+    allowed = {*_RAIL_FIELDS, "car_number", "seat_numbers", "fare_type"}
+    clean = {k: v for k, v in ref.items() if k in allowed and v is not None}
+    if not _RAIL_REQUIRED.issubset(clean):
+        raise HTTPException(409, "Не удалось подтвердить поезд и место")
+    if (clean.get("fare_type") != "REFUNDABLE" or summary.get("transport") != "rail"
+            or clean.get("train_number") != summary.get("train_number")
+            or clean.get("car_number") != summary.get("car_number")
+            or clean.get("seat_numbers") != [summary.get("seat_number")]):
+        raise HTTPException(409, "Вагон, место или тариф изменились")
+    try:
+        if datetime.fromisoformat(clean["departure_at"]) != datetime.fromisoformat(summary["departure_at"]):
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(409, "Время поезда изменилось") from None
+    return clean
+
+
 def _booking_snapshot(profile: dict, payload: dict) -> dict:
     summary = payload.get("offer_summary") or {}
     if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None:
@@ -524,12 +543,14 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
     segments = summary.get("segments") or []
     if not segments or any(not (s.get("from") and s.get("to") and s.get("flight") and s.get("departure_at")) for s in segments):
         raise HTTPException(409, "Не удалось подтвердить все рейсы маршрута. Оформите билет на Туту.")
-    offer = _safe_avia_offer(payload.get("checkout_ref") or {})
+    rail = payload.get("product_type") == "rail"
+    ref = payload.get("checkout_ref") or {}
+    offer = _safe_rail_offer(ref, summary) if rail else _safe_avia_offer(ref)
     if summary.get("departure_at") != offer["departure_at"]:
         raise HTTPException(409, "Время выбранного предложения изменилось. Повторите поиск.")
     passenger = {**profile["passenger"], "voyager_type": "ADULT"}
     customer = dict(profile["customer"])
-    if (passenger.get("document") or {}).get("document_type") == "RUSSIAN_PASSPORT":
+    if not rail and (passenger.get("document") or {}).get("document_type") == "RUSSIAN_PASSPORT":
         names = profile.get("avia_names") or {}
         if not names.get("first_name") or not names.get("last_name"):
             raise HTTPException(422, "Туту требует латиницу для авиабилетов. Откройте «Изменить или добавить пассажира», выберите паспорт РФ и сохраните написание для авиабилетов либо оформите на сайте.")
@@ -582,6 +603,7 @@ async def telegram_web_app_js() -> FileResponse:
 
 assistant_pairing = AssistantPairing(async_session_maker)
 assistant_quotes = AssistantQuotes(async_session_maker, tutu_mcp.search_avia)
+assistant_rail_quotes = AssistantRailQuotes(async_session_maker, tutu_mcp.search_rail, tutu_mcp.rail_seatmap)
 assistant_booking = AssistantBooking(async_session_maker)
 ASSISTANT_COOKIE = "__Host-aticket_assistant_checkout"
 OWNER_REVIEW_COOKIE = "__Host-aticket_owner_review"
@@ -710,6 +732,37 @@ async def assistant_search_flights(data: AssistantFlightSearch, request: Request
     return {"quotes": quotes}
 
 
+class AssistantRailSearch(AssistantFlightSearch):
+    train_number: str = Field(min_length=2, max_length=4)
+    car_number: str = Field(pattern=r"^[0-9]{1,4}$")
+    seat_number: str = Field(pattern=r"^[0-9]{1,4}$")
+
+
+@app.post("/api/assistant/rail-search")
+async def assistant_search_rail(data: AssistantRailSearch, request: Request):
+    _enabled_pairing_bot()
+    cookie = request.cookies.get(ASSISTANT_COOKIE, "")
+    owner = await assistant_pairing.owner_for_checkout(cookie)
+    if owner is None:
+        raise HTTPException(401, "Сначала подключите браузер")
+    _rate_limit(f"assistant-search-owner:{owner}", 6)
+    try:
+        quote = await asyncio.wait_for(assistant_rail_quotes.quote(
+            cookie, data.origin, data.destination, data.departure_date,
+            data.train_number, data.car_number, data.seat_number,
+        ), timeout=35)
+    except PermissionError:
+        raise HTTPException(401, "Доступ отозван или истёк") from None
+    except RailSeatUnavailable:
+        raise HTTPException(409, "Не удалось подтвердить поезд, тариф или доступность места") from None
+    except ValueError:
+        raise HTTPException(422, "Проверьте города, дату, поезд, вагон и место") from None
+    except Exception:
+        logger.warning("Assistant rail search failed; details suppressed")
+        raise HTTPException(502, "Не удалось получить предложения Туту") from None
+    return {"quotes": [quote]}
+
+
 class AssistantQuoteSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     quote_id: str = Field(pattern=r"^[A-Za-z0-9_-]{32}$")
@@ -769,7 +822,10 @@ async def assistant_owner_quote(data: AssistantQuoteSelection, request: Request)
 
 async def _reprice_assistant_offer(payload):
     try:
-        current = await asyncio.wait_for(assistant_quotes.reprice(payload), timeout=25)
+        quotes = assistant_rail_quotes if payload.get("product_type") == "rail" else assistant_quotes
+        current = await asyncio.wait_for(quotes.reprice(payload), timeout=35 if quotes is assistant_rail_quotes else 25)
+    except RailSeatUnavailable:
+        raise HTTPException(409, "Подтвердить место больше не удалось. Бронь не отправлена.") from None
     except Exception:
         raise HTTPException(502, "Не удалось обновить предложение. Бронь не отправлена.") from None
     if current is None:
@@ -1179,10 +1235,15 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
         raise HTTPException(409, "Подтверждение устарело или данные изменились. Перечитайте сведения заново.")
     phase = "provider_call"
     try:
+        if session["payload"].get("product_type") == "rail":
+            transport_offer = {"rail_offer": _safe_rail_offer(
+                refreshed_assistant_ref or snapshot["offer"], snapshot["summary"]
+            )}
+        else:
+            transport_offer = {"avia_offer": _safe_avia_offer(refreshed_assistant_ref)
+                if refreshed_assistant_ref else snapshot["offer"]}
         result = await tutu_mcp.register_checkout_passengers(
-            passengers=[snapshot["passenger"]],
-            customer=snapshot["customer"],
-            avia_offer=_safe_avia_offer(refreshed_assistant_ref) if refreshed_assistant_ref else snapshot["offer"],
+            passengers=[snapshot["passenger"]], customer=snapshot["customer"], **transport_offer,
         )
         phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))
