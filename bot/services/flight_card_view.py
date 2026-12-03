@@ -47,6 +47,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 from dataclasses import asdict, dataclass, field
 from typing import Any, Optional
 
@@ -250,8 +251,9 @@ def _num(v: Any) -> Optional[float]:
     if isinstance(v, bool) or v is None:
         return None
     try:
-        return float(v)
-    except (TypeError, ValueError):
+        number = float(v)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -340,7 +342,7 @@ def _point(raw: Any, dir_date: Optional[dt.date]) -> Point:
     local = _parse_local(raw.get("local"))
     offset = 0
     if local is not None and dir_date is not None:
-        offset = max((local.date() - dir_date).days, 0)
+        offset = (local.date() - dir_date).days
     return Point(
         city=_s(raw.get("city")) or UNKNOWN,
         iata=_s(raw.get("iata")).upper(),
@@ -412,7 +414,7 @@ def _merge(conds: list[Cond]) -> Cond:
     keys = {c.key() for c in conds}
     if len(keys) == 1:
         return conds[0]
-    return Cond("mixed", "Различается по сегментам")
+    return Cond("mixed", "Данные по сегментам неполные" if any(c.state=="unknown" for c in conds) else "Различается по сегментам")
 
 
 def _pax(raw: Any) -> tuple[str, str]:
