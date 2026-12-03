@@ -108,13 +108,16 @@ def main():
                 "passengers_full":1,"passengers_child":1,"passengers_infant":0,
                 "service_class":"Y","price_amount":"7000","price_currency":"RUB",
                 "segments":[{"from":"Москва (SVO)","to":"Сочи, AER","flight":"TEST-1",
-                    "departure_at":DEPARTURE,"arrival_at":ARRIVAL},
+                    "departure_at":DEPARTURE,"arrival_at":ARRIVAL,"baggage":"багаж: до 23 кг","fare_conditions":{"refundable":False,"changeable":True}},
                     {"from":"Сочи, AER","to":"Москва (SVO)","flight":"TEST-2",
                     "departure_at":"2027-01-17T10:00:00+03:00","arrival_at":"2027-01-17T13:00:00+03:00"}]})
             page.reload()
             expect(page.locator("#birthCitizenshipField")).to_be_visible()
             expect(page.locator("#tripSummary")).to_contain_text("Самостоятельная пересадка")
             expect(page.locator("#tripSummary")).to_contain_text("TEST-2")
+            expect(page.locator("#tripSummary")).to_contain_text("23 кг")
+            expect(page.locator("#tripSummary")).to_contain_text("Возврат сегмента")
+            expect(page.locator("#tripSummary")).to_contain_text("Запрещён")
             expect(page.locator("#tripSummary")).to_contain_text("17.01.2027 13:00 UTC+03:00")
             page.locator("#ordinaryCheckout").click()
             expect(page.locator("#ordinaryParts a")).to_have_count(2)
