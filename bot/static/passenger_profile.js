@@ -136,7 +136,7 @@
         }
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false?' · пока только сайт':id==='bookingProfile' && profile.avia_ready===false?' · нужна латиница':'');
+        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
         groups.get(person).appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
@@ -354,6 +354,7 @@
     try {
       const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,profile_ids:ids,review_full:true,expected_version:context.profile_version})});
       if (requestId!==reviewRequest || JSON.stringify(selectedBookingIds())!==JSON.stringify(ids)) return;
+      if (groupCount()>1 && (!Array.isArray(review.reviews) || review.reviews.length!==ids.length)) throw new Error('Не получены данные всех пассажиров для сверки.');
       confirmationToken=review.confirmation_token; confirmedProfileId=id; confirmedProfileIds=ids.slice();
       if(groupCount()>1) {
         const box=$('passengerSummary'); box.textContent='';
