@@ -1,8 +1,9 @@
 """Exercise the actual private-review HTML/CSS/JS with synthetic owner API responses."""
 import os
+import asyncio
+import httpx
 
 import pytest
-from fastapi.testclient import TestClient
 
 playwright = pytest.importorskip("playwright.sync_api")
 from bot import passenger_web as web
@@ -41,7 +42,9 @@ def test_private_owner_review(monkeypatch, rail, width, height):
     confirm = []
     errors = []
 
-    client = TestClient(web.app, base_url=HOST)
+    async def get_asset(path):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url=HOST) as client:
+            return await client.get(path)
     with playwright.sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("REVIEW_CHROMIUM") or None)
         page = browser.new_page(viewport={"width": width, "height": height}, is_mobile=rail, has_touch=rail)
@@ -71,7 +74,7 @@ def test_private_owner_review(monkeypatch, rail, width, height):
                     route.fulfill(json={"ok": True, "state": "ready", "pay_url": PAY_URL})
             elif path in {"/assistant/review", "/assets/assistant-owner-review.css",
                            "/assets/assistant-owner-review.js"}:
-                response = client.get(path)
+                response = asyncio.run(get_asset(path))
                 assert response.status_code == 200
                 assert "no-store" in response.headers["cache-control"]
                 route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.text)
