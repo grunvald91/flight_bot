@@ -54,6 +54,11 @@ def _checkout_hash(payload: dict | None) -> str | None:
             identity.update({k:str(bus_identity.get(k) or "") for k in ("departure_stop_id","arrival_stop_id","carrier","arrival_at","service")})
         canonical = json.dumps({"product":product, **identity},sort_keys=True,separators=(",",":"),ensure_ascii=False)
         return _hash(canonical)
+    summary=payload.get("offer_summary") or {}
+    segments=summary.get("segments") or []
+    if summary.get("product")=="avia" and segments and all(isinstance(seg,dict) and seg.get("flight") and seg.get("departure_at") for seg in segments):
+        identity={"product":"avia","segments":[{k:seg.get(k) for k in ("flight","departure_at","from","to")} for seg in segments]}
+        return _hash(json.dumps(identity,sort_keys=True,separators=(",",":"),ensure_ascii=False))
     stable = (
         "offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at",
         "return_departure_at", "service_class", "passengers_full", "passengers_child", "passengers_infant",
