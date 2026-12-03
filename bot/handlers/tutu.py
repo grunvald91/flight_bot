@@ -169,9 +169,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             return avia_party_counts(ref)==(party["adults"],party["children"],party["infants"])
         except (ValueError,TypeError):
             return False
-    offers=[offer for offer in offers if matches(offer)]
-    if return_date:
-        offers=[offer for offer in offers if str((offer.get("checkout_ref") or {}).get("return_departure_at") or "")[:10]==return_date and len(offer.get("legs") or [])>=2]
+    offers=[offer for offer in offers if matches(offer) and _matches_requested_dates(offer,departure_date,return_date)]
     meta = payload.get("meta") or {}
     if not offers:
         note = meta.get("airport_note") or meta.get("upstream_note")
@@ -375,6 +373,31 @@ async def _show_carousel_page_locked(callback,search_key,index,sort_mode,flight_
                           text=card, caption=_visual_caption(meta, index, len(offers)), keyboard=keyboard,flight_mode=flight_mode)
 
     await callback.answer()
+
+
+def _matches_requested_dates(offer, departure_date, return_date=None):
+    """Do not show a return fare in a one-way result or a different departure day."""
+    ref=offer.get("checkout_ref") or {}
+    if not isinstance(ref,dict):
+        return False
+    if not return_date and (ref.get("return_departure_at") or ref.get("is_round_trip")):
+        return False
+    if return_date and str(ref.get("return_departure_at") or "")[:10]!=return_date:
+        return False
+    legs=offer.get("legs") or []
+    if not isinstance(legs,list):
+        return False
+    segments=[seg for leg in legs if isinstance(leg,dict) and isinstance(leg.get("segments"),list)
+              for seg in leg["segments"] if isinstance(seg,dict)]
+    if not return_date and any(isinstance(leg,dict) and leg.get("label")=="return" for leg in legs):
+        return False
+    times=[value for value in (ref.get("departure_at"),offer.get("departure_at"),
+                                 segments[0].get("departure_at") if segments else None) if value is not None]
+    if not times or any(not isinstance(value,str) or value[:10]!=departure_date for value in times):
+        return False
+    if return_date and _transfer_count(offer)>=10**9:
+        return False
+    return True
 
 
 def _transfer_count(offer: dict) -> int:
@@ -704,30 +727,22 @@ def _format_duration(minutes: int | None) -> str:
 
 
 def _format_baggage(conditions: dict) -> str:
-    baggage = conditions.get("baggage") or {}
-    cabin = conditions.get("cabin_baggage") or {}
-    pieces = baggage.get("pieces")
-    kg = baggage.get("kg")
-    if pieces == 0:
-        checked = "без багажа"
-    elif pieces is None and kg is None:
-        checked = "багаж не указан"
-    else:
-        checked = f"багаж: {pieces or 1} мест."
-        if kg is not None:
-            checked += f" до {kg} кг"
-
-    cabin_pieces = cabin.get("pieces")
-    cabin_kg = cabin.get("kg")
-    dimensions = cabin.get("dimensions")
-    if cabin_pieces is None and cabin_kg is None and not dimensions:
-        hand = "ручная кладь не указана"
-    else:
-        hand = f"ручная кладь: {cabin_pieces or 1} мест."
-        if cabin_kg is not None:
-            hand += f" до {cabin_kg} кг"
-        if dimensions:
-            hand += f" ({dimensions})"
+    from bot.services.flight_card_integration import _bag
+    def describe(raw,label,absent,unknown):
+        bag=_bag(raw)
+        if not bag:
+            return unknown
+        if not bag["included"]:
+            return absent
+        parts=[]
+        if bag["pieces"] is not None:
+            parts.append(f"{int(bag['pieces'])} мест.")
+        if bag["weight_kg"] is not None:
+            parts.append(f"до {bag['weight_kg']:g} кг")
+        return f"{label}: "+(" · ".join(parts) if parts else "включено")
+    checked=describe(conditions.get("baggage"),"багаж","без багажа","багаж не указан")
+    hand=describe(conditions.get("cabin_baggage") or conditions.get("carry_on"),
+                  "ручная кладь","без ручной клади","ручная кладь не указана")
     return f"{checked}; {hand}"
 
 
@@ -832,7 +847,7 @@ async def cb_compare_aviasales(callback: CallbackQuery):
     key = callback.data.split(":", 1)[1]
     payload = tutu_search_cache.get(key) or discovery_archive.get(key)
     meta = (payload or {}).get("meta") or {}
-    if (not callback.message or meta.get("kind") != "tutu" or not meta.get("compare_fares")
+    if (not callback.message or meta.get("kind") != "tutu" or not meta.get("compare_fares") or meta.get("return_date") or meta.get("party") not in (None,{"adults":1,"children":0,"infants":0})
             or meta.get("owner_id") != callback.from_user.id
             or meta.get("chat_id") != callback.message.chat.id):
         await callback.answer("Поиск недоступен. Начните новый.", show_alert=True)
@@ -845,7 +860,7 @@ async def cb_compare_aviasales(callback: CallbackQuery):
 
 def _nearby_rows(meta):
     from decimal import Decimal, InvalidOperation
-    if meta.get("party") != {"adults":1,"children":0,"infants":0}:
+    if meta.get("return_date") or meta.get("party") != {"adults":1,"children":0,"infants":0}:
         return []
     try:
         anchor = date.fromisoformat(meta["departure_date"])
