@@ -138,6 +138,9 @@ def test_date_line_previous_local_day_and_signed_offset():
     v=build_view(to_flight_card(row,CTX))
     assert v.directions[0].last.offset==-1
     assert "<sup>-1</sup>" in flight_card_html(row,CTX,"compact")
+    assert "<sup>-1</sup>" in flight_card_html(row,CTX,"detailed")
+    row["legs"][0]["segments"].append(segment("Сочи, AER","Казань, KZN",
+        "2027-01-09T20:00:00-10:00","2027-01-09T22:00:00-10:00","TEST-NEXT"))
     assert "-1 день" in flight_card_html(row,CTX,"detailed")
 
 
