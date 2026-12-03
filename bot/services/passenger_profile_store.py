@@ -47,8 +47,12 @@ def _checkout_hash(payload: dict | None) -> str | None:
         from bot.services.ground_booking import checked_ground_payload
         ref = checked_ground_payload(payload)
         # Block duplicate attempts for the same service even if the seat or fare changes.
-        keys = ("train_number","departure_at","departure_station_code","arrival_station_code") if product == "rail" else ("offer_hash","departure_at","departure_id","arrival_id")
-        canonical = json.dumps({"product":product, **{k:str(ref[k]) for k in keys}},sort_keys=True,separators=(",",":"),ensure_ascii=False)
+        keys = ("train_number","departure_at","departure_station_code","arrival_station_code") if product == "rail" else ("departure_at","departure_id","arrival_id")
+        identity = {k:str(ref[k]) for k in keys}
+        if product == "bus":
+            bus_identity = payload.get("bus_identity") or {}
+            identity.update({k:str(bus_identity.get(k) or "") for k in ("departure_stop_id","arrival_stop_id","carrier","arrival_at","service")})
+        canonical = json.dumps({"product":product, **identity},sort_keys=True,separators=(",",":"),ensure_ascii=False)
         return _hash(canonical)
     stable = (
         "offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at",
