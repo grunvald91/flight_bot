@@ -1,0 +1,51 @@
+name: Enable admin-only assistant checkout pilot
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/assistant-checkout-pilot.yml'
+      - 'scripts/enable_assistant_checkout_pilot.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-flight-bot
+  cancel-in-progress: false
+
+jobs:
+  activate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fingerprint the staged application release
+        id: release
+        run: |
+          set -euo pipefail
+          bash -n scripts/enable_assistant_checkout_pilot.sh
+          manifest=$(sha256sum bot/passenger_web.py bot/handlers/common.py database/models.py \
+            bot/services/assistant_pairing.py bot/services/assistant_quotes.py \
+            bot/services/assistant_booking.py bot/services/passenger_profile_store.py \
+            bot/static/assistant_pairing.js bot/static/assistant_owner_review.js \
+            bot/templates/assistant_pairing.html bot/templates/assistant_owner_review.html | base64 -w0)
+          echo "manifest=$manifest" >> "$GITHUB_OUTPUT"
+      - name: Enable the pilot in the existing bot and profile services
+        uses: appleboy/ssh-action@v1
+        env:
+          PILOT_MANIFEST_B64: ${{ steps.release.outputs.manifest }}
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          envs: PILOT_MANIFEST_B64
+          script_path: scripts/enable_assistant_checkout_pilot.sh
+      - name: Verify the public profile and assistant assets
+        run: |
+          set -euo pipefail
+          origin=https://flight-profile.bandbook.site
+          curl -fsS --retry 2 --max-time 10 "$origin/health" |
+            python -c 'import json,sys; assert json.load(sys.stdin)["status"] == "ok"'
+          curl -fsS --retry 2 --max-time 10 "$origin/assistant" | cmp -s - bot/templates/assistant_pairing.html
+          curl -fsS --retry 2 --max-time 10 "$origin/assets/assistant-owner-review.js" | cmp -s - bot/static/assistant_owner_review.js
