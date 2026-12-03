@@ -998,7 +998,7 @@ async def api_booking_site_link(request: Request):
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
     except Exception:
         raise HTTPException(502, "Не удалось получить ссылку. Повторите поиск.") from None
-    return {"url": url, "search_redirect": result.get("kind") == "search_redirect"}
+    return {"url": url, "search_redirect": result.get("kind") in ("search_redirect","deeplink_parts")}
 
 
 @app.post("/api/booking/prepare")
