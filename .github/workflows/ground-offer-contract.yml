@@ -26,6 +26,9 @@ jobs:
               day=(date.today()+timedelta(days=7)).isoformat()
               first=await client.search_avia('Москва','Сочи',day,adults=1,children=1,infants=1,page_size=30)
               second=await client.search_avia('Москва','Сочи',day,adults=1,children=1,infants=1,page_size=30)
+              rt=await client._call('search_avia',{'origin':'Москва','destination':'Сочи','departure_date':day,'return_date':(date.today()+timedelta(days=14)).isoformat(),'adults':2,'page_size':2})
+              for item in rt.get('offers',[])[:1]:
+                  print('ROUNDTRIP',json.dumps({'ref':item.get('checkout_ref'),'legs':item.get('legs'),'arrival_at':item.get('arrival_at')},ensure_ascii=False))
               matches=0
               for offer in first.get('offers',[]):
                   ref=offer.get('checkout_ref',{})
