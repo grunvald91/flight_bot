@@ -314,11 +314,11 @@ async def _run_compare(
         f"🚦 Сравниваю транспорт <b>{html.escape(origin)} → {html.escape(destination)}</b> "
         f"на {_fmt_date(departure_date)}…"
     )
-    results = await asyncio.gather(
-        tutu_mcp.search_multitransport(origin, destination, departure_date, optimize_for="price"),
-        tutu_mcp.search_multitransport(origin, destination, departure_date, optimize_for="time"),
-        return_exceptions=True,
-    )
+    from bot.services.search_orchestrator import compare_transport
+    from bot.services.unified_search import SearchContext
+    ctx = SearchContext(owner_id, getattr(message.chat, "id", None), "compare", None,
+                        origin, destination, departure_day=date.fromisoformat(departure_date))
+    results = await compare_transport(ctx, tutu_mcp)
     payloads = [item for item in results if isinstance(item, dict)]
     if not payloads:
         logger.warning("Multitransport search failed: %r", results)
@@ -1105,11 +1105,9 @@ async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page
         await status.edit_text(prompt,reply_markup=None)
     else: status=await message.answer(prompt)
     try:
-        fn={"railway":tutu_mcp.search_rail,"bus":tutu_mcp.search_bus,"etrain":tutu_mcp.search_etrain}[mode]
-        counts={}
-        if mode=="railway": counts={"passengers":party["adults"]}
-        elif mode=="bus": counts={"adults":party["adults"],"children":party["children"]}
-        raw=await fn(origin,destination,day,page=page,page_size=GROUND_PAGE_SIZE,sort=sort,**counts)
+        from bot.services.search_orchestrator import ticket_context, live_tickets
+        ctx = ticket_context(owner, getattr(message.chat, "id", None), mode, origin, destination, day, party)
+        raw = await live_tickets(ctx, tutu_mcp, page=page, page_size=GROUND_PAGE_SIZE, sort=sort)
         items=raw.get("offers")
         if not isinstance(items,list): raise ValueError("Unexpected search response")
         offers=[item for item in items if isinstance(item,dict)][:GROUND_PAGE_SIZE]
