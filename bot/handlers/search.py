@@ -457,25 +457,17 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
         await status.edit_text("Туту не вернул предложения на выбранную группу. Повторите поиск позже или измените состав. Цена одного взрослого вместо групповой не показана.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔍 Новый поиск",callback_data="menu:search")]]))
         return
     try:
+        from bot.services.search_orchestrator import ticket_context, indicative_flights
+        ctx = ticket_context(owner_id, message.chat.id, "avia", origin, destination, depart_date, party)
+        rows, adjacent = await indicative_flights(ctx, aviasales_api, allow_dated=bool(depart_date))
         nearby = []
-        if depart_date:
-            direct, all_rows, adjacent = await asyncio.gather(
-                aviasales_api.search_direct_on_date(origin,destination,depart_date),
-                aviasales_api.search_prices_for_dates(origin=origin,destination=destination,depart_date=depart_date,direct=False,limit=50),
-                aviasales_api.get_nearby_cheapest(origin,destination,depart_date,days=1),
-                return_exceptions=True)
-            rows = (direct if isinstance(direct,list) else []) + (all_rows if isinstance(all_rows,list) else [])
-            if isinstance(direct, Exception) and isinstance(all_rows, Exception):
-                raise RuntimeError("Both primary fare searches failed")
-            for item in (adjacent if isinstance(adjacent,list) else []):
-                if not isinstance(item,(tuple,list)) or len(item)!=2:
-                    continue
-                day,ticket=item
-                if _day(day)==day and day >= date.today().isoformat() and day != depart_date and isinstance(ticket,dict) and _fare(ticket):
-                    nearby.append({"day":day,"price":_fare(ticket)})
-            nearby = sorted({x["day"]:x for x in sorted(nearby,key=lambda x:-x["price"])}.values(),key=lambda x:x["day"])[:2]
-        else:
-            rows = await aviasales_api.search_all_options(origin=origin,destination=destination,depart_date=None)
+        for item in adjacent:
+            if not isinstance(item,(tuple,list)) or len(item)!=2:
+                continue
+            day,ticket=item
+            if _day(day)==day and day >= date.today().isoformat() and day != depart_date and isinstance(ticket,dict) and _fare(ticket):
+                nearby.append({"day":day,"price":_fare(ticket)})
+        nearby = sorted({x["day"]:x for x in sorted(nearby,key=lambda x:-x["price"])}.values(),key=lambda x:x["day"])[:2]
         tickets = _normalize(rows,origin,destination,depart_date)
         key = token_urlsafe(9)
         payload = {"meta":{"kind":"fare","owner_id":owner_id,"chat_id":message.chat.id,
@@ -536,7 +528,7 @@ async def _fare_card_action(callback: CallbackQuery):
             return
         await callback.answer()
         await _do_search(callback.message,meta["origin"],meta["destination"],day,
-            owner_id=callback.from_user.id,replace=True)
+            owner_id=callback.from_user.id,replace=True,prefer_tutu=True)
         return
     try:
         if action=="l" and len(args)==3:
