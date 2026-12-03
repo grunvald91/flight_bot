@@ -144,12 +144,20 @@
   function renderTrip(summary) {
     const box=$('tripSummary'); box.textContent='';
     addLine(box,'Маршрут',(summary.from || '—')+' → '+(summary.to || '—'));
-    addLine(box,'Вылет',fmtDate(summary.departure_at));
-    addLine(box,'Прилёт',fmtDate(summary.arrival_at));
-    addLine(box,'Класс',summary.service_class || 'Y');
+    const ground=summary.product==='rail'||summary.product==='bus';
+    addLine(box,ground?'Отправление':'Вылет',fmtDate(summary.departure_at));
+    addLine(box,ground?'Прибытие':'Прилёт',fmtDate(summary.arrival_at));
+    if (!ground) addLine(box,'Класс',summary.service_class || 'Y');
+    if (ground) {
+      addLine(box,summary.product==='rail'?'Поезд':'Рейс автобуса',summary.service);
+      if (summary.carrier) addLine(box,'Перевозчик',summary.carrier);
+      if (summary.car_number) addLine(box,'Вагон',summary.car_number);
+      if (summary.seat_numbers) addLine(box,'Место выбранного пассажира',summary.seat_numbers.join(', '));
+      if (summary.product==='bus') addLine(box,'Место','Не выбирается при автооформлении');
+    }
     if (summary.fare_family) addLine(box,'Тариф',summary.fare_family);
     if (summary.baggage) addLine(box,'Багаж',summary.baggage);
-    addLine(box,'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
+    addLine(box,summary.price_preliminary?'Ориентировочная цена (итог на Туту)':'Полная цена',String(summary.price_amount ?? '—')+' '+(summary.price_currency || 'RUB'));
     (summary.segments || []).forEach((s,i) => addLine(box,'Сегмент '+(i+1),`${s.from || '—'} → ${s.to || '—'} · ${s.flight || 'рейс не указан'} · ${fmtDate(s.departure_at)}`));
   }
 
@@ -171,7 +179,7 @@
     const documentName=[profile.document_last_name,profile.document_first_name,profile.document_middle_name].filter(Boolean).join(' ') || ticketName;
     const customerName=[profile.customer_last_name,profile.customer_first_name,profile.customer_middle_name].filter(Boolean).join(' ') || ticketName;
     addLine(box,'ФИО в документе',documentName);
-    if (russian) {
+    if (russian && !['rail','bus'].includes(context?.offer_summary?.product)) {
       addLine(box,'ФИО для авиабилета (передаётся в Туту)',ticketName);
       if (!profile.middle_name) addLine(box,'Отчество в авиабилете','Не передаётся');
     }
@@ -190,7 +198,7 @@
     paymentUrl=result.pay_url;
     $('paymentBox').classList.remove('hidden');
     $('payLink').href=paymentUrl;
-    setStatus('bookingStatus','Бронь создана. Ссылка оплаты готова.','ok');
+    setStatus('bookingStatus','Ссылка оплаты готова. Проверьте итог на Туту.','ok');
   }
 
   function invalidateConfirmation() {
@@ -300,7 +308,7 @@
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const id=$('bookingProfile').value;
     const selected=(context.profiles || []).find(p=>p.id===id);
-    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
+    $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':!['rail','bus'].includes(context?.offer_summary?.product) && selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
       const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
@@ -491,7 +499,7 @@
     invalidateConfirmation();
     $('saveBtn').disabled=true;
     $('deleteBtn').disabled=true;
-    setStatus('bookingStatus','Использую сохранённый профиль и создаю одну неоплаченную бронь на Туту…');
+    setStatus('bookingStatus','Передаю подтверждённые данные в Туту, без оплаты…');
     try {
       const result=await api('api/booking/confirm',{method:'POST',body:JSON.stringify({
         confirmed:true,reviewed_full:true,profile_id:id,confirmation_token:token
