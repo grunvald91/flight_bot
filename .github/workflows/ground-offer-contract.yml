@@ -1,0 +1,36 @@
+name: Ground offer contract check
+on:
+  push:
+    branches: [feature/unified-ticket-results-20261203]
+    paths: ['.github/workflows/ground-offer-contract.yml']
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'mcp>=1.26,<2' jsonschema
+      - name: Read public offers, no reservations
+        run: |
+          python - <<'PY'
+          import asyncio,json
+          from datetime import date,timedelta
+          from bot.services.tutu_mcp import TutuMCPClient
+          async def main():
+              client=TutuMCPClient()
+              day=(date.today()+timedelta(days=7)).isoformat()
+              for mode in ('bus','rail'):
+                  raw=await (client.search_bus('Москва','Санкт-Петербург',day,adults=2,page_size=5) if mode=='bus' else client.search_rail('Москва','Санкт-Петербург',day,passengers=2,page_size=5))
+                  rows=raw.get('offers',[])
+                  print(mode,'offer count',len(rows))
+                  if not rows:
+                      raise RuntimeError('No sample offers')
+                  for row in rows[:2]:
+                      print(mode,'OFFER',json.dumps({k:v for k,v in row.items() if k in ('price','departure_at','arrival_at','carrier','carriers','number','legs','checkout_ref','details_ref')},ensure_ascii=False,default=str))
+          asyncio.run(main())
+          PY
