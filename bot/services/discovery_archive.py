@@ -122,7 +122,7 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
         "checkout_ref": _link_ref(offer.get("checkout_ref") or {}),
         "booking_summary": _offer_summary(summary or {}),
     }
-    result["legs"] = [{
+    result["legs"] = [({
         "from": _flight_value(leg.get("from")),
         "to": _flight_value(leg.get("to")),
         # Preserve empty/malformed positions as empty dicts: the transfer-count
@@ -133,7 +133,7 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
                       if isinstance(segment, dict) and segment else {})
                      for segment in (leg.get("segments") or [])]
                      if isinstance(leg.get("segments"), list) else [],
-    } for leg in (offer.get("legs") or []) if isinstance(leg, dict)]
+    } if isinstance(leg, dict) else {}) for leg in (offer.get("legs") or [])] if isinstance(offer.get("legs"), list) else []
     result["variants"] = []
     for variant in (offer.get("variants") or []):
         if not isinstance(variant, dict):
