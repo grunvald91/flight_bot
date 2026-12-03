@@ -298,3 +298,37 @@ def test_family_requires_adult_first_and_keeps_bus_children_disabled():
         web._booking_selection(collection,web.BookingPrepare(profile_ids=["child","primary"],review_full=True,expected_version=1,family_review=True),group_payload("rail"))
     with pytest.raises(HTTPException):
         web._booking_selection(collection,web.BookingPrepare(profile_ids=["primary","child"],review_full=True,expected_version=1,family_review=True),group_payload("bus"))
+
+
+def infant_profile():
+    return web._validated_profile(web.ProfileInput(first_name="МАЛЫШ",last_name="ПАССАЖИР",
+        birthday=f"{date.today().year-2}-01-01",sex="FEMALE",document_type="BIRTH_CERTIFICATE",
+        document_number="II-МЮ-123457",email="synthetic@example.invalid",phone="+79990001122",storage_consent=True))
+
+
+@pytest.mark.asyncio
+async def test_rail_infant_has_ticket_but_no_seat_and_no_charge(monkeypatch):
+    collection=web._pack_profiles({"primary":adult("ПЕРВЫЙ"),"baby":infant_profile()})
+    p=payload("rail")
+    raw=family_map()
+    raw["passenger_requirements"].append({"passenger_type":"BABY","max_age":5,"needs_ticket":True,"chargeable":False})
+    monkeypatch.setattr(web.tutu_mcp,"get_rail_seatmap",AsyncMock(return_value=raw))
+    args={"profile_ids":["primary","baby"],"review_full":True,"expected_version":1,"family_review":True}
+    with pytest.raises(HTTPException):
+        web._booking_selection(collection,web.BookingPrepare(**args),p)
+    ids,profiles,snapshot=web._booking_selection(collection,web.BookingPrepare(**args,rail_infant=True),p)
+    await web._quote_family_rail(snapshot,p)
+    assert snapshot["offer"]["seat_numbers"]==["12"]
+    assert [v["voyager_type"] for v in snapshot["passengers"]]==["ADULT","INFANT"]
+    assert snapshot["summary"]["price_amount"]=="1000"
+    assert snapshot["summary"]["seat_prices"]==["1000","0"]
+    raw["passenger_requirements"][-1]["max_age"]=1
+    with pytest.raises(HTTPException):
+        await web._quote_family_rail(snapshot,p)
+
+
+def test_no_seat_option_is_rail_only():
+    collection=web._pack_profiles({"primary":adult("ПЕРВЫЙ"),"baby":infant_profile()})
+    with pytest.raises(HTTPException):
+        web._booking_selection(collection,web.BookingPrepare(profile_ids=["primary","baby"],review_full=True,
+            expected_version=1,family_review=True,rail_infant=True),payload("bus"))
