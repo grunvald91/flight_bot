@@ -88,9 +88,10 @@
     $('profileHeading').textContent='Добавить пассажира';
   }
 
+  function railInfant() { return context?.offer_summary?.product==='rail' && $('railInfant').checked; }
   function groupCount() {
     const summary=context?.offer_summary;
-    return summary?.product==='rail'?(summary.seat_numbers?.length||1):
+    return summary?.product==='rail'?((summary.seat_numbers?.length||1)+(railInfant()?1:0)):
       summary?.product==='bus'?(summary.passenger_count||1):1;
   }
   function selectedBookingIds() {
@@ -98,24 +99,27 @@
   }
   function renderGroupSelectors() {
     const box=$('groupPassengers'),count=groupCount();
+    const supported=context?.purpose==='booking' && context?.offer_summary?.product==='rail' && (context.offer_summary.seat_numbers?.length||0)<9;
+    $('railInfantField').classList.toggle('hidden',!supported);
+    if (!supported) $('railInfant').checked=false;
     const previous=Array.from(box.querySelectorAll('select'),s=>s.value);
     box.textContent='';
     box.classList.toggle('hidden',count<=1);
-    if (count<=1) return;
+    if (count<=1) { $('bookingProfileField').classList.toggle('hidden',(context?.profiles||[]).length<=1); return; }
     $('bookingProfileField').classList.add('hidden');
     const note=document.createElement('p'); note.className='muted';
     note.textContent='Выберите отдельного пассажира для каждого места. Первый пассажир — взрослый получатель билетов.';
     box.appendChild(note);
     for(let i=0;i<count;i++) {
       const label=document.createElement('label');
-      label.textContent=context.offer_summary.product==='rail'?'Место '+context.offer_summary.seat_numbers[i]:'Пассажир '+(i+1);
+      label.textContent=context.offer_summary.product==='rail'?(i<context.offer_summary.seat_numbers.length?'Место '+context.offer_summary.seat_numbers[i]:'Ребёнок без отдельного места'):'Пассажир '+(i+1);
       const select=$('bookingProfile').cloneNode(true);
       select.removeAttribute('id');
       select.disabled=false;
       const placeholder=document.createElement('option');
       placeholder.value=''; placeholder.textContent='Выберите документ';
       select.prepend(placeholder);
-      select.value=previous[i]||'';
+      select.value=previous[i]||(i===0 && context.offer_summary.product==='rail' && context.offer_summary.seat_numbers.length===1?$('bookingProfile').value:'');
       select.addEventListener('change',()=>{invalidateConfirmation();});
       label.appendChild(select); box.appendChild(label);
     }
@@ -221,8 +225,8 @@
     }
     addLine(box,'Дата рождения',profile.birthday);
     addLine(box,'Пол',profile.sex==='MALE'?'Мужской':'Женский');
-    addLine(box,'Тип тарифа',profile.voyager_type==='CHILD'?'Детский с местом':'Взрослый');
-    if (profile.seat_price!==undefined) addLine(box,'Цена места (до корзины)',String(profile.seat_price)+' ₽');
+    addLine(box,'Тип тарифа',profile.voyager_type==='INFANT'?'Бесплатный билет без отдельного места':profile.voyager_type==='CHILD'?'Детский с местом':'Взрослый');
+    if (profile.seat_price!==undefined) addLine(box,'Цена билета (до корзины)',String(profile.seat_price)+' ₽');
     addLine(box,'Документ',documentLabel(profile.document_type));
     addLine(box,'Номер документа',profile.document_number);
     if (profile.expires_at) addLine(box,'Действует до',profile.expires_at);
@@ -354,7 +358,7 @@
     $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':!['rail','bus'].includes(context?.offer_summary?.product) && selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
-      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,profile_ids:ids,family_review:true,review_full:true,expected_version:context.profile_version})});
+      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,profile_ids:ids,family_review:true,rail_infant:railInfant(),review_full:true,expected_version:context.profile_version})});
       if (requestId!==reviewRequest || JSON.stringify(selectedBookingIds())!==JSON.stringify(ids)) return;
       if (groupCount()>1 && (!Array.isArray(review.reviews) || review.reviews.length!==ids.length)) throw new Error('Не получены данные всех пассажиров для сверки.');
       renderTrip(review.offer_summary || context.offer_summary || {});
@@ -383,6 +387,7 @@
     } catch(err) { setStatus('bookingStatus',err.message,'error'); }
     finally { profileBusy=false; $('recoverBtn').disabled=!$('recoveryConsent').checked; }
   });
+  $('railInfant').addEventListener('change',()=>{ invalidateConfirmation(); renderGroupSelectors(); });
   $('reviewProfile').addEventListener('click', () => { if (!profileBusy) prepareReview(); });
   $('bookingProfile').addEventListener('change', () => {
     invalidateConfirmation();
