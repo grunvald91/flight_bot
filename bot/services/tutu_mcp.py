@@ -240,6 +240,7 @@ class TutuMCPClient:
         page_size: int = 10,
         page: int = 1,
         sort: str = "price_asc",
+        train_numbers: list[str] | None = None,
     ) -> dict:
         return await self._call(
             "search_rail",
@@ -252,8 +253,15 @@ class TutuMCPClient:
                 "page_size": page_size,
                 "sort": sort,
                 "view": "compact",
+                **({"train_numbers": train_numbers} if train_numbers else {}),
             },
         )
+
+    async def rail_seatmap(self, details_ref: dict, car_number: str) -> dict:
+        return await self._call("get_rail_seatmap", {
+            "details_ref": details_ref, "car_number": car_number,
+            "max_cars": 1, "max_seats_per_car": 120,
+        })
 
     async def search_bus(
         self,

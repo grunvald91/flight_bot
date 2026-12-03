@@ -35,3 +35,5 @@
 .booking-details .secondary { margin-top:0; }
 #existingCard .summary { margin-top:12px; }
 #ordinaryCheckout { font-weight:600; }
+
+.privacy-link { color: var(--accent); }

@@ -280,7 +280,7 @@ def test_section_keyboards_are_compact():
     from bot.keyboards.common_kb import cheap_menu_keyboard, trip_menu_keyboard, more_menu_keyboard, search_input_keyboard
     assert len(cheap_menu_keyboard().keyboard) == 3
     assert len(trip_menu_keyboard().keyboard) == 2
-    assert len(more_menu_keyboard().keyboard) == 5
+    assert len(more_menu_keyboard().keyboard) == 6
     assert max(map(len, more_menu_keyboard().keyboard)) == 2
     assert len(search_input_keyboard().keyboard) == 1
 

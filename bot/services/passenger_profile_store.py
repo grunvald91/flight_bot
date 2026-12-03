@@ -432,15 +432,31 @@ async def begin_booking_invocation(
     confirmation_token: str,
     snapshot_hash: str,
     profile_version: int,
+    *, assistant_browser_hash: str | None = None,
 ) -> bool:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
         async with async_session_maker() as session:
             await _lock_owner(session, telegram_id)
             now = datetime.now(timezone.utc).replace(tzinfo=None)
+            grant_guard = []
+            if assistant_browser_hash:
+                from database.models import AssistantBrowserGrant, AssistantOwnerReviewGrant
+                grant_guard.append(exists(
+                    select(1).select_from(AssistantBrowserGrant)
+                    .join(AssistantOwnerReviewGrant, AssistantOwnerReviewGrant.browser_hash == AssistantBrowserGrant.browser_hash)
+                    .where(AssistantBrowserGrant.browser_hash == assistant_browser_hash,
+                           AssistantBrowserGrant.telegram_id == telegram_id,
+                           AssistantBrowserGrant.scope == "prepare_passenger_checkout",
+                           AssistantBrowserGrant.expires_at > now,
+                           AssistantOwnerReviewGrant.telegram_id == telegram_id,
+                           AssistantOwnerReviewGrant.session_hash.is_not(None),
+                           AssistantOwnerReviewGrant.expires_at > now)
+                ))
             result = await session.execute(
                 update(PassengerWebLaunch)
                 .where(
+                    *grant_guard,
                     PassengerWebLaunch.id == launch_id,
                     PassengerWebLaunch.telegram_id == telegram_id,
                     PassengerWebLaunch.purpose == "booking",
