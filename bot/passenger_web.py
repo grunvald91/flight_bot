@@ -650,9 +650,9 @@ def _group_avia_selection(collection,data,payload):
         amount=Decimal(str(summary["price_amount"]))
         if not amount.is_finite() or not 0<amount<=10000000 or summary["price_currency"]!="RUB":
             raise ValueError("Invalid price")
-        if summary["departure_at"]!=ref["departure_at"] or not summary["from"] or not summary["to"] or summary.get("service_class")!=ref.get("service_class","Y"):
+        if summary["departure_at"]!=ref["departure_at"] or summary["from"] in ("","—",None) or summary["to"] in ("","—",None) or summary.get("service_class")!=ref.get("service_class","Y"):
             raise ValueError("Invalid trip")
-        if not summary["segments"] or any(not all(seg.get(k) for k in ("from","to","flight","departure_at","arrival_at")) for seg in summary["segments"]):
+        if not summary["segments"] or any(not all(seg.get(k) not in (None,"","—") for k in ("from","to","flight","departure_at","arrival_at")) for seg in summary["segments"]):
             raise ValueError("Incomplete segments")
         if (payload["checkout_ref"].get("is_multi_pnr") or payload["checkout_ref"].get("checkout_parts")) and (summary.get("self_transfer") is not True or len(summary["segments"])<2):
             raise ValueError("Missing self-transfer review")
@@ -771,7 +771,7 @@ async def _recheck_group_avia(snapshot):
         def query_place(value):
             codes={a or b for a,b in re.findall(r"\(([A-Z]{3})\)|,\s*([A-Z]{3})(?:\s|,|$)",value)}
             return next(iter(codes)) if len(codes)==1 else value
-        raw=await tutu_mcp.search_avia_all(query_place(summary["from"]),query_place(summary["to"]),ref["departure_at"][:10],adults=a,children=c,infants=i,**({"return_date":ref["return_departure_at"][:10]} if ref.get("return_departure_at") else {}))
+        raw=await tutu_mcp.search_avia_all(summary.get("search_origin") or query_place(summary["from"]),summary.get("search_destination") or query_place(summary["to"]),ref["departure_at"][:10],adults=a,children=c,infants=i,**({"return_date":ref["return_departure_at"][:10]} if ref.get("return_departure_at") else {}))
         matches=[]
         for item in raw.get("offers") or []:
             candidate=item.get("checkout_ref") or {}
