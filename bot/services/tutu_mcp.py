@@ -111,6 +111,7 @@ class TutuMCPClient:
         page: int = 1,
         children: int = 0,
         infants: int = 0,
+        return_date: str | None = None,
     ) -> dict:
         return await self._call(
             "search_avia",
@@ -118,6 +119,7 @@ class TutuMCPClient:
                 "origin": origin,
                 "destination": destination,
                 "departure_date": departure_date,
+                **({"return_date":return_date} if return_date else {}),
                 "adults": adults,
                 "children": children,
                 "infants": infants,
@@ -138,6 +140,7 @@ class TutuMCPClient:
         adults: int = 1,
         children: int = 0,
         infants: int = 0,
+        return_date: str | None = None,
     ) -> dict:
         """Load every page exposed by the provider, without a cheaper-first cutoff."""
         combined: list[dict] = []
@@ -152,6 +155,7 @@ class TutuMCPClient:
                 departure_date=departure_date,
                 adults=adults,
                 **({"children":children,"infants":infants} if children or infants else {}),
+                **({"return_date":return_date} if return_date else {}),
                 page_size=30,
                 page=page,
             )
