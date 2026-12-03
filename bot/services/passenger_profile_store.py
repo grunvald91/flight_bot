@@ -442,12 +442,13 @@ async def begin_booking_invocation(
             grant_guard = []
             if assistant_browser_hash:
                 from database.models import AssistantBrowserGrant, AssistantOwnerReviewGrant
+                from bot.services.assistant_pairing import checkout_scope_condition
                 grant_guard.append(exists(
                     select(1).select_from(AssistantBrowserGrant)
                     .join(AssistantOwnerReviewGrant, AssistantOwnerReviewGrant.browser_hash == AssistantBrowserGrant.browser_hash)
                     .where(AssistantBrowserGrant.browser_hash == assistant_browser_hash,
                            AssistantBrowserGrant.telegram_id == telegram_id,
-                           AssistantBrowserGrant.scope == "prepare_passenger_checkout",
+                           checkout_scope_condition(now),
                            AssistantBrowserGrant.expires_at > now,
                            AssistantOwnerReviewGrant.telegram_id == telegram_id,
                            AssistantOwnerReviewGrant.session_hash.is_not(None),

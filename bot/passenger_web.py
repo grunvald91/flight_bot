@@ -614,6 +614,24 @@ def _safe_rail_offer(ref: dict, summary: dict) -> dict:
     return clean
 
 
+def _safe_rail_offer(ref: dict, summary: dict) -> dict:
+    allowed = {*_RAIL_FIELDS, "car_number", "seat_numbers", "fare_type"}
+    clean = {k: v for k, v in ref.items() if k in allowed and v is not None}
+    if not _RAIL_REQUIRED.issubset(clean):
+        raise HTTPException(409, "Не удалось подтвердить поезд и место")
+    if (clean.get("fare_type") != "REFUNDABLE" or summary.get("transport") != "rail"
+            or clean.get("train_number") != summary.get("train_number")
+            or clean.get("car_number") != summary.get("car_number")
+            or clean.get("seat_numbers") != [summary.get("seat_number")]):
+        raise HTTPException(409, "Вагон, место или тариф изменились")
+    try:
+        if datetime.fromisoformat(clean["departure_at"]) != datetime.fromisoformat(summary["departure_at"]):
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(409, "Время поезда изменилось") from None
+    return clean
+
+
 def _booking_snapshot(profile: dict, payload: dict) -> dict:
     if payload.get("product") in ("rail", "bus"):
         try:

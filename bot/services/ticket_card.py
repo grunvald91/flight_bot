@@ -24,6 +24,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from pathlib import Path
 from jinja2 import Environment
 
 # --------------------------------------------------------------------------
@@ -273,6 +275,9 @@ class CardRenderer:
 
     async def start(self):
         from playwright.async_api import async_playwright
+        managed = Path(__file__).resolve().parents[2] / ".render-runtime" / "browsers"
+        if managed.is_dir():
+            os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(managed))
         self._pw = await async_playwright().start()
         self._browser = await self._pw.chromium.launch(args=["--no-sandbox"])
 

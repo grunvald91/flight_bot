@@ -258,3 +258,21 @@ class AssistantGuestInvitation(Base):
     issuer_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     telegram_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+class AssistantSelfServiceSetting(Base):
+    """Single bot-wide switch. No row means self-service is disabled."""
+
+    __tablename__ = "assistant_self_service_setting"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_by: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class AssistantSelfServiceEnrollment(Base):
+    """Admission belongs to the private Telegram account that requested it."""
+
+    __tablename__ = "assistant_self_service_enrollments"
+    telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

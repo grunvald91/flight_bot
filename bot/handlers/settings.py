@@ -36,13 +36,15 @@ def parse_min_price_drop_input(text: str) -> int | None:
     return value
 
 
-def _settings_keyboard() -> InlineKeyboardMarkup:
+def _settings_keyboard(*, dot_access: bool = False) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="✈️ Только прямые рейсы", callback_data="settings:direct_flights")],
             [InlineKeyboardButton(text="🔔 Уведомления о ценах", callback_data="settings:notifications")],
             [InlineKeyboardButton(text="📉 Мин. снижение цены", callback_data="settings:min_price_drop")],
             [InlineKeyboardButton(text="⚙️ Управление подписками", callback_data="submgr:open")],
+            *([[InlineKeyboardButton(text="🤖 Автовыдача ссылок на Dot", callback_data="assistant:self_settings")]]
+              if dot_access else []),
             [InlineKeyboardButton(text="❌ Закрыть", callback_data="settings:close")],
         ]
     )
@@ -121,16 +123,21 @@ async def _build_settings_text(telegram_id: int) -> str:
 
 
 async def _show_settings(target_message: Message, telegram_id: int, edit: bool = False):
+    from bot.handlers.admin import ADMIN_IDS
+    chat = getattr(target_message, "chat", None)
+    dot_access = (telegram_id in ADMIN_IDS and getattr(chat, "type", None) == "private"
+                  and getattr(chat, "id", None) == telegram_id)
+    keyboard = _settings_keyboard(dot_access=dot_access)
     text = await _build_settings_text(telegram_id)
 
     if edit:
         try:
-            await target_message.edit_text(text, reply_markup=_settings_keyboard(), parse_mode="HTML")
+            await target_message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
             return
         except Exception:
             pass
 
-    await target_message.answer(text, reply_markup=_settings_keyboard(), parse_mode="HTML")
+    await target_message.answer(text, reply_markup=keyboard, parse_mode="HTML")
 
 
 @router.message(Command("settings"))

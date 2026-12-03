@@ -8,7 +8,7 @@ import secrets
 
 from sqlalchemy import delete, or_, select
 
-from bot.services.assistant_pairing import _SCOPE, _digest, _now, _valid
+from bot.services.assistant_pairing import _digest, _now, _valid, checkout_scope_condition
 from database.models import AssistantBrowserGrant, AssistantFlightQuote
 
 QUOTE_TTL = timedelta(minutes=8)
@@ -130,7 +130,7 @@ class AssistantQuotes:
         return select(AssistantBrowserGrant.telegram_id).where(
             AssistantBrowserGrant.browser_hash == browser_hash,
             AssistantBrowserGrant.telegram_id.is_not(None),
-            AssistantBrowserGrant.scope == _SCOPE, AssistantBrowserGrant.expires_at > now,
+            checkout_scope_condition(now), AssistantBrowserGrant.expires_at > now,
         )
 
     async def search(self, browser_token, origin, destination, departure_date):
