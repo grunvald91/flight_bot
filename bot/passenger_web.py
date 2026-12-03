@@ -611,6 +611,41 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
     return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary}
 
 
+def _validate_group_avia_itinerary(ref, summary):
+    """Check all timestamps; never present a partial return or an expired itinerary."""
+    segments=summary.get("segments")
+    if not isinstance(segments,list) or not segments:
+        raise ValueError("Missing segments")
+    def stamp(value):
+        if not isinstance(value,str) or "T" not in value:
+            raise ValueError("Missing flight time")
+        parsed=datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            raise ValueError("Missing timezone")
+        return parsed
+    first=stamp(ref["departure_at"])
+    if first<=datetime.now(first.tzinfo):
+        raise ValueError("Flight already departed")
+    if stamp(segments[0]["departure_at"])!=first:
+        raise ValueError("Departure mismatch")
+    previous=None
+    for seg in segments:
+        dep=stamp(seg["departure_at"])
+        arr=stamp(seg["arrival_at"])
+        if arr<=dep or (previous is not None and dep<previous):
+            raise ValueError("Impossible flight chronology")
+        previous=arr
+    if ref.get("return_departure_at"):
+        back=stamp(ref["return_departure_at"])
+        indices=[i for i,seg in enumerate(segments) if stamp(seg["departure_at"])==back]
+        if len(indices)!=1 or indices[0]<1 or stamp(summary["return_arrival_at"])!=previous:
+            raise ValueError("Invalid return leg")
+        if stamp(summary["arrival_at"])!=stamp(segments[indices[0]-1]["arrival_at"]):
+            raise ValueError("Outbound arrival mismatch")
+    elif stamp(summary["arrival_at"])!=previous:
+        raise ValueError("Arrival mismatch")
+
+
 def _group_avia_selection(collection,data,payload):
     ref=_safe_avia_offer(payload.get("checkout_ref") or {},group=True)
     counts=avia_party_counts(ref)
@@ -660,6 +695,7 @@ def _group_avia_selection(collection,data,payload):
             raise ValueError("Missing self-transfer review")
         if ref.get("return_departure_at") and (summary.get("return_departure_at")!=ref["return_departure_at"] or len(summary["segments"])<2 or not any(seg["departure_at"]==ref["return_departure_at"] for seg in summary["segments"][1:])):
             raise ValueError("Missing return review")
+        _validate_group_avia_itinerary(ref,summary)
     except Exception:
         raise HTTPException(409,"Не удалось подтвердить маршрут, класс и цену группы.") from None
     return ids,profiles,{"product":"avia","group_avia":True,"offer":ref,"summary":summary,
