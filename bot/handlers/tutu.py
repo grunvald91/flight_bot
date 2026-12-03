@@ -189,6 +189,10 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
 
     for source_index, offer in enumerate(offers):
         offer["_source_index"] = source_index
+        try:
+            offer["booking_summary"]={**_booking_summary(offer),"search_origin":origin,"search_destination":destination}
+        except (ValueError,TypeError,AttributeError,KeyError):
+            pass
     payload["offers"] = offers
     scope = {"owner_id": owner_id if owner_id is not None else
              getattr(getattr(message, "from_user", None), "id", None),
@@ -214,7 +218,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     try:
         discovery_archive.put(search_key, {
             "offers": offers,
-            "booking_summaries": [_booking_summary(offer) for offer in offers],
+            "booking_summaries": [offer.get("booking_summary") or _booking_summary(offer) for offer in offers],
             "meta": {"origin": origin, "destination": destination, "compare_fares": compare_url, "departure_date": departure_date,
                      "kind": "tutu", "party":party, "return_date":return_date, "nearby":payload["meta"].get("nearby", []), **scope},
         })
@@ -971,12 +975,14 @@ def _complex_offer(offer):
 
 def _format_complex_offer(offer):
     summary=offer.get("booking_summary") or _booking_summary(offer)
-    price=summary.get("price_amount")
+    price=summary.get("price_amount") or (offer.get("price") or {}).get("amount")
     lines=[f"<b>{'Туда и обратно' if summary.get('return_departure_at') else 'Маршрут с самостоятельной пересадкой'} · {html.escape(format_price(math.ceil(float(price))))}</b>"]
     for seg in summary.get("segments") or []:
         lines.append(f"{html.escape(str(seg.get('flight') or '—'))} · {html.escape(str(seg.get('from') or '—'))} → {html.escape(str(seg.get('to') or '—'))}\n{html.escape(_format_datetime(seg.get('departure_at')))} → {html.escape(_format_datetime(seg.get('arrival_at')))}")
     if summary.get("self_transfer"):
         lines.append("⚠️ Самостоятельная пересадка: отдельные билеты, стыковка не защищена. Уточните повторную регистрацию и багаж.")
+    if summary.get("service_class"):
+        lines.append("Класс: "+html.escape(str(summary["service_class"])))
     if summary.get("baggage"):
         lines.append(html.escape(str(summary["baggage"])))
     return "\n\n".join(lines)
