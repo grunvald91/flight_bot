@@ -243,3 +243,13 @@ class AssistantOwnerReviewGrant(Base):
     invitation_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     session_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+class AssistantGuestInvitation(Base):
+    """Single-use Telegram enrollment, separate from browser and owner review grants."""
+
+    __tablename__ = "assistant_guest_invitations"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    issuer_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    telegram_id: Mapped[int | None] = mapped_column(BigInteger, index=True, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

@@ -9,8 +9,8 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
 from bot.config import PASSENGER_WEBAPP_URL
-from bot.services.assistant_pairing import AssistantPairing, pairing_bot_username
-from bot.keyboards.common_kb import (main_menu_keyboard, cheap_menu_keyboard, more_menu_keyboard, search_input_keyboard, trip_menu_keyboard)
+from bot.services.assistant_pairing import AssistantPairing, guest_invites_enabled, guest_privacy_url, pairing_bot_username
+from bot.keyboards.common_kb import (DOT_CONNECT_BUTTON, main_menu_keyboard, cheap_menu_keyboard, more_menu_keyboard, search_input_keyboard, trip_menu_keyboard)
 from database.database import async_session_maker
 from database.models import User
 from sqlalchemy import select
@@ -55,12 +55,113 @@ GUIDE_SECTIONS = (
 assistant_pairing = AssistantPairing(async_session_maker)
 
 
-async def _start_assistant_pairing(message: Message, approval: str) -> None:
-    if message.chat.type != "private":
-        return
+def _private_telegram_id(message: Message) -> int | None:
+    if message.chat.type != "private" or not message.from_user or message.chat.id != message.from_user.id:
+        return None
+    return message.from_user.id
+
+
+async def _assistant_access(telegram_id: int) -> bool:
     from bot.handlers.admin import ADMIN_IDS
-    if not pairing_bot_username() or not message.from_user or message.from_user.id not in ADMIN_IDS:
-        await message.answer("Подключение помощника пока недоступно для этого аккаунта.")
+    return bool(pairing_bot_username() and (
+        telegram_id in ADMIN_IDS or (guest_invites_enabled() and await assistant_pairing.guest_allowed(telegram_id))
+    ))
+
+
+def _dot_guide(*, allowed: bool, issue: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
+    prompt = (f"Открой {PASSENGER_WEBAPP_URL}/assistant и нажми «Начать подключение». "
+              "Покажи мне ссылку на подтверждение и шестизначный код. Я подтвержу связь в Telegram. "
+              "Мой паспорт и коды в чате не запрашивай. Оформление и оплату без моего подтверждения не запускай.")
+    if allowed:
+        status = "Твой аккаунт допущен к подключению."
+    elif guest_invites_enabled():
+        status = "Подключение по приглашению. Сначала открой персональную ссылку от владельца."
+    else:
+        status = "Гостевое подключение пока закрыто. Ниже инструкция для тех, кому уже выдан доступ."
+    guide = (
+        "<b>Подключить Dot в ChatGPT</b>\n\n" + status +
+        "\n\n1. В ChatGPT открой личный чат со своим Dot. Перешли ему фразу ниже, чтобы он открыл страницу в своём браузере. "
+        "Не начинай подключение из браузера, где будешь подтверждать данные пассажира."
+        "\n2. Открой в Telegram ссылку, которую покажет Dot. Сверь код из его браузера и нажми «Разрешить». "
+        "Затем открой «Открыть личное подтверждение» на своём устройстве. Эту личную ссылку не пересылай."
+        "\n3. Если нужно, сохрани документ здесь: «Ещё» → «Пассажир». "
+        "В следующий раз попроси Dot подобрать билет. Проверь поездку и документы в личной форме; оплати на Туту сам."
+        "\n\nПаспорт вводи только в защищённой форме, не в переписке. Отозвать доступ: /disconnect_assistant."
+        "\n\n<b>Фраза для Dot:</b>\n<pre>" + html.escape(prompt) + "</pre>"
+    )
+    buttons = []
+    notice = guest_privacy_url() if guest_invites_enabled() else None
+    if notice:
+        buttons.append([InlineKeyboardButton(text="Как хранятся данные", url=notice)])
+    if issue:
+        buttons.append([InlineKeyboardButton(text="Создать приглашение", callback_data="assistant:issue_guest")])
+    return guide, InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
+
+
+@router.message(F.text == DOT_CONNECT_BUTTON)
+@router.message(Command("assistant_guide"))
+async def show_dot_guide(message: Message):
+    from bot.handlers.admin import ADMIN_IDS
+    telegram_id = _private_telegram_id(message)
+    if telegram_id is None:
+        return
+    guide, markup = _dot_guide(allowed=await _assistant_access(telegram_id),
+                               issue=guest_invites_enabled() and telegram_id in ADMIN_IDS)
+    await message.answer(guide, reply_markup=markup, disable_web_page_preview=True)
+
+
+@router.callback_query(F.data == "assistant:issue_guest")
+async def issue_dot_invite(callback: CallbackQuery):
+    from bot.handlers.admin import ADMIN_IDS
+    if (not isinstance(callback.message, Message) or callback.message.chat.type != "private"
+            or callback.message.chat.id != callback.from_user.id
+            or callback.from_user.id not in ADMIN_IDS or not guest_invites_enabled()):
+        await callback.answer("Приглашения недоступны", show_alert=True)
+        return
+    token = await assistant_pairing.issue_guest_invite(callback.from_user.id)
+    url = f"https://t.me/{pairing_bot_username()}?start=ag_{token}"
+    await callback.answer("Приглашение создано")
+    await callback.message.answer(
+        "Перешли эту ссылку одному человеку. Она действует 24 часа и сработает один раз. "
+        "Доступ гостя действует 14 дней; права администратора не выдаются.\n" + url,
+        disable_web_page_preview=True,
+    )
+
+
+@router.message(Command("assistant_revoke_guest"))
+async def revoke_dot_guest(message: Message):
+    from bot.handlers.admin import ADMIN_IDS
+    telegram_id = _private_telegram_id(message)
+    if telegram_id is None or telegram_id not in ADMIN_IDS:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    value = parts[1] if len(parts) == 2 else ""
+    if not value.isascii() or not value.isdecimal() or len(value) > 16 or int(value) in ADMIN_IDS:
+        await message.answer("Укажи Telegram ID гостя: /assistant_revoke_guest 123456789")
+        return
+    removed = await assistant_pairing.revoke_guest(int(value))
+    await message.answer(
+        "Допуск и связи помощника отозваны. Профиль пассажира не удалён." if removed else "Гость не найден."
+    )
+
+
+async def _start_guest_invitation(message: Message, token: str) -> None:
+    telegram_id = _private_telegram_id(message)
+    if telegram_id is None:
+        return
+    if not guest_invites_enabled() or not await assistant_pairing.redeem_guest_invite(token, telegram_id):
+        await message.answer("Приглашение недоступно: оно могло истечь или уже быть использовано.")
+        return
+    await message.answer("Приглашение принято. Права администратора не выдавались.")
+    await show_dot_guide(message)
+
+
+async def _start_assistant_pairing(message: Message, approval: str) -> None:
+    telegram_id = _private_telegram_id(message)
+    if telegram_id is None:
+        return
+    if not await _assistant_access(telegram_id):
+        await message.answer("Подключение помощника пока недоступно для этого аккаунта. Нужна действующая ссылка-приглашение.")
         return
     code = await assistant_pairing.approval_preview(approval)
     if code is None:
@@ -72,7 +173,7 @@ async def _start_assistant_pairing(message: Message, approval: str) -> None:
     await message.answer(
         f"Подключить браузер помощника? Код: <code>{code}</code>. "
         "Сверьте его с кодом в браузере, который вы сами открыли. "
-        "Разрешение действует 14 дней: только подготовка оплаты, без чтения паспорта и списаний. "
+        "Разрешение действует до 14 дней: только подготовка оплаты, без чтения паспорта и списаний. "
         "Отзыв: /disconnect_assistant.",
         reply_markup=keyboard,
     )
@@ -85,13 +186,14 @@ async def confirm_assistant_pairing(callback: CallbackQuery):
         not isinstance(callback.message, Message)
         or callback.message.chat.type != "private"
         or callback.message.chat.id != callback.from_user.id
-        or callback.from_user.id not in ADMIN_IDS
-        or not pairing_bot_username()
+        or not await _assistant_access(callback.from_user.id)
     ):
         await callback.answer("Подключение недоступно", show_alert=True)
         return
     approval = callback.data.removeprefix("assistant:allow:")
-    invitation = await assistant_pairing.approve_for_owner_browser(approval, callback.from_user.id)
+    invitation = await assistant_pairing.approve_for_owner_browser(
+        approval, callback.from_user.id, guest=callback.from_user.id not in ADMIN_IDS,
+    )
     await callback.answer("Браузер подключён" if invitation else "Запрос истёк или уже использован", show_alert=True)
     if invitation:
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[
@@ -119,6 +221,9 @@ async def revoke_assistant_pairing(message: Message):
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].startswith("ag_"):
+        await _start_guest_invitation(message, parts[1][3:])
+        return
     if len(parts) == 2 and parts[1].startswith("ap_"):
         await _start_assistant_pairing(message, parts[1][3:])
         return
