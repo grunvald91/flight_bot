@@ -117,3 +117,64 @@ def test_html_escape():
     row["legs"][0]["segments"][0]["carrier"]="<script>alert(1)</script>"
     html=flight_card_html(row,CTX)
     assert "<script>" not in html and "&lt;script&gt;" in html
+
+
+def test_invalid_chronology_not_rendered():
+    row=complex_offer()
+    row["legs"][0]["segments"][1]["departure_at"]=DAY+"T11:00:00+03:00"
+    with pytest.raises(ValueError,match="chronology"):
+        to_flight_card(row,CTX)
+    row=offer()
+    row["legs"][0]["segments"][0]["arrival_at"]=DAY+"T09:00:00+03:00"
+    with pytest.raises(ValueError,match="chronology"):
+        to_flight_card(row,CTX)
+
+
+def test_date_line_previous_local_day_and_signed_offset():
+    row=offer()
+    s=row["legs"][0]["segments"][0]
+    s["departure_at"]=DAY+"T01:00:00+12:00"
+    s["arrival_at"]="2027-01-09T18:00:00-10:00"
+    v=build_view(to_flight_card(row,CTX))
+    assert v.directions[0].last.offset==-1
+    assert "<sup>-1</sup>" in flight_card_html(row,CTX,"compact")
+    assert "-1 день" in flight_card_html(row,CTX,"detailed")
+
+
+def test_unknown_segment_conditions_not_asserted_different():
+    row=complex_offer()
+    del row["legs"][0]["segments"][1]["conditions"]
+    view=build_view(to_flight_card(row,CTX))
+    assert view.baggage.value=="Данные по сегментам неполные"
+    assert view.cabin.state=="unknown"
+    row["legs"][0]["segments"][0]["service_class"]="BUSINESS"
+    view=build_view(to_flight_card(row,CTX))
+    assert view.cabin.value=="Данные по сегментам неполные"
+
+
+def test_invalid_iata_and_structured_airport_roundtrip_archive():
+    row=offer()
+    row["legs"][0]["segments"][0]["from"]={"city_name":"Москва","name":"Шереметьево",
+                                             "iata":"SVO","terminal":"D"}
+    raw=to_flight_card(row,CTX)
+    restored=to_flight_card(_display_offer(row),CTX)
+    assert build_view(raw).fingerprint()==build_view(restored).fingerprint()
+    row["legs"][0]["segments"][0]["from"]["iata"]="SVO-NOT-A-CODE"
+    assert build_view(to_flight_card(row,CTX)).directions[0].first.iata==""
+
+
+@pytest.mark.parametrize("price",[None,False,"invalid",float("inf"),float("nan"),-100])
+def test_complex_text_fallback_bad_price(price):
+    from bot.handlers.tutu import _format_complex_offer
+    row=round_trip()
+    row["price"]["amount"]=price
+    assert "Цена не указана" in _format_complex_offer(row)
+
+
+def test_invalid_baggage_conflict_and_huge_price():
+    row=offer()
+    row["variants"][0]["conditions"]["baggage"]={"included":True,"pieces":0}
+    assert build_view(to_flight_card(row,CTX)).baggage.state=="unknown"
+    row["price"]["amount"]=10**500
+    with pytest.raises(ValueError):
+        to_flight_card(row,CTX)
