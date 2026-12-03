@@ -13,7 +13,8 @@ from database.models import AssistantBrowserGrant, AssistantFlightQuote, Passeng
 def _stable_hold_key(payload):
     # Tutu rotates search refs; an updated hash must never permit a duplicate hold.
     route = payload["offer_summary"]["segments"]
-    return _hash("assistant-air:v1:" + json.dumps(route, sort_keys=True, ensure_ascii=False))
+    mode = "rail" if payload.get("product_type") == "rail" else "air"
+    return _hash(f"assistant-{mode}:v1:" + json.dumps(route, sort_keys=True, ensure_ascii=False))
 
 
 class _ConcurrentSelection(Exception):

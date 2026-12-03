@@ -15,12 +15,22 @@
     <p><a id="telegram" hidden target="_blank" rel="noopener noreferrer">Подтвердить в Telegram</a></p>
     <button id="check" type="button">Проверить подключение</button>
     <section id="flight-search" hidden aria-labelledby="flight-title">
-      <h2 id="flight-title">Поиск авиабилетов для одного взрослого</h2>
+      <h2 id="flight-title">Билеты для одного взрослого</h2>
       <form id="flight-form">
+        <label>Транспорт <select id="ticket-mode" name="mode">
+          <option value="avia">Самолёт</option><option value="rail">Поезд</option>
+        </select></label>
         <label>Откуда <input name="origin" maxlength="70" required></label>
         <label>Куда <input name="destination" maxlength="70" required></label>
         <label>Дата <input name="departure_date" type="date" required></label>
-        <button id="search-flights" type="submit">Найти рейсы</button>
+        <fieldset id="rail-seat" hidden disabled>
+          <legend>Точный поезд и место</legend>
+          <label>Номер поезда <input name="train_number" maxlength="4" placeholder="143Я" required></label>
+          <label>Вагон <input name="car_number" inputmode="numeric" pattern="[0-9]{1,4}" required></label>
+          <label>Место <input name="seat_number" inputmode="numeric" pattern="[0-9]{1,4}" required></label>
+          <p>Оформление без добавления белья. Окончательная сумма на странице Туту.</p>
+        </fieldset>
+        <button id="search-flights" type="submit">Найти билет</button>
       </form>
       <p id="flight-status" role="status"></p>
       <ol id="flight-quotes"></ol>

@@ -49,6 +49,12 @@ const flightForm = document.getElementById("flight-form");
 const flightStatus = document.getElementById("flight-status");
 const flightQuotes = document.getElementById("flight-quotes");
 const flightButton = document.getElementById("search-flights");
+const ticketMode = document.getElementById("ticket-mode");
+const railSeat = document.getElementById("rail-seat");
+ticketMode.addEventListener("change", () => {
+    railSeat.hidden = ticketMode.value !== "rail";
+    railSeat.disabled = railSeat.hidden;
+});
 flightForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     flightButton.disabled = true;
@@ -56,7 +62,10 @@ flightForm.addEventListener("submit", async (event) => {
     flightStatus.textContent = "Ищу рейсы на Туту…";
     try {
         const input = Object.fromEntries(new FormData(flightForm));
-        const res = await fetch("/api/assistant/flight-search", {
+        const mode = input.mode;
+        delete input.mode;
+        const endpoint = mode === "rail" ? "/api/assistant/rail-search" : "/api/assistant/flight-search";
+        const res = await fetch(endpoint, {
             method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(input),
         });
         if (res.status === 401) {
@@ -65,8 +74,8 @@ flightForm.addEventListener("submit", async (event) => {
             return;
         }
         if (!res.ok) {
-            flightStatus.textContent = res.status === 422 ? "Проверьте города и дату." :
-                res.status === 429 ? "Слишком много запросов. Подождите минуту." : "Поиск сейчас недоступен.";
+            flightStatus.textContent = res.status === 422 ? "Проверьте маршрут и параметры." :
+                res.status === 409 ? "Не удалось подтвердить, что выбранное место свободно." : res.status === 429 ? "Слишком много запросов. Подождите минуту." : "Поиск сейчас недоступен.";
             return;
         }
         const {quotes} = await res.json();
@@ -78,6 +87,9 @@ flightForm.addEventListener("submit", async (event) => {
             row.textContent = q.from + " → " + q.to + ", " + q.departure_at +
                 ", " + q.segments.map((seg) => seg.flight).join(" / ") +
                 ", " + q.price_amount + " " + q.price_currency;
+            if (q.transport === "rail") {
+                row.textContent += "; вагон " + q.car_number + ", место " + q.seat_number + ". " + q.price_note;
+            }
             const select = document.createElement("button");
             select.type = "button";
             select.textContent = "Подготовить подтверждение";

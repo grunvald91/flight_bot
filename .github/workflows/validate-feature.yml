@@ -8,6 +8,8 @@ on:
       - ".github/workflows/validate-feature.yml"
       - "bot/handlers/travel.py"
       - "bot/services/tutu_mcp.py"
+      - "bot/services/assistant_rail.py"
+      - "tests/test_assistant_rail.py"
       - "bot/states/search.py"
       - "bot/keyboards/common_kb.py"
       - "bot/handlers/common.py"

@@ -236,6 +236,7 @@ class TutuMCPClient:
         page_size: int = 10,
         page: int = 1,
         sort: str = "price_asc",
+        train_numbers: list[str] | None = None,
     ) -> dict:
         return await self._call(
             "search_rail",
@@ -248,8 +249,15 @@ class TutuMCPClient:
                 "page_size": page_size,
                 "sort": sort,
                 "view": "compact",
+                **({"train_numbers": train_numbers} if train_numbers else {}),
             },
         )
+
+    async def rail_seatmap(self, details_ref: dict, car_number: str) -> dict:
+        return await self._call("get_rail_seatmap", {
+            "details_ref": details_ref, "car_number": car_number,
+            "max_cars": 1, "max_seats_per_car": 120,
+        })
 
     async def search_bus(
         self,
@@ -309,16 +317,16 @@ class TutuMCPClient:
         *,
         passengers: list[dict],
         customer: dict,
-        avia_offer: dict,
+        avia_offer: dict | None = None,
+        rail_offer: dict | None = None,
     ) -> dict:
-        """Create one unpaid avia booking after a separate explicit confirmation."""
+        """Create an unpaid order or hold after a separate private confirmation."""
+        if (avia_offer is None) == (rail_offer is None):
+            raise CheckoutNotSent("Exactly one transport must be selected")
+        key, offer = ("avia_offer", avia_offer) if avia_offer is not None else ("rail_offer", rail_offer)
         return await self._call(
             "register_checkout_passengers",
-            {
-                "passengers": passengers,
-                "customer": customer,
-                "avia_offer": avia_offer,
-            },
+            {"passengers": passengers, "customer": customer, key: offer},
         )
 
 
