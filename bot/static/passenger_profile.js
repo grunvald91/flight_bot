@@ -10,6 +10,7 @@
   let documentFor = null;
   let confirmedProfileId = null;
   let confirmedProfileIds = null;
+  let confirmedRailInfant = false;
   let editorRequest = 0;
   let reviewRequest = 0;
   let ordinaryUrl = '';
@@ -244,7 +245,7 @@
   }
 
   function invalidateConfirmation() {
-    reviewRequest++; confirmationToken=''; confirmedProfileId=null; confirmedProfileIds=null;
+    reviewRequest++; confirmationToken=''; confirmedProfileId=null; confirmedProfileIds=null; confirmedRailInfant=false;
     $('passengerSummary').textContent='';
     if (context?.purpose==='booking') renderTrip(context.offer_summary || {});
     $('bookingConsent').checked=false;
@@ -350,6 +351,7 @@
     if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state) || document.visibilityState==='hidden') return;
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
     const ids=selectedBookingIds();
+    const infant=railInfant();
     const id=ids[0];
     if (ids.length!==groupCount() || ids.some(v=>!v) || new Set(ids).size!==ids.length) {
       setStatus('bookingStatus','Выберите отдельный документ для каждого пассажира.','error');
@@ -359,11 +361,11 @@
     $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':!['rail','bus'].includes(context?.offer_summary?.product) && selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
-      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,profile_ids:ids,family_review:true,rail_infant:railInfant(),review_full:true,expected_version:context.profile_version})});
-      if (requestId!==reviewRequest || JSON.stringify(selectedBookingIds())!==JSON.stringify(ids)) return;
+      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,profile_ids:ids,family_review:true,rail_infant:infant,review_full:true,expected_version:context.profile_version})});
+      if (requestId!==reviewRequest || railInfant()!==infant || JSON.stringify(selectedBookingIds())!==JSON.stringify(ids)) return;
       if (groupCount()>1 && (!Array.isArray(review.reviews) || review.reviews.length!==ids.length)) throw new Error('Не получены данные всех пассажиров для сверки.');
       renderTrip(review.offer_summary || context.offer_summary || {});
-      confirmationToken=review.confirmation_token; confirmedProfileId=id; confirmedProfileIds=ids.slice();
+      confirmationToken=review.confirmation_token; confirmedProfileId=id; confirmedProfileIds=ids.slice(); confirmedRailInfant=infant;
       if(groupCount()>1) {
         const box=$('passengerSummary'); box.textContent='';
         for(const [i,p] of (review.reviews||[]).entries()) {
@@ -553,15 +555,16 @@
     const token=confirmationToken;
     const id=confirmedProfileId;
     const ids=confirmedProfileIds;
+    const infant=confirmedRailInfant;
     ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
-    if (!id || !ids || JSON.stringify(ids)!==JSON.stringify(selectedBookingIds())) { invalidateConfirmation(); bookingInFlight=false; return; }
+    if (!id || !ids || infant!==railInfant() || JSON.stringify(ids)!==JSON.stringify(selectedBookingIds())) { invalidateConfirmation(); bookingInFlight=false; return; }
     invalidateConfirmation();
     $('saveBtn').disabled=true;
     $('deleteBtn').disabled=true;
     setStatus('bookingStatus','Передаю подтверждённые данные в Туту, без оплаты…');
     try {
       const result=await api('api/booking/confirm',{method:'POST',body:JSON.stringify({
-        confirmed:true,reviewed_full:true,profile_id:id,profile_ids:ids,family_review:true,confirmation_token:token
+        confirmed:true,reviewed_full:true,profile_id:id,profile_ids:ids,family_review:true,rail_infant:infant,confirmation_token:token
       })});
       $('profileForm').reset();
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
