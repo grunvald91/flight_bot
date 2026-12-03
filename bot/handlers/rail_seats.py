@@ -193,7 +193,7 @@ async def _confirm(cb,key,s,fare):
     s["confirmed_price"]=totals[fare]
     text=_header(s)+f"<b>Проверьте выбор</b>\nВагон {html.escape(str(car['car_number']))}\nМеста: {html.escape(', '.join(selected))}\n{FARES[fare]}\nОриентировочно {totals[fare]:.2f} ₽ за выбранные взрослые места.\nИтоговая цена в корзине. Бронь и оплата ещё не выполнены."
     rows=[]
-    if s["count"]==1:
+    if 1<=s["count"]<=9:
         try:
             from bot.services.ground_booking import rail_payload
             from bot.services.passenger_profile_store import create_web_launch
