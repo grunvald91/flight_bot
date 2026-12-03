@@ -332,3 +332,42 @@ def test_no_seat_option_is_rail_only():
     with pytest.raises(HTTPException):
         web._booking_selection(collection,web.BookingPrepare(profile_ids=["primary","baby"],review_full=True,
             expected_version=1,family_review=True,rail_infant=True),payload("bus"))
+
+
+@pytest.mark.asyncio
+async def test_infant_full_review_and_final_registration(monkeypatch):
+    collection=web._pack_profiles({"primary":adult("ПЕРВЫЙ"),"baby":infant_profile()})
+    p=payload("rail")
+    raw=family_map()
+    raw["passenger_requirements"].append({"passenger_type":"BABY","max_age":5,"needs_ticket":True,"chargeable":False})
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":p}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"t"*32))
+    monkeypatch.setattr(web,"_rate_limit",lambda *a:None)
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    monkeypatch.setattr(web.tutu_mcp,"get_rail_seatmap",AsyncMock(return_value=raw))
+    state={}
+    async def prepare(launch,owner,fingerprint,version,token_hash):
+        state.update(fingerprint=fingerprint,version=version,token_hash=token_hash)
+        return True
+    async def begin(launch,owner,token,fingerprint,version):
+        return state["fingerprint"]==fingerprint and state["version"]==version and state["token_hash"]==web.hashlib_sha256(token)
+    monkeypatch.setattr(web,"prepare_booking",prepare)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    monkeypatch.setattr(web,"finish_booking",AsyncMock())
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    common={"profile_ids":["primary","baby"],"family_review":True}
+    result=await web.api_prepare_booking(web.BookingPrepare(**common,rail_infant=True,
+        review_full=True,expected_version=1),None)
+    assert [(r["voyager_type"],r["seat_number"],r["seat_price"]) for r in result["reviews"]]==[
+        ("ADULT","12","1000"),("INFANT",None,"0")]
+    args={**common,"confirmed":True,"reviewed_full":True,"confirmation_token":result["confirmation_token"]}
+    with pytest.raises(HTTPException):
+        await web.api_confirm_booking(web.BookingConfirmation(**args),None)
+    provider.assert_not_awaited()
+    await web.api_confirm_booking(web.BookingConfirmation(**args,rail_infant=True),None)
+    provider.assert_awaited_once()
+    assert [v["voyager_type"] for v in provider.await_args.kwargs["passengers"]]==["ADULT","INFANT"]
+    assert provider.await_args.kwargs["rail_offer"]["seat_numbers"]==["12"]
