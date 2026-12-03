@@ -1,0 +1,259 @@
+"""Private, read-only rail seat selector; cart link only after explicit seat/fare choice."""
+import html
+import logging
+from aiogram import F, Router
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile, InputMediaPhoto
+from bot.services.tutu_mcp import tutu_mcp, SearchResultCache
+from bot.services.rail_seatmap import (seat_id, available_seats, full_car, nearby_groups,
+                                       common_fares, seatmap_html, CAR_TYPES, SEAT_TYPES, FARES)
+from bot.services.ticket_images import ticket_images
+from bot.services.ticket_presentation import replace_text, retire
+
+logger=logging.getLogger(__name__)
+router=Router()
+sessions=SearchResultCache(ttl_seconds=900)
+_active=set()
+
+
+def btn(label, action):
+    return InlineKeyboardButton(text=label,callback_data=action)
+
+
+def keyboard(rows):
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _owned(cb,key):
+    s=sessions.get(key)
+    msg=cb.message
+    if not s or not msg or msg.chat.type!="private" or cb.from_user.id!=s["owner"] or msg.chat.id!=s["owner"]:
+        return None
+    if s.get("message_id")!=msg.message_id:
+        return None
+    markup=msg.reply_markup
+    if not markup or not any(b.callback_data==cb.data for row in markup.inline_keyboard for b in row):
+        return None
+    return s
+
+
+def _header(s):
+    ref=s["details"]
+    return (f"<b>Поезд {html.escape(str(ref['train_number']))}</b> · {html.escape(str(ref['departure_at'])[:16].replace('T',' '))}\n"
+            f"{html.escape(s['origin'])} → {html.escape(s['destination'])}\n"
+            f"Взрослых мест: {s['count']}\n")
+
+
+async def _show(cb,s,text,rows,diagram=None):
+    msg=cb.message
+    markup=keyboard(rows)
+    new=None
+    if diagram:
+        try:
+            png=await ticket_images.render_html(diagram)
+            if png and len(text.encode("utf-16-le"))//2<=950:
+                photo=BufferedInputFile(png,"carriage.png")
+                try:
+                    await msg.edit_media(InputMediaPhoto(media=photo,caption=text,parse_mode="HTML"),reply_markup=markup)
+                    new=msg
+                except Exception:
+                    new=await msg.answer_photo(photo,caption=text,parse_mode="HTML",reply_markup=markup)
+                    await retire(msg)
+        except Exception:
+            logger.warning("Rail diagram unavailable; retaining seat list")
+    if new is None:
+        new=await replace_text(msg,text,reply_markup=markup,disable_web_page_preview=True)
+    s["message_id"]=new.message_id
+
+
+async def _cars(cb,key,s,page=0):
+    cars=s["cars"]
+    pages=max(1,(len(cars)+7)//8)
+    page=max(0,min(page,pages-1))
+    rows=[]
+    for i,c in enumerate(cars[page*8:(page+1)*8],page*8):
+        rows.append([btn(f"Вагон {c['number']} · {c['type']} · {c['free']} мест",f"rs:{key}:car:{i}")])
+    if pages>1:
+        rows.append([btn("‹",f"rs:{key}:cars:{page-1}" if page else "calnoop"),
+                     btn(f"{page+1}/{pages}","calnoop"),
+                     btn("›",f"rs:{key}:cars:{page+1}" if page+1<pages else "calnoop")])
+    if 2<=s["count"]<=6:
+        rows.append([btn("Найти места рядом",f"rs:{key}:near:0")])
+    rows.append([btn("К списку поездов",f"groundlist:{s['ground_key']}")])
+    await _show(cb,s,_header(s)+"Выберите вагон. Данные на момент запроса.",rows)
+    s["ground_meta"]["message_id"]=s["message_id"]
+
+
+async def start_rail_selection(cb,ground_key,ground,index):
+    item=ground["offers"][index]
+    details=item.get("details_ref")
+    checkout=item.get("checkout_ref")
+    required=("departure_station_code","arrival_station_code","departure_at","train_number")
+    if not isinstance(details,dict) or any(not details.get(k) for k in required):
+        await cb.answer("Для поезда нет схемы вагона. Оформите на сайте.",show_alert=True)
+        return
+    await cb.answer("Получаю вагоны…")
+    raw=await tutu_mcp.get_rail_seatmap(details,task="summary")
+    if raw.get("seatmap_status")!="ok":
+        raise ValueError("Seat map unavailable")
+    cars=[]
+    for c in raw.get("cars") or []:
+        if not isinstance(c,dict):
+            continue
+        n=seat_id(c.get("car_number"))
+        free=c.get("available_seats")
+        if n and type(free) is int and free>0:
+            cars.append({"number":n,"type":CAR_TYPES.get(c.get("car_type"),"Другой тип"),"free":free})
+    if not cars:
+        await cb.message.answer("Туту не вернул доступные места. Проверьте поезд на сайте.")
+        return
+    meta=ground["meta"]
+    party=meta.get("party") or {"adults":1,"children":0,"infants":0}
+    s={"owner":cb.from_user.id,"ground_key":ground_key,"ground_meta":meta,"details":details,
+       "checkout":checkout if isinstance(checkout,dict) else {},"cars":cars,"count":party["adults"],
+       "origin":meta["origin"],"destination":meta["destination"],"message_id":cb.message.message_id,
+       "selected":[],"car":None,"groups":[]}
+    key=sessions.put(s)
+    await _cars(cb,key,s)
+
+
+async def _load_car(s,number):
+    raw=await tutu_mcp.get_rail_seatmap(s["details"],car_number=number,view="full")
+    return full_car(raw,number)
+
+
+async def _seats(cb,key,s,page=0):
+    car=s["car"]
+    seats=available_seats(car)
+    # Stable order, with all available seats reachable via pages.
+    nums=sorted(seats,key=lambda n:(not n.isdecimal(),int(n) if n.isdecimal() else n))
+    pages=max(1,(len(nums)+11)//12)
+    page=max(0,min(page,pages-1))
+    selected=s["selected"]
+    text=_header(s)+f"<b>Вагон {html.escape(str(car['car_number']))} · {CAR_TYPES.get(car.get('car_type'),'Тип уточняется')}</b>\n"
+    text+=f"Выбрано {len(selected)}/{s['count']}: {html.escape(', '.join(selected) or '—')}\n"
+    fares=common_fares(car,selected) if len(selected)==s["count"] else {}
+    if fares:
+        text+="Сумма до корзины; окончательная цена на Туту.\n"
+    elif len(selected)==s["count"]:
+        text+="Для этих мест тариф или гендерные условия требуют уточнения на сайте.\n"
+    buttons=[btn(("✓ " if n in selected else "")+n+" · "+SEAT_TYPES.get(seats[n].get("type"),"место"),f"rs:{key}:seat:{nums.index(n)}") for n in nums[page*12:(page+1)*12]]
+    rows=[buttons[i:i+2] for i in range(0,len(buttons),2)]
+    if pages>1:
+        rows.append([btn("‹",f"rs:{key}:page:{page-1}" if page else "calnoop"),btn(f"{page+1}/{pages}","calnoop"),btn("›",f"rs:{key}:page:{page+1}" if page+1<pages else "calnoop")])
+    for fare,total in fares.items():
+        rows.append([btn(f"{FARES[fare]} · ≈ {total:.2f} ₽",f"rs:{key}:fare:{fare}")])
+    rows.append([btn("Другой вагон",f"rs:{key}:cars:0"),btn("Обновить места",f"rs:{key}:refresh:0")])
+    try:
+        diagram=seatmap_html(car,selected)
+    except (ValueError,TypeError,KeyError):
+        diagram=None
+        text+="Геометрия недоступна; выберите номер в списке.\n"
+    await _show(cb,s,text,rows,diagram)
+    s["ground_meta"]["message_id"]=s["message_id"]
+
+
+async def _groups(cb,key,s):
+    raw=await tutu_mcp.get_rail_seatmap(s["details"],task="together",seats_together=s["count"])
+    s["groups"]=nearby_groups(raw,s["count"])
+    rows=[]
+    for i,g in enumerate(s["groups"]):
+        rows.append([btn(f"Вагон {g['car']} · {', '.join(g['seats'])}",f"rs:{key}:group:{i}")])
+    rows.append([btn("Выбрать вагон",f"rs:{key}:cars:0")])
+    text=_header(s)+("Места в одном отделении или блоке. Для сидячих вагонов возможен проход между местами." if s["groups"] else "Туту не вернул группу нужного размера в одном отделении. Выберите места отдельно.")
+    await _show(cb,s,text,rows)
+    s["ground_meta"]["message_id"]=s["message_id"]
+
+
+async def _confirm(cb,key,s,fare):
+    car=s["car"]
+    selected=s["selected"]
+    totals=common_fares(car,selected)
+    if len(selected)!=s["count"] or fare not in totals:
+        raise ValueError("Fare unavailable")
+    s["fare"]=fare
+    text=_header(s)+f"<b>Проверьте выбор</b>\nВагон {html.escape(str(car['car_number']))}\nМеста: {html.escape(', '.join(selected))}\n{FARES[fare]}\nОриентировочно {totals[fare]:.2f} ₽ за выбранные взрослые места.\nИтоговая цена в корзине. Бронь и оплата ещё не выполнены."
+    await _show(cb,s,text,[[btn("Подтвердить места и открыть Туту",f"rs:{key}:confirm:0")],[btn("Изменить места",f"rs:{key}:page:0")]])
+    s["ground_meta"]["message_id"]=s["message_id"]
+
+
+async def _checkout(cb,key,s):
+    from bot.handlers.travel import _ground_url
+    car=await _load_car(s,str(s["car"]["car_number"]))
+    selected=s["selected"]
+    fare=s.get("fare")
+    if len(selected)!=s["count"] or fare not in common_fares(car,selected):
+        s["car"]=car
+        s["selected"]=[n for n in selected if n in available_seats(car)]
+        await _seats(cb,key,s)
+        await cb.message.answer("Доступность или тариф изменились. Проверьте выбор заново.")
+        return
+    ref=s["checkout"]
+    if not all(ref.get(k) for k in ("segment_hash","offer_hash")):
+        await cb.message.answer("Туту не вернул данные для передачи выбранных мест. Оформите их вручную на сайте.")
+        return
+    result=await tutu_mcp.create_checkout_link({**ref,"car_number":str(car["car_number"]),
+                                               "seat_numbers":selected,"fare_type":fare})
+    url=_ground_url(result.get("checkout_url"))
+    if not url:
+        await cb.message.answer("Не удалось получить ссылку. Выбранные места не забронированы.")
+        return
+    await _show(cb,s,_header(s)+f"Запрошены вагон {html.escape(str(car['car_number']))}, места {html.escape(', '.join(selected))}.\nПроверьте, что Туту сохранил выбор и тариф. Оплата и ввод пассажиров — на сайте.",
+                [[InlineKeyboardButton(text="Открыть оформление на Туту",url=url)],[btn("К выбору мест",f"rs:{key}:page:0")]])
+    s["ground_meta"]["message_id"]=s["message_id"]
+
+
+@router.callback_query(F.data.startswith("rs:"))
+async def rail_action(cb):
+    parts=(cb.data or "").split(":")
+    if len(parts)!=4:
+        await cb.answer("Кнопка устарела.",show_alert=True)
+        return
+    _,key,action,arg=parts
+    s=_owned(cb,key)
+    if not s:
+        await cb.answer("Поиск недоступен. Повторите поиск.",show_alert=True)
+        return
+    if key in _active:
+        await cb.answer("Обновляю места…")
+        return
+    _active.add(key)
+    await cb.answer()
+    try:
+        if action=="cars":
+            await _cars(cb,key,s,int(arg))
+        elif action=="car":
+            s["car"]=await _load_car(s,s["cars"][int(arg)]["number"])
+            s["selected"]=[]
+            await _seats(cb,key,s)
+        elif action=="near" and 2<=s["count"]<=6:
+            await _groups(cb,key,s)
+        elif action=="group":
+            g=s["groups"][int(arg)]
+            car=await _load_car(s,g["car"])
+            s["car"]=car
+            s["selected"]=[n for n in g["seats"] if n in available_seats(car)]
+            await _seats(cb,key,s)
+        elif action=="seat":
+            nums=sorted(available_seats(s["car"]),key=lambda n:(not n.isdecimal(),int(n) if n.isdecimal() else n))
+            i=int(arg)
+            n=nums[i]
+            if n in s["selected"]:
+                s["selected"].remove(n)
+            elif len(s["selected"])<s["count"]:
+                s["selected"].append(n)
+            await _seats(cb,key,s,i//12)
+        elif action=="refresh":
+            s["car"]=await _load_car(s,str(s["car"]["car_number"]))
+            s["selected"]=[n for n in s["selected"] if n in available_seats(s["car"])]
+            await _seats(cb,key,s)
+        elif action=="page":
+            await _seats(cb,key,s,int(arg))
+        elif action=="fare":
+            await _confirm(cb,key,s,arg)
+        elif action=="confirm":
+            await _checkout(cb,key,s)
+    except Exception:
+        logger.warning("Rail selection action unavailable")
+        await cb.message.answer("Не удалось обновить места. Повторите действие или начните новый поиск.")
+    finally:
+        _active.discard(key)
