@@ -64,3 +64,25 @@ async def test_checkout_passes_exact_confirmed_selection(monkeypatch):
     monkeypatch.setattr(rail_seats.tutu_mcp,"create_checkout_link",create)
     await rail_seats._checkout(cb,"key",s)
     create.assert_awaited_once_with({**s["checkout"],"car_number":"5","seat_numbers":["2","1"],"fare_type":"REFUNDABLE"})
+
+
+@pytest.mark.asyncio
+async def test_failed_screen_update_keeps_previous_seat_selection(monkeypatch):
+    s={"car":car(),"selected":["1"],"count":2}
+    cb=SimpleNamespace(data="rs:old:seat:1",answer=AsyncMock(),message=SimpleNamespace(answer=AsyncMock()))
+    monkeypatch.setattr(rail_seats,"_owned",lambda cb,key:s)
+    monkeypatch.setattr(rail_seats,"_seats",AsyncMock(side_effect=RuntimeError("edit failed")))
+    await rail_seats.rail_action(cb)
+    assert s["selected"]==["1"]
+    assert rail_seats._seats.await_args.args[2]["selected"]==["1","2"]
+    assert "old" not in rail_seats._active
+
+
+@pytest.mark.asyncio
+async def test_failed_callback_answer_releases_active_lock(monkeypatch):
+    s={"car":car(),"selected":[],"count":2}
+    cb=SimpleNamespace(data="rs:old:seat:1",answer=AsyncMock(side_effect=RuntimeError("expired callback")),message=SimpleNamespace(answer=AsyncMock()))
+    monkeypatch.setattr(rail_seats,"_owned",lambda cb,key:s)
+    await rail_seats.rail_action(cb)
+    assert "old" not in rail_seats._active
+    assert s["selected"]==[]
