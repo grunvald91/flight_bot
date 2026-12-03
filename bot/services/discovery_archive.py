@@ -36,7 +36,7 @@ _SEGMENT_FIELDS = ("from", "to", "departure_at", "arrival_at", "flight", "carrie
 _SENSITIVE_KEYS = frozenset(("passport", "passport_number", "document", "document_number",
                              "birth_date", "first_name", "last_name", "email", "phone",
                              "contact", "passenger_name", "passenger_data"))
-_NESTED_FLIGHT_FIELDS = frozenset(("name", "city", "code", "iata", "id", "airport",
+_NESTED_FLIGHT_FIELDS = frozenset(("name", "city", "city_name", "terminal", "code", "iata", "id", "airport",
                                    "from", "to", "flights", "flight", "number",
                                    "voyage_no", "carrier", "airline", "departure_at",
                                    "arrival_at", "offer_hash", "service_class"))
