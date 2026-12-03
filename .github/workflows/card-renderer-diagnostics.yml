@@ -1,0 +1,39 @@
+name: Read-only ticket card server diagnostics
+on:
+  push:
+    branches: [diagnostics/card-renderer-20261203]
+    paths: ['.github/workflows/card-renderer-diagnostics.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect existing runtime without changing server
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          script: |
+            set -eu
+            cd /opt/flight_bot
+            echo '=== Service ==='
+            systemctl is-active flight-bot
+            systemctl show flight-bot -p User -p MemoryCurrent -p MemoryMax
+            echo '=== Resources ==='
+            free -m
+            df -h /opt/flight_bot /tmp
+            nproc
+            echo '=== Python packages ==='
+            venv/bin/python -V
+            venv/bin/python -c 'import importlib.util as u; print({x: bool(u.find_spec(x)) for x in ("playwright","jinja2","PIL")})'
+            echo '=== Browser binaries ==='
+            for b in chromium chromium-browser google-chrome; do command -v "$b" || true; done
+            echo '=== Playwright browser cache ==='
+            for d in /root/.cache/ms-playwright /ms-playwright /opt/flight_bot/.cache/ms-playwright; do if [ -d "$d" ]; then ls -1 "$d"; fi; done
+            echo '=== Font ==='
+            if command -v fc-match >/dev/null; then fc-match Inter; fc-match "DejaVu Sans"; fi
+            echo '=== OS ==='
+            grep -E '^(ID|VERSION_ID)=' /etc/os-release
