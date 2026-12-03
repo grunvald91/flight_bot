@@ -621,7 +621,8 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
                 if part.get("from") and part.get("to"):
                     label += " · " + route[:70]
                 rows.append([InlineKeyboardButton(text=label, url=url)])
-        if len(rows)==len(result["checkout_parts"]):
+        expected=checkout_ref.get("checkout_parts")
+        if len(rows)>=2 and len(rows)==len(result["checkout_parts"]) and (not isinstance(expected,list) or len(expected)==len(rows)):
             await callback.message.answer(
                 "Самостоятельная пересадка: отдельные билеты и платежи. Оформите все участки. Стыковка не защищена; проверьте багаж и время пересадки.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
