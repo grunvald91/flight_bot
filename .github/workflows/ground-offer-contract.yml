@@ -24,6 +24,19 @@ jobs:
           async def main():
               client=TutuMCPClient()
               day=(date.today()+timedelta(days=7)).isoformat()
+              first=await client.search_avia('Москва','Сочи',day,adults=1,children=1,infants=1,page_size=30)
+              second=await client.search_avia('Москва','Сочи',day,adults=1,children=1,infants=1,page_size=30)
+              matches=0
+              for offer in first.get('offers',[]):
+                  ref=offer.get('checkout_ref',{})
+                  for other in second.get('offers',[]):
+                      if ref.get('offer_hash') and ref['offer_hash']==other.get('checkout_ref',{}).get('offer_hash') and offer.get('price')==other.get('price'):
+                          matches+=1
+                          break
+              print('AVIA FAMILY',len(first.get('offers',[])),len(second.get('offers',[])),'same_hash_and_price',matches)
+              for offer in first.get('offers',[])[:1]:
+                  ref=offer.get('checkout_ref',{})
+                  print('AVIA FAMILY SHAPE',json.dumps({'party':{k:v for k,v in ref.items() if k.startswith('passengers_')},'price':offer.get('price'),'legs':offer.get('legs'),'ref_keys':list(ref)},ensure_ascii=False))
               for mode in ('bus','rail'):
                   raw=await (client.search_bus('Москва','Санкт-Петербург',day,adults=1,children=1,page_size=5) if mode=='bus' else client.search_rail('Москва','Санкт-Петербург',day,passengers=2,page_size=5))
                   rows=raw.get('offers',[])
