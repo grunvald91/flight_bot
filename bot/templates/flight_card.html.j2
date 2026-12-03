@@ -29,8 +29,8 @@
 
   /* ---------- верх: цена ---------- */
   .top { padding-top: 30px; padding-bottom: 24px; }
-  .price-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-  .price { font-size: 54px; font-weight: 750; letter-spacing: -.02em; line-height: 1; }
+  .price-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
+  .price { min-width: 0; overflow-wrap: anywhere; font-size: 54px; font-weight: 750; letter-spacing: -.02em; line-height: 1; }
   .price.unk { font-size: 32px; letter-spacing: 0; }
   .price small { font-size: .78em; font-weight: 650; margin-left: 4px; color: var(--muted); }
   .chip { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px 7px 11px; border-radius: 999px;
@@ -162,7 +162,7 @@
 {%- endmacro %}
 
 {% macro time_big(p) -%}
-{% if p.time %}<div class="time">{{ p.time }}{% if p.offset %}<sup>+{{ p.offset }}</sup>{% endif %}</div>
+{% if p.time %}<div class="time">{{ p.time }}{% if p.offset %}<sup>{{ '%+d'|format(p.offset) }}</sup>{% endif %}</div>
 {% else %}<div class="time unk">Не указано</div>{% endif %}
 {%- endmacro %}
 
@@ -203,7 +203,7 @@
 {% macro stop(p, kind) -%}
 <div class="stop {{ kind }}">
   <div class="t">
-    {% if p.time %}<div class="tm">{{ p.time }}</div>{% if p.offset %}<div class="off">+{{ p.offset }} {{ 'день' if p.offset == 1 else 'дня' if p.offset < 5 else 'дней' }}</div>{% endif %}
+    {% if p.time %}<div class="tm">{{ p.time }}</div>{% if p.offset %}<div class="off">{{ '%+d'|format(p.offset) }} {{ 'день' if p.offset|abs == 1 else 'дня' if p.offset|abs < 5 else 'дней' }}</div>{% endif %}
     {% else %}<div class="tm unk">Не указано</div>{% endif %}
   </div>
   <div class="rail"><i class="node {{ 'hollow' if kind == 'arr' else '' }}"></i></div>
@@ -300,14 +300,14 @@
   </div>
 
   <div class="fare">
-    <div><span>Класс:</span> {% if view.cabin.state == 'mixed' %}<b class="mixed">Различается по сегментам</b>{% elif view.cabin.state == 'unknown' %}Не указано{% else %}{{ view.cabin.value }}{% endif %}</div>
+    <div><span>Класс:</span> {% if view.cabin.state == 'mixed' %}<b class="mixed">{{ view.cabin.value }}</b>{% elif view.cabin.state == 'unknown' %}Не указано{% else %}{{ view.cabin.value }}{% endif %}</div>
     <div><span>Пассажиры:</span> {{ view.pax_composition }}</div>
   </div>
 
   {% if view.segment_rows %}
     {% if view.mode == 'detailed' %}
     <div class="rows">
-      <div class="rows-title">Условия различаются по сегментам</div>
+      <div class="rows-title">Условия по сегментам</div>
       {% for r in view.segment_rows %}
         <div class="srow"><div class="rt">{{ r.title }}</div>
           <div class="ri">{% for lab, c in r.items %}<span class="{{ c.state }}"><i>{{ lab }}:</i> {{ c.value }}</span>{% endfor %}</div>
@@ -315,7 +315,7 @@
       {% endfor %}
     </div>
     {% else %}
-    <div class="hint">Условия различаются по сегментам. Откройте «Подробнее».</div>
+    <div class="hint">Условия различаются или указаны не для всех сегментов. Откройте «Подробнее».</div>
     {% endif %}
   {% endif %}
 
