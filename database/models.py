@@ -1,4 +1,9 @@
-from datetime import datetime, date
+from datetime import datetime, date, timezone
+
+# Existing DateTime columns store naive UTC; preserve the database contract.
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 from sqlalchemy import (
     BigInteger, String, Integer, Float, Boolean, DateTime, Date,
     Text, JSON, LargeBinary, ForeignKey, UniqueConstraint, Index, false,
@@ -17,7 +22,7 @@ class User(Base):
     telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, nullable=False, index=True)
     username: Mapped[str | None] = mapped_column(String(255), nullable=True)
     first_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
 
     search_history: Mapped[list["SearchHistory"]] = relationship(back_populates="user", cascade="all, delete-orphan")
     favorites: Mapped[list["Favorite"]] = relationship(back_populates="user", cascade="all, delete-orphan")
@@ -36,7 +41,7 @@ class SearchHistory(Base):
     return_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     search_type: Mapped[str] = mapped_column(String(20), nullable=False)  # "route" | "cheapest"
     results_count: Mapped[int] = mapped_column(Integer, default=0)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
 
     user: Mapped["User"] = relationship(back_populates="search_history")
 
@@ -51,7 +56,7 @@ class Favorite(Base):
     price: Mapped[int | None] = mapped_column(Integer, nullable=True)
     airline: Mapped[str | None] = mapped_column(String(100), nullable=True)
     link: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
 
     user: Mapped["User"] = relationship(back_populates="favorites")
 
@@ -66,7 +71,7 @@ class PriceCache(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     cache_key: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     response_json: Mapped[dict] = mapped_column(JSON, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
@@ -86,7 +91,7 @@ class PriceSubscription(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_paused: Mapped[bool] = mapped_column(Boolean, default=False)
     notify_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="subscriptions")
@@ -101,7 +106,7 @@ class RequestLog(Base):
     first_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     request_type: Mapped[str] = mapped_column(String(50), nullable=False)  # "command" | "inline" | "callback" | "message"
     request_data: Mapped[str | None] = mapped_column(Text, nullable=True)  # текст запроса / callback_data
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, index=True)
 
 
 class UserSettings(Base):
@@ -120,8 +125,8 @@ class UserSettings(Base):
     # Настройки уведомлений
     min_price_drop: Mapped[int | None] = mapped_column(Integer, nullable=True)  # переопределяет глобальный MIN_PRICE_DROP
 
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, onupdate=_utc_now)
 
     user: Mapped["User"] = relationship(back_populates="settings")
 
@@ -145,11 +150,11 @@ class PassengerProfile(Base):
     kek_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     key_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     profile_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime,
-        default=datetime.utcnow,
-        onupdate=datetime.utcnow,
+        default=_utc_now,
+        onupdate=_utc_now,
         nullable=False,
     )
 
@@ -177,7 +182,7 @@ class PassengerWebLaunch(Base):
     booking_attempted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     booking_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
     result_encrypted: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, nullable=False)
 
 
 class TelegramInitDataReplay(Base):
@@ -185,7 +190,7 @@ class TelegramInitDataReplay(Base):
 
     init_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, nullable=False)
 
 
 Index(
@@ -204,5 +209,5 @@ class GroundSearchHistory(Base):
     transport: Mapped[str] = mapped_column(String(12), nullable=False)
     origin: Mapped[str] = mapped_column(String(120), nullable=False)
     destination: Mapped[str] = mapped_column(String(120), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utc_now, nullable=False)
     __table_args__ = (Index("ix_ground_history_owner_mode", "user_id", "transport", "created_at"),)
