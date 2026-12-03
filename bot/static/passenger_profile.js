@@ -98,10 +98,11 @@
     return groupCount()>1?Array.from($('groupPassengers').querySelectorAll('select'),s=>s.value):[$('bookingProfile').value];
   }
   function renderGroupSelectors() {
-    const box=$('groupPassengers'),count=groupCount();
+    const box=$('groupPassengers');
     const supported=context?.purpose==='booking' && context?.offer_summary?.product==='rail' && (context.offer_summary.seat_numbers?.length||0)<9;
     $('railInfantField').classList.toggle('hidden',!supported);
     if (!supported) $('railInfant').checked=false;
+    const count=groupCount();
     const previous=Array.from(box.querySelectorAll('select'),s=>s.value);
     box.textContent='';
     box.classList.toggle('hidden',count<=1);
@@ -140,7 +141,7 @@
         }
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false && !(context?.offer_summary?.product==='rail' && groupCount()>1)?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
+        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false && context?.offer_summary?.product!=='rail'?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
         groups.get(person).appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
