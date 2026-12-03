@@ -234,7 +234,8 @@ class DiscoveryArchive:
                 meta.get("kind") != "month"):
             raise ValueError("Month results require a private owner and chat")
         fields = ("origin", "destination", "price", "departure_at",
-                  "transfers", "airline", "flight_number", "duration")
+                  "transfers", "airline", "flight_number", "duration",
+                  "currency", "return_at", "return_date")
         options = []
         for row in payload.get("options") or []:
             if isinstance(row, dict):
