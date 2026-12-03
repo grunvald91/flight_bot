@@ -34,6 +34,8 @@ from bot.services.passenger_profile_store import (
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
 from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
+from bot.services.ground_booking import checked_ground_payload
+from bot.services.rail_seatmap import full_car, common_fares
 from database.database import init_db
 
 logger = logging.getLogger("passenger_web")
@@ -468,6 +470,39 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int, l
         raise HTTPException(409, "Список изменился. Откройте форму заново.") from None
 
 
+def _validate_booking_passenger(profile: dict, payload: dict) -> None:
+    if payload.get("product") not in ("rail", "bus"):
+        return _validate_air_passenger(profile, payload)
+    _validate_saved_profile(profile)
+    try:
+        ref = checked_ground_payload(payload)
+        departure = date.fromisoformat(ref["departure_at"][:10])
+        arrival = date.fromisoformat(payload["offer_summary"]["arrival_at"][:10])
+        birthday = date.fromisoformat(profile["passenger"]["birthday"])
+        expires = profile["passenger"]["document"].get("expires_at")
+        if _age_on(birthday, departure) < 18 or _document_type(profile) == "BIRTH_CERTIFICATE":
+            raise ValueError("Adult only")
+        if expires and date.fromisoformat(expires) <= max(departure, arrival):
+            raise ValueError("Document expires")
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(409, "Проверьте взрослый профиль, срок документа и дату поездки. При необходимости оформите на сайте.") from None
+
+
+async def _recheck_ground(payload: dict) -> None:
+    if payload.get("product") != "rail":
+        return
+    from decimal import Decimal
+    try:
+        ref = checked_ground_payload(payload)
+        raw = await tutu_mcp.get_rail_seatmap(payload["details_ref"], car_number=str(ref["car_number"]), view="full")
+        car = full_car(raw, str(ref["car_number"]))
+        price = common_fares(car, [str(n) for n in ref["seat_numbers"]]).get(ref["fare_type"])
+        if price is None or price != Decimal(str(payload["offer_summary"]["price_amount"])):
+            raise ValueError("Changed fare")
+    except Exception:
+        raise HTTPException(409, "Не удалось подтвердить место и тариф. Вернитесь к выбору мест и проверьте цену заново.") from None
+
+
 def _validate_air_passenger(profile: dict, payload: dict) -> None:
     _validate_saved_profile(profile)
     if _document_type(profile) == "BIRTH_CERTIFICATE":
@@ -511,6 +546,14 @@ def _safe_avia_offer(checkout_ref: dict) -> dict:
 
 
 def _booking_snapshot(profile: dict, payload: dict) -> dict:
+    if payload.get("product") in ("rail", "bus"):
+        try:
+            offer = checked_ground_payload(payload)
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(409, "Предложение устарело или неполное.") from None
+        return {"passenger": {**profile["passenger"], "voyager_type": "ADULT"},
+                "customer": dict(profile["customer"]), "offer": offer,
+                "summary": payload["offer_summary"], "product": payload["product"]}
     summary = payload.get("offer_summary") or {}
     if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None:
         raise HTTPException(409, "Не удалось подтвердить маршрут и цену. Повторите поиск.")
@@ -708,7 +751,13 @@ async def api_booking_site_link(request: Request):
         raise HTTPException(409, "Оформление уже начато. Проверьте прежнюю бронь.")
     await _require_no_previous_attempt(session)
     ref = session["payload"].get("checkout_ref") or {}
-    _safe_avia_offer(ref)
+    if session["payload"].get("product") in ("rail","bus"):
+        try:
+            ref = {"transport":session["payload"]["product"], **checked_ground_payload(session["payload"])}
+        except (ValueError,KeyError,TypeError):
+            raise HTTPException(409, "Предложение устарело.") from None
+    else:
+        _safe_avia_offer(ref)
     try:
         result = await tutu_mcp.create_checkout_link(ref)
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
@@ -732,9 +781,10 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     if data.expected_version != profile_version:
         raise HTTPException(409, "Список изменился. Откройте форму заново.")
     profile = _selected_profile(collection, data.profile_id)
-    _validate_air_passenger(profile, session["payload"])
+    _validate_booking_passenger(profile, session["payload"])
     snapshot = _booking_snapshot(profile, session["payload"])
     snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    await _recheck_ground(session["payload"])
     confirmation_token = secrets.token_urlsafe(32)
     prepared = await prepare_booking(
         session["launch_id"], session["telegram_id"], snapshot_hash, profile_version,
@@ -891,13 +941,14 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
     collection, profile_version = loaded
     profile = _selected_profile(collection, data.profile_id)
-    _validate_air_passenger(profile, session["payload"])
+    _validate_booking_passenger(profile, session["payload"])
     if data.reviewed_profile is not None:
         reviewed = _validated_profile(data.reviewed_profile)
         if _flatten_profile(reviewed) != _flatten_profile(profile):
             raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
     snapshot = _booking_snapshot(profile, session["payload"])
     snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    await _recheck_ground(session["payload"])
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
@@ -909,7 +960,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         result = await tutu_mcp.register_checkout_passengers(
             passengers=[snapshot["passenger"]],
             customer=snapshot["customer"],
-            avia_offer=snapshot["offer"],
+            **{f"{snapshot.get('product', 'avia')}_offer": snapshot["offer"]},
         )
         phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))
