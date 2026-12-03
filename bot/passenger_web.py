@@ -768,7 +768,10 @@ async def _recheck_group_avia(snapshot):
     summary=snapshot["summary"]
     a,c,i=avia_party_counts(ref)
     try:
-        raw=await tutu_mcp.search_avia_all(summary["from"],summary["to"],ref["departure_at"][:10],adults=a,children=c,infants=i,**({"return_date":ref["return_departure_at"][:10]} if ref.get("return_departure_at") else {}))
+        def query_place(value):
+            codes={a or b for a,b in re.findall(r"\(([A-Z]{3})\)|,\s*([A-Z]{3})(?:\s|,|$)",value)}
+            return next(iter(codes)) if len(codes)==1 else value
+        raw=await tutu_mcp.search_avia_all(query_place(summary["from"]),query_place(summary["to"]),ref["departure_at"][:10],adults=a,children=c,infants=i,**({"return_date":ref["return_departure_at"][:10]} if ref.get("return_departure_at") else {}))
         matches=[]
         for item in raw.get("offers") or []:
             candidate=item.get("checkout_ref") or {}
