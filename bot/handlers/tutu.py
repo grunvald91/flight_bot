@@ -156,12 +156,19 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     group=sum(party.values())>1
     compare_url=compare_url and not group and not return_date
     offers = _sort_offers(payload.get("offers") or [], "price")
-    if group or return_date:
-        # Never offer checkout for a mismatching party returned by the provider.
-        def matches(offer):
-            ref=offer.get("checkout_ref") or {}
-            return isinstance(ref,dict) and (ref.get("passengers_full"),ref.get("passengers_child",0),ref.get("passengers_infant",0)) == (party["adults"],party["children"],party["infants"])
-        offers=[offer for offer in offers if matches(offer)]
+    # A priced party must match the request, even if it is only one passenger.
+    from bot.services.tutu_mcp import avia_party_counts
+    def matches(offer):
+        ref=offer.get("checkout_ref") or {}
+        if not ref:
+            return not group and not return_date
+        try:
+            if (group or return_date) and "passengers_full" not in ref:
+                return False
+            return avia_party_counts(ref)==(party["adults"],party["children"],party["infants"])
+        except (ValueError,TypeError):
+            return False
+    offers=[offer for offer in offers if matches(offer)]
     if return_date:
         offers=[offer for offer in offers if str((offer.get("checkout_ref") or {}).get("return_departure_at") or "")[:10]==return_date and len(offer.get("legs") or [])>=2]
     meta = payload.get("meta") or {}
@@ -414,7 +421,7 @@ def _supports_saved_checkout(offer: dict) -> bool:
             return False
         if ref.get("return_departure_at") and summary.get("return_departure_at")!=ref["return_departure_at"]:
             return False
-        complex_trip=bool(ref.get("return_departure_at") or ref.get("is_multi_pnr") or ref.get("checkout_parts"))
+        complex_trip=bool(ref.get("return_departure_at") or ref.get("is_multi_pnr") or ref.get("checkout_parts") or summary.get("self_transfer"))
         if (sum(counts)>1 or complex_trip) and (summary.get("price_currency")!="RUB" or not math.isfinite(float(summary.get("price_amount"))) or not 0<float(summary["price_amount"])<=10_000_000 or isinstance(summary.get("price_amount"),bool)):
             return False
         if not all(ref.get(key) for key in ("offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at")):
@@ -609,11 +616,14 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
         for part in result["checkout_parts"]:
             url = _ground_url(part.get("checkout_url"))
             if url:
-                label = f"Билет {part.get('ticket', len(rows) + 1)} из {part.get('of', '?')}"
+                label = f"Билет {part.get('ticket', len(rows) + 1)} из {part.get('of', len(result['checkout_parts']))}"
+                route = " → ".join(str(part.get(k) or "").strip() for k in ("from","to"))
+                if part.get("from") and part.get("to"):
+                    label += " · " + route[:70]
                 rows.append([InlineKeyboardButton(text=label, url=url)])
-        if rows:
+        if len(rows)==len(result["checkout_parts"]):
             await callback.message.answer(
-                "Маршрут оформляется отдельными билетами и отдельными платежами:",
+                "Самостоятельная пересадка: отдельные билеты и платежи. Оформите все участки. Стыковка не защищена; проверьте багаж и время пересадки.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
             )
             return
@@ -725,7 +735,7 @@ def _booking_summary(offer: dict) -> dict:
         "arrival_at": offer.get("arrival_at"),
         "return_departure_at":checkout_ref.get("return_departure_at"),
         "return_arrival_at":last_leg.get("arrival_at") if round_trip else None,
-        "self_transfer":bool(checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or offer.get("has_self_transfer")),
+        "self_transfer":bool(checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or offer.get("has_self_transfer") or offer.get("is_multi_pnr")),
         "fare_conditions": _stable_fare_conditions(conditions),
         "domestic_ru": _domestic_avia_segments(segments),
         "price_amount": price.get("amount"),
@@ -970,7 +980,7 @@ def _domestic_avia_segments(segments):
 
 def _complex_offer(offer):
     ref=offer.get("checkout_ref") or {}
-    return bool(ref.get("return_departure_at") or ref.get("is_round_trip") or ref.get("is_multi_pnr") or ref.get("checkout_parts") or offer.get("has_self_transfer"))
+    return bool(ref.get("return_departure_at") or ref.get("is_round_trip") or ref.get("is_multi_pnr") or ref.get("checkout_parts") or offer.get("has_self_transfer") or offer.get("is_multi_pnr") or (offer.get("booking_summary") or {}).get("self_transfer"))
 
 
 def _format_complex_offer(offer):
