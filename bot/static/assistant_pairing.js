@@ -1,5 +1,6 @@
 "use strict";
-const status = document.getElementById("status");
+const statusNode = document.getElementById("status");
+const searchSection = document.getElementById("flight-search");
 const pair = document.getElementById("pair");
 const telegram = document.getElementById("telegram");
 async function refresh() {
@@ -7,16 +8,17 @@ async function refresh() {
         const res = await fetch("/api/assistant/status", {cache: "no-store"});
         if (!res.ok) throw new Error();
         const {connected} = await res.json();
+        searchSection.hidden = !connected;
         if (connected) {
-            status.textContent = "Подключено.";
+            statusNode.textContent = "Подключено.";
             telegram.hidden = true;
             pair.disabled = true;
         } else if (telegram.hidden) {
-            status.textContent = "Браузер пока не подключён.";
+            statusNode.textContent = "Браузер пока не подключён.";
             pair.disabled = false;
         }
     } catch {
-        status.textContent = "Не удалось проверить подключение.";
+        statusNode.textContent = "Не удалось проверить подключение.";
         pair.disabled = true;
     }
 }
@@ -33,12 +35,54 @@ pair.addEventListener("click", async () => {
         if (url.origin !== "https://t.me" || !/^\d{6}$/.test(data.code)) throw new Error();
         telegram.href = url.href;
         telegram.hidden = false;
-        status.textContent = "Код для сверки в Telegram: " + data.code;
+        statusNode.textContent = "Код для сверки в Telegram: " + data.code;
     } catch {
-        status.textContent = "Не удалось начать подключение. Проверьте подключение и повторите.";
+        statusNode.textContent = "Не удалось начать подключение. Проверьте подключение и повторите.";
     } finally {
         pair.disabled = false;
     }
 });
 document.getElementById("check").addEventListener("click", refresh);
 refresh();
+
+const flightForm = document.getElementById("flight-form");
+const flightStatus = document.getElementById("flight-status");
+const flightQuotes = document.getElementById("flight-quotes");
+const flightButton = document.getElementById("search-flights");
+flightForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    flightButton.disabled = true;
+    flightQuotes.replaceChildren();
+    flightStatus.textContent = "Ищу рейсы на Туту…";
+    try {
+        const input = Object.fromEntries(new FormData(flightForm));
+        const res = await fetch("/api/assistant/flight-search", {
+            method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(input),
+        });
+        if (res.status === 401) {
+            flightStatus.textContent = "Доступ истёк. Подключите браузер заново.";
+            await refresh();
+            return;
+        }
+        if (!res.ok) {
+            flightStatus.textContent = res.status === 422 ? "Проверьте города и дату." :
+                res.status === 429 ? "Слишком много запросов. Подождите минуту." : "Поиск сейчас недоступен.";
+            return;
+        }
+        const {quotes} = await res.json();
+        flightStatus.textContent = quotes.length ? "Цены на момент поиска; предложения действуют недолго." :
+            "В этой выдаче нет рейсов, доступных для оформления через помощника.";
+        for (const q of quotes) {
+            const row = document.createElement("li");
+            row.dataset.quoteId = q.quote_id;
+            row.textContent = q.from + " → " + q.to + ", " + q.departure_at +
+                ", " + q.segments.map((seg) => seg.flight).join(" / ") +
+                ", " + q.price_amount + " " + q.price_currency;
+            flightQuotes.append(row);
+        }
+    } catch {
+        flightStatus.textContent = "Не удалось получить предложения.";
+    } finally {
+        flightButton.disabled = false;
+    }
+});

@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from bot.config import BOT_TOKEN, PASSENGER_WEBAPP_URL
 from bot.services.passenger_crypto import ProfileCrypto
@@ -36,6 +36,7 @@ from bot.services.telegram_web_auth import validate_telegram_init_data
 from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
 from database.database import async_session_maker, init_db
 from bot.services.assistant_pairing import AssistantPairing, GRANT_TTL, pairing_bot_username
+from bot.services.assistant_quotes import AssistantQuotes
 
 logger = logging.getLogger("passenger_web")
 EXPECTED_ORIGIN = f"{urlparse(PASSENGER_WEBAPP_URL).scheme}://{urlparse(PASSENGER_WEBAPP_URL).netloc}"
@@ -216,6 +217,8 @@ def _rate_limit(key: str, limit: int = 20) -> None:
 
 async def _session(request: Request, *, csrf: bool = False, rate_limit: bool = False) -> dict:
     raw_session = request.cookies.get(COOKIE_NAME, "")
+    if not raw_session:
+        raise HTTPException(401, "Сессия истекла. Откройте форму заново из бота.")
     raw_csrf = request.headers.get("x-csrf-token", "") if csrf else None
     session = await authenticate_web_session(raw_session, raw_csrf)
     if not session:
@@ -575,6 +578,7 @@ async def telegram_web_app_js() -> FileResponse:
 
 
 assistant_pairing = AssistantPairing(async_session_maker)
+assistant_quotes = AssistantQuotes(async_session_maker, tutu_mcp.search_avia)
 ASSISTANT_COOKIE = "__Host-aticket_assistant_checkout"
 
 
@@ -621,6 +625,37 @@ async def assistant_pair_status(request: Request):
     _enabled_pairing_bot()
     owner = await assistant_pairing.owner_for_checkout(request.cookies.get(ASSISTANT_COOKIE, ""))
     return {"connected": owner is not None}
+
+
+class AssistantFlightSearch(BaseModel):
+    # No offer, price, owner, or passport field can be supplied by the browser.
+    model_config = ConfigDict(extra="forbid")
+    origin: str = Field(min_length=2, max_length=70)
+    destination: str = Field(min_length=2, max_length=70)
+    departure_date: str = Field(min_length=10, max_length=10)
+
+
+@app.post("/api/assistant/flight-search")
+async def assistant_search_flights(data: AssistantFlightSearch, request: Request):
+    _enabled_pairing_bot()
+    cookie = request.cookies.get(ASSISTANT_COOKIE, "")
+    owner = await assistant_pairing.owner_for_checkout(cookie)
+    if owner is None:
+        raise HTTPException(401, "Сначала подключите браузер")
+    _rate_limit(f"assistant-search-owner:{owner}", 6)
+    try:
+        quotes = await asyncio.wait_for(
+            assistant_quotes.search(cookie, data.origin, data.destination, data.departure_date),
+            timeout=30,
+        )
+    except PermissionError:
+        raise HTTPException(401, "Доступ отозван или истёк") from None
+    except ValueError:
+        raise HTTPException(422, "Проверьте аэропорты, города и дату") from None
+    except Exception:
+        logger.warning("Assistant flight search failed; details suppressed")
+        raise HTTPException(502, "Не удалось получить предложения Туту") from None
+    return {"quotes": quotes}
 
 
 @app.post("/api/session/exchange")
@@ -1000,4 +1035,3 @@ if __name__ == "__main__":
         access_log=False,
         log_level="warning",
     )
-

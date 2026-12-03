@@ -219,3 +219,14 @@ class AssistantBrowserGrant(Base):
     scope: Mapped[str] = mapped_column(String(40), nullable=False, default="prepare_passenger_checkout")
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
 
+
+
+class AssistantFlightQuote(Base):
+    """Server-sourced flight selection, with no passenger data."""
+    __tablename__ = "assistant_flight_quotes"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    browser_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
