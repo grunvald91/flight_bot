@@ -111,6 +111,7 @@ class TutuMCPClient:
         page: int = 1,
         children: int = 0,
         infants: int = 0,
+        return_date: str | None = None,
     ) -> dict:
         return await self._call(
             "search_avia",
@@ -118,6 +119,7 @@ class TutuMCPClient:
                 "origin": origin,
                 "destination": destination,
                 "departure_date": departure_date,
+                **({"return_date":return_date} if return_date else {}),
                 "adults": adults,
                 "children": children,
                 "infants": infants,
@@ -138,6 +140,7 @@ class TutuMCPClient:
         adults: int = 1,
         children: int = 0,
         infants: int = 0,
+        return_date: str | None = None,
     ) -> dict:
         """Load every page exposed by the provider, without a cheaper-first cutoff."""
         combined: list[dict] = []
@@ -152,6 +155,7 @@ class TutuMCPClient:
                 departure_date=departure_date,
                 adults=adults,
                 **({"children":children,"infants":infants} if children or infants else {}),
+                **({"return_date":return_date} if return_date else {}),
                 page_size=30,
                 page=page,
             )
@@ -309,6 +313,35 @@ class TutuMCPClient:
             },
         )
 
+    async def get_rail_details(self, details_ref: dict) -> dict:
+        if not isinstance(details_ref, dict) or not details_ref:
+            raise ValueError("Rail details_ref required")
+        return await self._call("get_offer_details", {
+            "product_type": "rail", "details_ref": dict(details_ref),
+        })
+
+    async def get_rail_seatmap(
+        self, details_ref: dict, *, car_number: str | None = None,
+        view: str = "compact", task: str | None = None, seats_together: int = 2,
+    ) -> dict:
+        required = ("departure_station_code", "arrival_station_code", "departure_at", "train_number")
+        if not isinstance(details_ref, dict) or any(not details_ref.get(k) for k in required):
+            raise ValueError("Incomplete rail details_ref")
+        if view not in ("compact", "full") or task not in (None, "summary", "together", "far_from_wc", "female"):
+            raise ValueError("Invalid rail seatmap options")
+        if task == "together" and (type(seats_together) is not int or not 2 <= seats_together <= 6):
+            raise ValueError("Together requires 2–6 passengers")
+        args = {"details_ref": dict(details_ref), "view": view}
+        if car_number is not None:
+            if not isinstance(car_number, str) or not car_number.strip():
+                raise ValueError("Invalid car number")
+            args["car_number"] = car_number
+        if task is not None:
+            args["task"] = task
+        if task == "together":
+            args["seats_together"] = seats_together
+        return await self._call("get_rail_seatmap", args)
+
     async def create_checkout_link(self, checkout_ref: dict) -> dict:
         return await self._call("create_checkout_link", dict(checkout_ref))
 
@@ -319,15 +352,15 @@ class TutuMCPClient:
         customer: dict,
         avia_offer: dict | None = None,
         rail_offer: dict | None = None,
+        bus_offer: dict | None = None,
     ) -> dict:
-        """Create an unpaid order or hold after a separate private confirmation."""
-        if (avia_offer is None) == (rail_offer is None):
-            raise CheckoutNotSent("Exactly one transport must be selected")
-        key, offer = ("avia_offer", avia_offer) if avia_offer is not None else ("rail_offer", rail_offer)
-        return await self._call(
-            "register_checkout_passengers",
-            {"passengers": passengers, "customer": customer, key: offer},
-        )
+        """Invoke exactly one explicitly confirmed offer; never automatically retry."""
+        sources = {k:v for k,v in (("avia_offer",avia_offer),("rail_offer",rail_offer),("bus_offer",bus_offer)) if v is not None}
+        if len(sources) != 1 or not all(isinstance(v,dict) and v for v in sources.values()):
+            raise CheckoutNotSent("invalid_offer_source")
+        return await self._call("register_checkout_passengers", {
+            "passengers": passengers, "customer": customer, **sources,
+        })
 
 
 class CheckoutRefCache:
@@ -393,3 +426,15 @@ tutu_mcp = TutuMCPClient()
 tutu_checkout_cache = CheckoutRefCache()
 tutu_search_cache = SearchResultCache()
 passenger_booking_cache = SearchResultCache(ttl_seconds=1800)
+
+
+def avia_party_counts(ref):
+    """Provider-priced passenger slots, never coerce booleans or strings."""
+    if not isinstance(ref,dict):
+        raise ValueError("Invalid avia reference")
+    counts=tuple(ref.get(k,default) for k,default in (
+        ("passengers_full",1),("passengers_child",0),("passengers_infant",0)))
+    a,c,i=counts
+    if any(type(n) is not int or n<0 for n in counts) or a<1 or i>a or sum(counts)>9:
+        raise ValueError("Invalid avia passenger composition")
+    return counts

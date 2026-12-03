@@ -183,7 +183,7 @@ def test_user_guide_matches_in_bot_guide_and_is_accessible():
         f"## {heading}\n\n{body}\n" for heading, body in GUIDE_SECTIONS
     )
     assert (Path(__file__).resolve().parents[1] / "USER_GUIDE.md").read_text(encoding="utf-8") == expected
-    assert any(button.text == "📖 Инструкция" for row in more_menu_keyboard().keyboard for button in row)
+    assert any(button.text == "📖 Помощь" for row in more_menu_keyboard().keyboard for button in row)
     assert all(len(heading) + len(body) < 4000 for heading, body in GUIDE_SECTIONS)
 
 
@@ -200,8 +200,8 @@ async def test_home_opens_full_menu():
     from aiogram.types import ReplyKeyboardMarkup
     assert isinstance(markup, ReplyKeyboardMarkup)
     labels = {button.text for row in markup.keyboard for button in row}
-    assert labels == {"🔍 Найти билеты", "🚦 Сравнить транспорт", "🔥 Дешёвые билеты", "🧭 Поездка целиком", "⭐ Избранное", "☰ Ещё"}
-    assert len(markup.keyboard) == 3
+    assert labels == {"🔍 Найти билеты", "🚦 Сравнить транспорт", "🔥 Дешёвые билеты", "☰ Ещё"}
+    assert len(markup.keyboard) == 2
 
 
 @pytest.mark.asyncio
@@ -278,9 +278,10 @@ async def test_back_keeps_entered_data():
 
 def test_section_keyboards_are_compact():
     from bot.keyboards.common_kb import cheap_menu_keyboard, trip_menu_keyboard, more_menu_keyboard, search_input_keyboard
-    assert len(cheap_menu_keyboard().keyboard) == 2
+    assert len(cheap_menu_keyboard().keyboard) == 3
     assert len(trip_menu_keyboard().keyboard) == 2
-    assert len(more_menu_keyboard().keyboard) == 5
+    assert len(more_menu_keyboard().keyboard) == 6
+    assert max(map(len, more_menu_keyboard().keyboard)) == 2
     assert len(search_input_keyboard().keyboard) == 1
 
 

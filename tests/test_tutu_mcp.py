@@ -45,9 +45,9 @@ class TutuMCPTests(unittest.TestCase):
 
     def test_sort_modes_and_carousel_callbacks(self):
         offers = [
-            {"offer_id": "exp-direct", "price": {"amount": 200}, "legs": [{"segments": [{}]}]},
-            {"offer_id": "cheap-stop", "price": {"amount": 100}, "legs": [{"segments": [{}, {}]}]},
-            {"offer_id": "cheap-direct", "price": {"amount": 100}, "legs": [{"segments": [{}]}]},
+            {"offer_id": "exp-direct", "price": {"amount": 200}, "legs": [{"segments": [{"voyage_no":"TEST1"}]}]},
+            {"offer_id": "cheap-stop", "price": {"amount": 100}, "legs": [{"segments": [{"voyage_no":"TEST1"}, {"voyage_no":"TEST2"}]}]},
+            {"offer_id": "cheap-direct", "price": {"amount": 100}, "legs": [{"segments": [{"voyage_no":"TEST1"}]}]},
         ]
         self.assertEqual(
             [x["offer_id"] for x in _sort_offers(offers, "price")],
@@ -116,7 +116,7 @@ def test_registration_preflight_never_calls_write_on_invalid_schema():
         with patch.object(module, "streamable_http_client", transport), patch.object(module, "ClientSession", client):
             with pytest.raises(module.CheckoutNotSent):
                 asyncio.run(module.TutuMCPClient().register_checkout_passengers(
-                    passengers=[], customer={}, avia_offer={}))
+                    passengers=[], customer={}, avia_offer={"offer_hash":"synthetic"}))
         session.call_tool.assert_not_awaited()
 
 
@@ -141,7 +141,7 @@ def test_registration_post_invocation_error_is_not_definite():
     with patch.object(module, "streamable_http_client", transport), patch.object(module, "ClientSession", client):
         with pytest.raises(RuntimeError) as error:
             asyncio.run(module.TutuMCPClient().register_checkout_passengers(
-                passengers=[], customer={}, avia_offer={}))
+                passengers=[], customer={}, avia_offer={"offer_hash":"synthetic"}))
         assert not isinstance(error.value, module.CheckoutNotSent)
     session.call_tool.assert_awaited_once()
 

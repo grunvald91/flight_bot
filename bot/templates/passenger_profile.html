@@ -26,17 +26,20 @@
     <div id="partyStatus" class="status" role="status"></div>
   </section>
   <section id="bookingCard" class="card hidden">
-    <h2>Проверка перед созданием неоплаченной брони</h2>
-    <div class="notice">Данные выбранного пассажира подставляются автоматически. Проверьте документ, контакты, маршрут и цену. После подтверждения Туту создаст одну неоплаченную бронь. Автоматических повторов нет.</div>
+    <h2>Проверка перед оформлением</h2>
+    <div class="notice">Данные выбранных пассажиров подставляются автоматически. Проверьте документ, контакты, маршрут и цену. После подтверждения данные передаются в Туту для оформления без оплаты. Для поезда выбранное место может быть удержано перевозчиком. Автоматических повторов нет.</div>
     <div id="tripSummary" class="summary"></div>
     <div id="bookingDetails" class="booking-details">
     <h2>Пассажир и получатель билета</h2>
     <label id="bookingProfileField">Пассажир<select id="bookingProfile"></select></label>
+    <label id="railInfantField" class="check hidden"><input type="checkbox" id="railInfant"> <span>Добавить ребёнка без отдельного места (возраст и бесплатный тариф проверяются)</span></label>
+    <div id="groupPassengers" class="hidden"></div>
+    <label id="birthCitizenshipField" class="check hidden"><input id="birthCitizenship" type="checkbox"><span>Если выбран ребёнок по свидетельству о рождении, подтверждаю его гражданство РФ. Для такого документа нужны внутренний маршрут и возраст младше 14 лет.</span></label>
     <button id="reviewProfile" class="secondary" type="button">Показать данные для сверки</button>
     <button id="editBookingProfile" class="secondary" type="button">Изменить или добавить пассажира</button>
     <div id="passengerSummary" class="summary"></div>
-    <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Я сверил полные паспортные и контактные данные, маршрут, рейс, класс и цену. Разрешаю передать данные в Туту и создать одну неоплаченную бронь.</span></label>
-    <button id="bookingBtn" class="primary" type="button" disabled>Подтвердить и создать бронь</button>
+    <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Я сверил полные паспортные и контактные данные, маршрут, рейс или поезд, место и тариф (если выбраны), стоимость и получателя билета. Разрешаю передать данные в Туту для оформления без оплаты.</span></label>
+    <button id="bookingBtn" class="primary" type="button" disabled>Подтвердить и получить ссылку оплаты</button>
     </div>
     <div id="bookingStatus" class="status" role="status"></div>
     <div id="recoveryBox" class="hidden">
@@ -49,6 +52,7 @@
     </div>
     <button id="ordinaryCheckout" class="secondary" type="button">Оформить на сайте без подстановки</button>
     <a id="ordinaryLink" class="pay hidden" rel="noreferrer noopener">Открыть оформление на Туту</a>
+    <div id="ordinaryParts" class="hidden"></div>
     <div id="paymentBox" class="hidden">
       <div class="notice">Ссылка одноразовая и обычно действует около часа. Не пересылайте её и открывайте только самостоятельно. Если ссылка истекла, не создавайте новую бронь без проверки статуса предыдущей.</div>
       <a id="payLink" class="pay" rel="noreferrer noopener">Перейти к оплате на Туту</a>
@@ -75,7 +79,7 @@
         <label><span id="lastNameLabel">Фамилия латиницей</span><input name="last_name" required minlength="2" maxlength="60" autocomplete="off"></label>
         <label class="full"><span id="middleNameLabel">Отчество латиницей, если есть</span><input name="middle_name" maxlength="60" autocomplete="off"></label>
         <div id="aviaNameFields" class="full hidden">
-          <p class="muted">Для авиабилетов может потребоваться латиница даже с российским документом. Укажите точное написание, допустимое перевозчиком. Не угадывайте транслитерацию. Для хранения документа эти поля необязательны. Групповое оформление детей будет подключено отдельно.</p>
+          <p class="muted">Для авиабилетов может потребоваться латиница даже с российским документом. Укажите точное написание, допустимое перевозчиком. Не угадывайте транслитерацию. Для хранения документа эти поля необязательны. Для поезда с отдельным местом детский тариф рассчитывается по выбранному пассажиру; для остальных сценариев проверьте доступность оформления.</p>
           <div class="grid">
             <label>Имя для авиабилета<input name="avia_first_name" maxlength="60" autocomplete="off"></label>
             <label>Фамилия для авиабилета<input name="avia_last_name" maxlength="60" autocomplete="off"></label>
@@ -85,7 +89,7 @@
         <label>Дата рождения<input name="birthday" type="date" required autocomplete="off"></label>
         <label>Пол<select name="sex" required><option value="">Выберите</option><option value="MALE">Мужской</option><option value="FEMALE">Женский</option></select></label>
         <label><span id="documentLabel">Номер документа</span><input name="document_number" required maxlength="30" autocomplete="off"></label>
-        <p id="birthCertificateHint" class="full muted hidden">Введите римские цифры латинскими буквами, две русские буквы серии и шесть цифр номера, например II-МЮ-123456. Для зарубежной поездки ребёнка обычно требуется загранпаспорт; проверьте требования маршрута. Свидетельство можно сохранить уже сейчас, автоматическое оформление детей пока не подключено.</p>
+        <p id="birthCertificateHint" class="full muted hidden">Введите римские цифры латинскими буквами, две русские буквы серии и шесть цифр номера, например II-МЮ-123456. Для зарубежной поездки ребёнка обычно требуется загранпаспорт; проверьте требования маршрута. Свидетельство можно использовать для поддерживаемых поездок по России, включая внутренние авиарейсы для граждан РФ младше 14 лет. Для других поездок проверьте требования перевозчика на Туту.</p>
         <label id="expiryField">Действует до<input name="expires_at" type="date" required autocomplete="off"></label>
         <label>Email получателя билета (для ребёнка — взрослого)<input name="email" type="email" required maxlength="254" autocomplete="off"></label>
         <label class="full">Телефон получателя билета (для ребёнка — взрослого)<input name="phone" type="tel" required maxlength="20" placeholder="+79991234567" autocomplete="off"></label>

@@ -225,7 +225,7 @@ async def _run_browse(
     direct_only = await load_direct_only(owner_id)
     # Beta/10.4 HTML bubbles are opt-in. Always leave a functional text fallback
     # for clients that do not support the widget media type.
-    if await send_browse_widget(message.bot, message.chat.id, key, payload, direct_only):
+    if widget_enabled() and await send_browse_widget(message.bot, message.chat.id, key, payload, direct_only):
         await progress.edit_text(
             "⚡ Направления найдены. Интерактивная карточка отправлена ниже.\n"
             "Если ваш Telegram её не отображает, откройте обычный список:",

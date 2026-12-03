@@ -26,18 +26,18 @@ def test_archive_survives_new_instance_without_checkout_capability(tmp_path):
     result = reopened.get("opaque-key")
     assert result["offers"][0]["price"]["amount"] == 4000
     assert result["meta"]["unverified"] == 7
-    assert "checkout_ref" not in str(result)
+    assert result["offers"][0]["checkout_ref"] == {}
     assert "SECRET_REFERENCE" not in db.read_bytes().decode("utf-8", errors="ignore")
     assert "NESTED_SECRET" not in db.read_bytes().decode("utf-8", errors="ignore")
     assert "DEEP_SECRET" not in db.read_bytes().decode("utf-8", errors="ignore")
     assert "DEEP_REFERENCE" not in db.read_bytes().decode("utf-8", errors="ignore")
 
 
-def test_archive_expires_from_original_write_not_process_restart(tmp_path):
+def test_archive_keeps_display_snapshot_after_original_ttl(tmp_path):
     db = tmp_path / "results.sqlite3"
     DiscoveryArchive(db, ttl_seconds=86400, clock=lambda: 1000.0).put("key", _payload())
     assert DiscoveryArchive(db, ttl_seconds=86400, clock=lambda: 1000.0 + 86399).get("key")
-    assert DiscoveryArchive(db, ttl_seconds=86400, clock=lambda: 1000.0 + 86401).get("key") is None
+    assert DiscoveryArchive(db, ttl_seconds=86400, clock=lambda: 1000.0 + 86401).get("key") is not None
 
 
 def test_archive_rejects_invalid_key_without_touching_storage(tmp_path):

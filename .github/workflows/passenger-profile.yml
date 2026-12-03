@@ -12,6 +12,8 @@ on:
       - 'bot/services/assistant*.py'
       - 'bot/services/telegram_web_auth.py'
       - 'bot/services/tutu_mcp.py'
+      - 'bot/services/ground_booking.py'
+      - 'bot/services/rail_seatmap.py'
       - 'bot/services/privacy.py'
       - 'bot/static/**'
       - 'bot/templates/passenger_profile.html'
@@ -37,6 +39,8 @@ on:
       - 'bot/templates/assistant_*.html'
       - 'bot/services/telegram_web_auth.py'
       - 'bot/services/tutu_mcp.py'
+      - 'bot/services/ground_booking.py'
+      - 'bot/services/rail_seatmap.py'
       - 'bot/services/privacy.py'
       - 'bot/static/**'
       - 'bot/templates/passenger_profile.html'
@@ -46,7 +50,7 @@ permissions:
   contents: read
 
 env:
-  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_privacy.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html,bot/templates/passenger_privacy.html,bot/handlers/common.py,bot/handlers/settings.py,bot/services/assistant_pairing.py,bot/services/assistant_quotes.py,bot/services/assistant_rail.py,bot/services/assistant_booking.py,bot/static/assistant_pairing.js,bot/static/assistant_owner_review.js,bot/static/assistant_owner_review.css,bot/templates/assistant_pairing.html,bot/templates/assistant_owner_review.html,database/models.py"
+  PROFILE_FILES: "bot/passenger_web.py,bot/handlers/profile.py,bot/services/passenger_crypto.py,bot/services/passenger_profile_store.py,bot/services/telegram_web_auth.py,bot/services/tutu_mcp.py,bot/services/ground_booking.py,bot/services/rail_seatmap.py,bot/services/privacy.py,bot/static/passenger_profile.css,bot/static/passenger_profile.js,bot/static/telegram-web-app.js,bot/templates/passenger_profile.html,bot/static/passenger_privacy.css,bot/templates/passenger_privacy.html,bot/handlers/common.py,bot/handlers/settings.py,bot/services/assistant_pairing.py,bot/services/assistant_quotes.py,bot/services/assistant_rail.py,bot/services/assistant_booking.py,bot/static/assistant_pairing.js,bot/static/assistant_owner_review.js,bot/static/assistant_owner_review.css,bot/templates/assistant_pairing.html,bot/templates/assistant_owner_review.html,database/models.py"
 
 jobs:
   test:
@@ -87,7 +91,7 @@ jobs:
           node --check bot/static/assistant_pairing.js
           node --check bot/static/assistant_owner_review.js
           node --test tests/test_assistant_pairing_ui.js
-          pytest -q tests/test_passenger_profile.py tests/test_profile_callback.py tests/test_profile_crypto_v3.py tests/test_web_security.py tests/test_tutu_mcp.py tests/test_saved_passenger_checkout.py tests/test_assistant_pairing.py tests/test_assistant_quotes.py tests/test_assistant_web.py tests/test_assistant_checkout.py tests/test_assistant_rail.py
+          pytest -q tests/test_passenger_profile.py tests/test_profile_callback.py tests/test_profile_crypto_v3.py tests/test_web_security.py tests/test_tutu_mcp.py tests/test_saved_passenger_checkout.py tests/test_assistant_pairing.py tests/test_assistant_quotes.py tests/test_assistant_web.py tests/test_assistant_checkout.py tests/test_assistant_rail.py tests/test_ground_booking.py
 
   owner-review-browser:
     if: github.event_name == 'pull_request'

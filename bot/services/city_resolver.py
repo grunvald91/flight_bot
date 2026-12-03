@@ -31,6 +31,7 @@ class CityResolver:
         self.iata_to_name: dict[str, str] = {}
         self.iata_to_country: dict[str, str] = {}
         self.airports: dict[str, str] = {}
+        self.airport_countries: dict[str,str] = {}
         self.airlines: dict[str, str] = {}
         self.aliases: dict[str, str] = {}
 
@@ -43,6 +44,12 @@ class CityResolver:
             await self._load_from_file(cities_file, "cities")
         else:
             await self._fetch_and_save("cities")
+
+        airports_file = DATA_DIR / "airports.json"
+        if airports_file.exists():
+            await self._load_from_file(airports_file,"airports")
+        else:
+            await self._fetch_and_save("airports")
 
         if airlines_file.exists():
             await self._load_from_file(airlines_file, "airlines")
@@ -62,6 +69,7 @@ class CityResolver:
     async def _fetch_and_save(self, data_type: str):
         url_map = {
             "cities": f"{TRAVELPAYOUTS_BASE_URL}/data/ru/cities.json",
+            "airports": f"{TRAVELPAYOUTS_BASE_URL}/data/ru/airports.json",
             "airlines": f"{TRAVELPAYOUTS_BASE_URL}/data/ru/airlines.json",
         }
         url = url_map.get(data_type)
@@ -144,6 +152,12 @@ class CityResolver:
 
             self._refresh_aliases()
 
+        elif data_type == "airports":
+            for airport in data:
+                code=airport.get("code")
+                country=airport.get("country_code")
+                if isinstance(code,str) and re.fullmatch(r"[A-Z]{3}",code) and isinstance(country,str) and re.fullmatch(r"[A-Z]{2}",country):
+                    self.airport_countries[code]=country
         elif data_type == "airlines":
             for airline in data:
                 code = (airline.get("code") or "").strip().upper()

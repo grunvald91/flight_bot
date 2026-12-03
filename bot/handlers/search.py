@@ -250,6 +250,8 @@ _KEY = re.compile(r"[A-Za-z0-9_-]{8,24}")
 
 
 def _fare(row):
+    if str(row.get("currency") or "RUB").upper() != "RUB" or row.get("return_at") or row.get("return_date"):
+        return None
     raw = row.get("price", row.get("value"))
     if isinstance(raw, bool):
         return None
@@ -333,21 +335,21 @@ def _list_card(key, payload, mode="a", sort="p", page=0):
     meta = payload["meta"]
     tickets = payload["options"]
     today = date.today().isoformat()
-    visible = [(i, r) for i, r in enumerate(tickets)
-        if (_day(r.get("departure_at")) or "") >= today
-        and (mode == "a" or (mode == "d" and _stops(r) == 0)
-        or (mode == "c" and _stops(r) is not None and _stops(r) > 0))]
-    visible.sort(key=lambda pair: ((pair[1]["departure_at"], pair[1]["price"], pair[0])
-        if sort == "t" else (pair[1]["price"], pair[1]["departure_at"], pair[0])))
-    pages = max(1, (len(visible) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = max(0, min(page, pages - 1))
+    from bot.services.results_controller import order_results, result_page
+    visible = order_results(tickets,
+        include=lambda r: (_day(r.get("departure_at")) or "") >= today
+            and (mode == "a" or (mode == "d" and _stops(r) == 0)
+                 or (mode == "c" and _stops(r) is not None and _stops(r) > 0)),
+        key=lambda r: (r["departure_at"], r["price"]) if sort == "t" else (r["price"], r["departure_at"]))
+    page_view = result_page(visible, page, PAGE_SIZE)
+    page, pages = page_view.page, page_view.pages
     route = f"{_safe(meta['origin_name'])} → {_safe(meta['target_name'])}"
     day = format_date_full(meta["departure_date"]) if meta.get("departure_date") else "Любая дата"
     lines = [f"✈️ <b>{route}</b>", f"📅 {day} · {len(visible)} вар."]
     if visible:
         lines.append(f"От <b>{_money(min(r['price'] for _, r in visible))}</b> · цены Aviasales")
     lines.append("")
-    page_rows = visible[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+    page_rows = page_view.items
     for pos, (index, row) in enumerate(page_rows, page * PAGE_SIZE + 1):
         departure = format_time(row["departure_at"]) or "Время неизвестно"
         when = departure if meta.get("departure_date") else f"{format_date_short(row['departure_at'])} · {departure}"
@@ -439,8 +441,8 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
     dest_name = city_resolver.get_city_name(destination)
     header = f"🔎 Ищу билеты {_safe(origin_name)} → {_safe(dest_name)}…"
     if replace:
-        status = message
-        await status.edit_text(header, reply_markup=None)
+        from bot.services.ticket_presentation import replace_text
+        status = await replace_text(message, header, reply_markup=None)
     else:
         status = await message.answer(header)
     group=party is not None and sum(party.values())>1
@@ -457,25 +459,17 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
         await status.edit_text("Туту не вернул предложения на выбранную группу. Повторите поиск позже или измените состав. Цена одного взрослого вместо групповой не показана.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔍 Новый поиск",callback_data="menu:search")]]))
         return
     try:
+        from bot.services.search_orchestrator import ticket_context, indicative_flights
+        ctx = ticket_context(owner_id, message.chat.id, "avia", origin, destination, depart_date, party)
+        rows, adjacent = await indicative_flights(ctx, aviasales_api, allow_dated=bool(depart_date))
         nearby = []
-        if depart_date:
-            direct, all_rows, adjacent = await asyncio.gather(
-                aviasales_api.search_direct_on_date(origin,destination,depart_date),
-                aviasales_api.search_prices_for_dates(origin=origin,destination=destination,depart_date=depart_date,direct=False,limit=50),
-                aviasales_api.get_nearby_cheapest(origin,destination,depart_date,days=1),
-                return_exceptions=True)
-            rows = (direct if isinstance(direct,list) else []) + (all_rows if isinstance(all_rows,list) else [])
-            if isinstance(direct, Exception) and isinstance(all_rows, Exception):
-                raise RuntimeError("Both primary fare searches failed")
-            for item in (adjacent if isinstance(adjacent,list) else []):
-                if not isinstance(item,(tuple,list)) or len(item)!=2:
-                    continue
-                day,ticket=item
-                if _day(day)==day and day >= date.today().isoformat() and day != depart_date and isinstance(ticket,dict) and _fare(ticket):
-                    nearby.append({"day":day,"price":_fare(ticket)})
-            nearby = sorted({x["day"]:x for x in sorted(nearby,key=lambda x:-x["price"])}.values(),key=lambda x:x["day"])[:2]
-        else:
-            rows = await aviasales_api.search_all_options(origin=origin,destination=destination,depart_date=None)
+        for item in adjacent:
+            if not isinstance(item,(tuple,list)) or len(item)!=2:
+                continue
+            day,ticket=item
+            if _day(day)==day and day >= date.today().isoformat() and day != depart_date and isinstance(ticket,dict) and _fare(ticket):
+                nearby.append({"day":day,"price":_fare(ticket)})
+        nearby = sorted({x["day"]:x for x in sorted(nearby,key=lambda x:-x["price"])}.values(),key=lambda x:x["day"])[:2]
         tickets = _normalize(rows,origin,destination,depart_date)
         key = token_urlsafe(9)
         payload = {"meta":{"kind":"fare","owner_id":owner_id,"chat_id":message.chat.id,
@@ -486,7 +480,10 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
         text, markup = _list_card(key,payload)
         await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
         if getattr(message.chat, "type", None) == "private" and message.chat.id == owner_id:
-            await save_air_route_search(owner_id, origin, destination, depart_date, len(tickets))
+            try:
+                await save_air_route_search(owner_id, origin, destination, depart_date, len(tickets))
+            except Exception:
+                logger.warning("Could not save search history; results retained")
     except Exception:
         logger.exception("Flight search failed")
         await status.edit_text("Не удалось получить билеты. Попробуйте снова.",
@@ -536,7 +533,7 @@ async def _fare_card_action(callback: CallbackQuery):
             return
         await callback.answer()
         await _do_search(callback.message,meta["origin"],meta["destination"],day,
-            owner_id=callback.from_user.id,replace=True)
+            owner_id=callback.from_user.id,replace=True,prefer_tutu=True)
         return
     try:
         if action=="l" and len(args)==3:

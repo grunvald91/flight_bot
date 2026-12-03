@@ -314,11 +314,11 @@ async def _run_compare(
         f"🚦 Сравниваю транспорт <b>{html.escape(origin)} → {html.escape(destination)}</b> "
         f"на {_fmt_date(departure_date)}…"
     )
-    results = await asyncio.gather(
-        tutu_mcp.search_multitransport(origin, destination, departure_date, optimize_for="price"),
-        tutu_mcp.search_multitransport(origin, destination, departure_date, optimize_for="time"),
-        return_exceptions=True,
-    )
+    from bot.services.search_orchestrator import compare_transport
+    from bot.services.unified_search import SearchContext
+    ctx = SearchContext(owner_id, getattr(message.chat, "id", None), "compare", None,
+                        origin, destination, departure_day=date.fromisoformat(departure_date))
+    results = await compare_transport(ctx, tutu_mcp)
     payloads = [item for item in results if isinstance(item, dict)]
     if not payloads:
         logger.warning("Multitransport search failed: %r", results)
@@ -1080,9 +1080,14 @@ def _ground_card(key,payload):
                       f"{price:,.2f} ₽".replace(",", " ") if price % 1 else _money(price))
         lines.extend([f"<b>{i+1}. {time} · {price_text}</b>",f"{_ground_label(first.get('from') or leg_from)} → {_ground_label(last.get('to') or leg_to)}",f"{_ground_label(number)} · {carrier}",""])
         url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
+        if mode=="railway" and item.get("details_ref"):
+            rows.append([InlineKeyboardButton(text=f"{i+1}. Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
         if item.get("checkout_ref") or url:
             label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
-            rows.append([InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
+            rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
+                         InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
+        else:
+            rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}")])
     if not payload["offers"]: lines.append("В полученной выдаче нет подтверждённых вариантов для выбранного состава.")
     nav=[]
     if meta["page"]>1: nav.append(InlineKeyboardButton(text="← Назад",callback_data=f"groundpage:{key}:prev"))
@@ -1105,11 +1110,9 @@ async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page
         await status.edit_text(prompt,reply_markup=None)
     else: status=await message.answer(prompt)
     try:
-        fn={"railway":tutu_mcp.search_rail,"bus":tutu_mcp.search_bus,"etrain":tutu_mcp.search_etrain}[mode]
-        counts={}
-        if mode=="railway": counts={"passengers":party["adults"]}
-        elif mode=="bus": counts={"adults":party["adults"],"children":party["children"]}
-        raw=await fn(origin,destination,day,page=page,page_size=GROUND_PAGE_SIZE,sort=sort,**counts)
+        from bot.services.search_orchestrator import ticket_context, live_tickets
+        ctx = ticket_context(owner, getattr(message.chat, "id", None), mode, origin, destination, day, party)
+        raw = await live_tickets(ctx, tutu_mcp, page=page, page_size=GROUND_PAGE_SIZE, sort=sort)
         items=raw.get("offers")
         if not isinstance(items,list): raise ValueError("Unexpected search response")
         offers=[item for item in items if isinstance(item,dict)][:GROUND_PAGE_SIZE]
@@ -1128,7 +1131,10 @@ async def run_ground(message,mode,origin,destination,day,owner,*,edit=False,page
         text,markup=_ground_card(key,data)
         await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
         if save and message.chat.type=="private" and message.chat.id==owner:
-            await save_ground_route(owner,mode,origin,destination)
+            try:
+                await save_ground_route(owner,mode,origin,destination)
+            except Exception:
+                logger.warning("Could not save ground route history; results retained")
     except Exception:
         logger.warning("Ground search failed; details suppressed")
         await status.edit_text("Не удалось получить результаты Туту. Повторите поиск.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Новый поиск",callback_data="menu:search")]]))
@@ -1139,6 +1145,9 @@ def _owned_ground(callback,key):
     data=tutu_search_cache.get(key)
     meta=(data or {}).get("meta") or {}
     message_id=meta.get("message_id")
+    markup=getattr(callback.message,"reply_markup",None)
+    if markup is not None and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        return None
     return data if (meta.get("owner_id")==callback.from_user.id and meta.get("chat_id")==callback.message.chat.id
                     and meta.get("mode") in GROUND_MODES and
                     (message_id is None or message_id==getattr(callback.message,"message_id",None))) else None
@@ -1177,6 +1186,28 @@ async def ground_buy(callback: CallbackQuery):
         return
     item=data["offers"][int(parts[2])]
     await callback.answer()
+    if data["meta"]["mode"]=="bus" and (data["meta"].get("party") or {}).get("children",0)==0:
+        try:
+            from bot.services.ground_booking import bus_payload
+            from bot.services.passenger_profile_store import create_web_launch
+            from bot.config import PASSENGER_WEBAPP_URL
+            from aiogram.types import WebAppInfo
+            from urllib.parse import quote
+            payload=bus_payload(item,data["meta"])
+            token=await create_web_launch(callback.from_user.id,"booking",payload=payload)
+            await callback.message.answer(
+                "Проверьте пассажиров и рейс в защищённой форме. Автооформление автобуса не выбирает конкретное место; для выбора места откройте сайт Туту.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="Оформить с профилем",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={quote(token,safe='')}"))],
+                    [InlineKeyboardButton(text="Оформить на сайте",callback_data=f"groundsite:{parts[1]}:{parts[2]}")],
+                ]))
+            return
+        except Exception:
+            logger.warning("Bus profile launch unavailable; site fallback retained")
+    await _ground_site_link(callback,data,item)
+
+
+async def _ground_site_link(callback,data,item):
     url=_ground_url(item.get("checkout_url"))
     if not url and isinstance(item.get("checkout_ref"),dict) and item["checkout_ref"]:
         try:
@@ -1189,7 +1220,21 @@ async def ground_buy(callback: CallbackQuery):
         await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
         return
     party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
-    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+    note=" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы." if data["meta"]["mode"]=="bus" and party.get("children",0)>0 else ""
+    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+
+
+@router.callback_query(F.data.startswith("groundsite:"))
+async def ground_site(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=tutu_search_cache.get(parts[1]) if len(parts)==3 else None
+    meta=(data or {}).get("meta") or {}
+    markup=getattr(callback.message,"reply_markup",None)
+    if not data or not _private_callback(callback) or meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=callback.message.chat.id or meta.get("mode")!="bus" or not _ground_day(meta.get("departure_date")) or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["offers"]) or not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Предложение устарело.",show_alert=True)
+        return
+    await callback.answer()
+    await _ground_site_link(callback,data,data["offers"][int(parts[2])])
 
 
 # Keep counts, not passport details, in Telegram FSM and search cache.
@@ -1382,3 +1427,74 @@ async def party_back(message,state,*,edit=False):
         await ground_calendar(message,state,edit=edit)
     else:
         await start_transport_picker(message,state)
+
+
+@router.callback_query(F.data.startswith("groundview:"))
+async def ground_view(callback: CallbackQuery):
+    parts = (callback.data or "").split(":")
+    data = _owned_ground(callback, parts[1]) if len(parts)==3 else None
+    if not data or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])>2 or int(parts[2])>=len(data["offers"]):
+        await callback.answer("Предложение устарело.",show_alert=True)
+        return
+    _, key, raw = parts
+    index = int(raw)
+    meta = data["meta"]
+    if not _ground_day(meta["departure_date"]):
+        await callback.answer("Дата поездки прошла.",show_alert=True)
+        return
+    markup = getattr(callback.message,"reply_markup",None)
+    if markup and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.",show_alert=True)
+        return
+    from bot.services.ticket_presentation import show_ticket
+    from bot.services.search_orchestrator import ticket_context
+    item = data["offers"][index]
+    rows = []
+    if meta["mode"]=="railway" and item.get("details_ref"):
+        rows.append([InlineKeyboardButton(text="Выбрать вагон и места",callback_data=f"railopen:{key}:{index}")])
+    if item.get("checkout_ref") or _ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url")):
+        rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить на Туту",callback_data=f"groundbuy:{key}:{index}")])
+    rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
+                 InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
+                 InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
+    rows.append([InlineKeyboardButton(text="Все рейсы",callback_data=f"groundlist:{key}")])
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
+    ctx = ticket_context(meta["owner_id"],meta["chat_id"],meta["mode"],meta["origin"],meta["destination"],meta["departure_date"],meta.get("party"))
+    caption = f"<b>Вариант {index+1} из {len(data['offers'])}</b> · страница {meta['page']}\nЦена и наличие проверяются на Туту."
+    text, _ = _ground_card(key, {"meta":meta,"offers":[item]})
+    await callback.answer()
+    current = await show_ticket(callback.message,row=item,ctx=ctx,index=index,text=text,caption=caption,keyboard=keyboard)
+    meta["message_id"] = getattr(current,"message_id",meta.get("message_id"))
+
+
+@router.callback_query(F.data.startswith("groundlist:"))
+async def ground_list(callback: CallbackQuery):
+    parts = (callback.data or "").split(":")
+    data = _owned_ground(callback,parts[1]) if len(parts)==2 else None
+    if not data:
+        await callback.answer("Результаты устарели.",show_alert=True)
+        return
+    from bot.services.ticket_presentation import replace_text
+    text, keyboard = _ground_card(parts[1],data)
+    await callback.answer()
+    current = await replace_text(callback.message,text,reply_markup=keyboard,disable_web_page_preview=True)
+    data["meta"]["message_id"] = getattr(current,"message_id",data["meta"].get("message_id"))
+
+
+@router.callback_query(F.data.startswith("railopen:"))
+async def open_rail_seats(callback: CallbackQuery):
+    parts=(callback.data or "").split(":")
+    data=_owned_ground(callback,parts[1]) if len(parts)==3 else None
+    if not data or data["meta"]["mode"]!="railway" or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])>2 or int(parts[2])>=len(data["offers"]) or not _ground_day(data["meta"]["departure_date"]):
+        await callback.answer("Поезд недоступен. Повторите поиск.",show_alert=True)
+        return
+    markup=getattr(callback.message,"reply_markup",None)
+    if not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка уже изменилась.",show_alert=True)
+        return
+    from bot.handlers.rail_seats import start_rail_selection
+    try:
+        await start_rail_selection(callback,parts[1],data,int(parts[2]))
+    except Exception:
+        logger.warning("Rail seat selection unavailable")
+        await callback.message.answer("Не удалось получить места. Попробуйте ещё раз или оформите на Туту.")

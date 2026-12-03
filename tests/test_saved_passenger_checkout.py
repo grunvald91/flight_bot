@@ -229,6 +229,8 @@ def test_delete_all_requires_current_version_and_active_launch(monkeypatch):
 
 @pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
 def test_real_storage_serializes_updates_and_revokes_old_launches(monkeypatch):
+    from bot.services import privacy
+    monkeypatch.setattr(privacy,"BOT_TOKEN","synthetic-local-profile-test-key")
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
     from sqlalchemy import select
     from database.models import Base, PassengerWebLaunch
@@ -535,7 +537,7 @@ def test_missing_latin_names_block_before_preparing_or_invoking_provider(monkeyp
 
 @pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
 def test_previous_unknown_can_be_reopened_and_recovered_only_by_owner(monkeypatch):
-    from datetime import datetime, timedelta
+    from datetime import datetime, timedelta, timezone
     from sqlalchemy import update, select
     from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
     from database.models import Base, PassengerWebLaunch
@@ -557,7 +559,7 @@ def test_previous_unknown_can_be_reopened_and_recovered_only_by_owner(monkeypatc
             first=await launch(owner,"d")
             async with sessions() as db:
                 await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==first).values(
-                    checkout_state="UNKNOWN",booking_attempted_at=datetime.utcnow()-timedelta(minutes=5)))
+                    checkout_state="UNKNOWN",booking_attempted_at=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(minutes=5)))
                 await db.commit()
             second=await launch(owner,"e")
             outsider=await launch(owner+1,"f")
@@ -617,8 +619,9 @@ def test_child_birth_certificate_profile_roundtrip_and_single_checkout_guard():
     assert "voyager_type" not in child["passenger"]
     assert web._mask_profile(child)["single_booking_supported"] is False
     web._validate_saved_profile(child)
-    with pytest.raises(web.HTTPException, match=""):
+    with pytest.raises(web.HTTPException) as exc:
         web._validate_air_passenger(child, {})
+    assert exc.value.status_code == 409
     for invalid in ("II-MY-123456", "II-МЮ-12345", "II-МЮ-1234567", "1234567890"):
         with pytest.raises(web.HTTPException):
             saved_profile(first_name="Анна",last_name="Петрова",middle_name="Ивановна",
@@ -749,6 +752,8 @@ def test_party_api_returns_no_documents_and_cannot_edit_profiles(monkeypatch):
 
 @pytest.mark.skipif(not os.getenv("PROFILE_TEST_DATABASE_URL"), reason="requires isolated PostgreSQL")
 def test_party_bridge_owner_version_and_one_use(monkeypatch):
+    from bot.services import privacy
+    monkeypatch.setattr(privacy,"BOT_TOKEN","synthetic-local-profile-test-key")
     from datetime import date,timedelta
     from sqlalchemy.ext.asyncio import create_async_engine,async_sessionmaker
     from database.models import Base
@@ -771,11 +776,11 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
             assert session and session["purpose"]=="party"
             # The launch token may expire after exchange; the authenticated
             # 15-minute session, rather than the launch expiry, is authoritative.
-            from datetime import datetime
+            from datetime import datetime, timezone
             from sqlalchemy import update
             from database.models import PassengerWebLaunch
             async with sessions() as db:
-                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==session["launch_id"]).values(expires_at=datetime.utcnow()-timedelta(seconds=1)))
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==session["launch_id"]).values(expires_at=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(seconds=1)))
                 await db.commit()
             await store.purge_expired_web_data()
             assert await store.authenticate_web_session("party-test-session") is not None
@@ -792,7 +797,7 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
             assert expired_session
             assert await store.save_party_counts(owner,expired_session["launch_id"],version,counts)
             async with sessions() as db:
-                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==expired_session["launch_id"]).values(session_expires_at=datetime.utcnow()-timedelta(seconds=1)))
+                await db.execute(update(PassengerWebLaunch).where(PassengerWebLaunch.id==expired_session["launch_id"]).values(session_expires_at=datetime.now(timezone.utc).replace(tzinfo=None)-timedelta(seconds=1)))
                 await db.commit()
             await store.purge_expired_web_data()
             async with sessions() as db:
@@ -802,3 +807,290 @@ def test_party_bridge_owner_version_and_one_use(monkeypatch):
         finally:
             await engine.dispose()
     asyncio.run(run())
+
+
+def aviation_group_fixture():
+    from datetime import date,timedelta
+    from bot.handlers.tutu import _booking_summary,_with_avia_party
+    day=(date.today()+timedelta(days=30)).isoformat()
+    dep=day+"T10:00:00+03:00"
+    arr=day+"T12:00:00+03:00"
+    ref={"offer_hash":"synthetic-group","departure_geo_city_id":1,"arrival_geo_city_id":2,
+         "departure_at":dep,"service_class":"Y","passengers_full":1,"passengers_child":1,"passengers_infant":1}
+    item={"checkout_ref":ref,"price":{"amount":15000,"currency":"RUB"},
+          "departure_at":dep,"arrival_at":arr,
+          "legs":[{"from":"Москва","to":"Сочи","segments":[{"from":"Москва","to":"Сочи","voyage_no":"TEST-1",
+                    "departure_at":dep,"arrival_at":arr,"carrier":"TEST"}]}]}
+    profiles=web._pack_profiles({
+        "primary":saved_profile(document_type="RUSSIAN_PASSPORT",document_number="0000000000",
+                               expires_at=None,avia_first_name="TEST",avia_last_name="PASSENGER",avia_middle_name="TESTOVICH"),
+        "child":saved_profile(first_name="CHILD",birthday=f"{date.today().year-7}-01-01",document_number="CHILD1234"),
+        "infant":saved_profile(first_name="BABY",birthday=f"{date.today().year-1}-07-01",document_number="BABY1234"),
+    })
+    payload={"checkout_ref":ref,"offer_summary":_with_avia_party(_booking_summary(item),ref)}
+    return profiles,payload,item
+
+
+@pytest.mark.asyncio
+async def test_group_avia_age_categories_price_and_final_confirmation(monkeypatch):
+    from bot.handlers.tutu import _supports_saved_checkout
+    profiles,payload,item=aviation_group_fixture()
+    assert _supports_saved_checkout(item)
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":payload}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(profiles,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"t"*32))
+    monkeypatch.setattr(web,"_rate_limit",lambda *a:None)
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    search=AsyncMock(return_value={"offers":[item]})
+    monkeypatch.setattr(web.tutu_mcp,"search_avia_all",search)
+    state={}
+    async def prepare(launch,owner,fingerprint,version,token_hash):
+        state.update(fingerprint=fingerprint,version=version,token_hash=token_hash)
+        return True
+    async def begin(launch,owner,token,fingerprint,version):
+        return state["fingerprint"]==fingerprint and state["version"]==version and state["token_hash"]==web.hashlib_sha256(token)
+    monkeypatch.setattr(web,"prepare_booking",prepare)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    monkeypatch.setattr(web,"finish_booking",AsyncMock())
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    args={"profile_ids":["primary","child","infant"],"family_review":True}
+    result=await web.api_prepare_booking(web.BookingPrepare(**args,review_full=True,expected_version=1),None)
+    assert [r["voyager_type"] for r in result["reviews"]]==["ADULT","CHILD","INFANT"]
+    assert result["reviews"][0]["first_name"]=="TEST"
+    assert result["offer_summary"]["price_amount"]==15000
+    provider.assert_not_awaited()
+    confirm=web.BookingConfirmation(**args,confirmed=True,reviewed_full=True,confirmation_token=result["confirmation_token"])
+    search.return_value={"offers":[{**item,"price":{"amount":16000,"currency":"RUB"}}]}
+    with pytest.raises(HTTPException):
+        await web.api_confirm_booking(confirm,None)
+    provider.assert_not_awaited()
+    search.return_value={"offers":[item]}
+    await web.api_confirm_booking(confirm,None)
+    provider.assert_awaited_once()
+    assert [p["voyager_type"] for p in provider.await_args.kwargs["passengers"]]==["ADULT","CHILD","INFANT"]
+    assert provider.await_args.kwargs["avia_offer"]==payload["checkout_ref"]
+
+
+def test_group_avia_invalid_composition_and_unsupported_trip():
+    from bot.handlers.tutu import _supports_saved_checkout
+    profiles,payload,item=aviation_group_fixture()
+    for ids in (["child","primary","infant"],["primary","child","child"],["primary","child"]):
+        with pytest.raises(HTTPException):
+            web._booking_selection(profiles,web.BookingPrepare(profile_ids=ids,family_review=True,review_full=True,expected_version=1),payload)
+    assert not _supports_saved_checkout({**item,"checkout_ref":{**item["checkout_ref"],"checkout_parts":[{}]}})
+    assert not _supports_saved_checkout({**item,"checkout_ref":{**item["checkout_ref"],"passengers_infant":2}})
+    assert not _supports_saved_checkout({**item,"checkout_ref":{**item["checkout_ref"],"is_round_trip":True}})
+
+
+def test_domestic_certificate_uses_all_airports_and_explicit_citizenship(monkeypatch):
+    from bot.handlers.tutu import _booking_summary,_with_avia_party
+    from bot.services.city_resolver import city_resolver
+    profiles,payload,item=aviation_group_fixture()
+    children=web._profiles(profiles)
+    child=web._flatten_profile(children["child"])
+    child.update(first_name="АННА",last_name="ТЕСТОВА",middle_name="",document_type="BIRTH_CERTIFICATE",
+                 document_number="II-МЮ-123456",expires_at=None,avia_first_name="ANNA",avia_last_name="TESTOVA")
+    children["child"]=web._validated_profile(web.ProfileInput(**child,storage_consent=True))
+    profiles=web._pack_profiles(children)
+    segment=item["legs"][0]["segments"][0]
+    segment.update({"from":"Москва — Шереметьево (SVO)","to":"Сочи, AER"})
+    item["legs"][0].update({"from":segment["from"],"to":segment["to"]})
+    monkeypatch.setattr(city_resolver,"airport_countries",{"SVO":"RU","AER":"RU","MSQ":"BY"})
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    assert payload["offer_summary"]["domestic_ru"] is True
+    args={"profile_ids":["primary","child","infant"],"family_review":True,"review_full":True,"expected_version":1}
+    with pytest.raises(HTTPException):
+        web._booking_selection(profiles,web.BookingPrepare(**args),payload)
+    data=web.BookingPrepare(**args,birth_citizenship_confirmed=True)
+    _,_,snapshot=web._booking_selection(profiles,data,payload)
+    assert snapshot["passengers"][1]["document"]["document_type"]=="BIRTH_CERTIFICATE"
+    assert snapshot["passengers"][1]["first_name"]=="ANNA"
+    segment["to"]="Минск, MSQ"
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    assert payload["offer_summary"]["domestic_ru"] is False
+    with pytest.raises(HTTPException):
+        web._booking_selection(profiles,data,payload)
+
+
+@pytest.mark.asyncio
+async def test_complex_flights_fresh_hash_and_return_date(monkeypatch):
+    from copy import deepcopy
+    from datetime import date,timedelta
+    from bot.handlers.tutu import _booking_summary,_supports_saved_checkout,_with_avia_party
+    from bot.services.passenger_profile_store import _checkout_hash
+    profiles,payload,item=aviation_group_fixture()
+    dep=item["departure_at"]
+    return_day=(date.fromisoformat(dep[:10])+timedelta(days=7)).isoformat()
+    back_dep=return_day+"T10:00:00+03:00"
+    back_arr=return_day+"T12:00:00+03:00"
+    item["checkout_ref"].update({"return_departure_at":back_dep,"is_round_trip":True})
+    item["legs"].append({"label":"return","from":"Сочи","to":"Москва","departure_at":back_dep,"arrival_at":back_arr,
+        "segments":[{"from":"Сочи","to":"Москва","voyage_no":"TEST-2","departure_at":back_dep,"arrival_at":back_arr,"carrier":"TEST"}]})
+    item["variants"]=[{"conditions":{"fare_family":"TEST","refundable":False,"changeable":True}}]
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    assert payload["offer_summary"]["to"]=="Сочи"
+    assert payload["offer_summary"]["return_arrival_at"]==back_arr
+    assert _supports_saved_checkout(item)
+    data=web.BookingPrepare(profile_ids=["primary","child","infant"],family_review=True,review_full=True,expected_version=1)
+    _,_,snapshot=web._booking_selection(profiles,data,payload)
+    fresh=deepcopy(item)
+    fresh["checkout_ref"]["offer_hash"]="fresh-hash"
+    mock=AsyncMock(return_value={"offers":[fresh]})
+    monkeypatch.setattr(web.tutu_mcp,"search_avia_all",mock)
+    assert (await web._recheck_group_avia(snapshot))["offer_hash"]=="fresh-hash"
+    assert mock.await_args.kwargs["return_date"]==return_day
+    assert _checkout_hash(payload)==_checkout_hash({**payload,"checkout_ref":fresh["checkout_ref"]})
+    fresh["variants"][0]["conditions"]["refundable"]=True
+    with pytest.raises(HTTPException):
+        await web._recheck_group_avia(snapshot)
+    # An unprotected itinerary remains a supported registration offer if all segments are reviewed.
+    item["checkout_ref"].pop("return_departure_at")
+    item["checkout_ref"].update({"is_round_trip":False,"is_multi_pnr":True,"checkout_parts":[{"offer_hash":"part1"},{"offer_hash":"part2"}]})
+    item["legs"][1]["label"]="outbound"
+    item["arrival_at"]=back_arr
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    assert payload["offer_summary"]["self_transfer"] is True
+    assert _supports_saved_checkout(item)
+    _,_,snapshot=web._booking_selection(profiles,data,payload)
+    assert snapshot["summary"]["self_transfer"]
+    assert snapshot["offer"]["offer_hash"]==item["checkout_ref"]["offer_hash"]
+    assert "checkout_parts" not in snapshot["offer"]
+
+
+def test_return_calendar_blocks_dates_before_outbound():
+    from datetime import date,timedelta
+    from bot.handlers.tutu import _return_calendar
+    first=date.today()+timedelta(days=40)
+    first=first.replace(day=15)
+    kb=_return_calendar("search",first,first.replace(day=1))
+    buttons=[b for row in kb.inline_keyboard for b in row]
+    dates=[b.callback_data.rsplit(":",1)[1] for b in buttons if b.callback_data.startswith("tuturetd:")]
+    assert first.isoformat() in dates
+    assert all(day>=first.isoformat() for day in dates)
+    assert any(b.callback_data=="tutulist:search:stops:0" for b in buttons)
+
+
+@pytest.mark.asyncio
+async def test_return_search_preserves_group_and_origin(monkeypatch):
+    from datetime import date,timedelta
+    from types import SimpleNamespace
+    from bot.handlers import tutu
+    first=(date.today()+timedelta(days=7)).isoformat()
+    back=(date.today()+timedelta(days=14)).isoformat()
+    party={"adults":2,"children":1,"infants":0}
+    meta={"origin":"MOW","destination":"AER","departure_date":first,"party":party}
+    cb=SimpleNamespace(data=f"tuturetd:search:{back}",from_user=SimpleNamespace(id=42),
+        message=SimpleNamespace(),answer=AsyncMock())
+    progress=SimpleNamespace(edit_text=AsyncMock())
+    monkeypatch.setattr(tutu,"_return_context",lambda cb,key:meta)
+    from bot.services import ticket_presentation
+    monkeypatch.setattr(ticket_presentation,"replace_text",AsyncMock(return_value=progress))
+    runner=AsyncMock(return_value=True)
+    monkeypatch.setattr(tutu,"_run_tutu_search",runner)
+    await tutu.search_return_date(cb)
+    runner.assert_awaited_once_with(progress,"MOW","AER",first,owner_id=42,
+                                    progress_message=progress,party=party,return_date=back)
+
+
+@pytest.mark.asyncio
+async def test_separate_ticket_site_links_are_complete_and_validated(monkeypatch):
+    profiles,payload,item=aviation_group_fixture()
+    ref={**item["checkout_ref"],"is_multi_pnr":True,"checkout_parts":[{"offer_hash":"part1"},{"offer_hash":"part2"}]}
+    session={"purpose":"booking","checkout_state":"READY","telegram_id":123,"launch_id":456,"payload":{"checkout_ref":ref}}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    parts=[{"from":"A","to":"B","checkout_url":"https://www.tutu.ru/synthetic-1"},
+           {"from":"B","to":"C","checkout_url":"https://www.tutu.ru/synthetic-2"}]
+    site=AsyncMock(return_value={"kind":"deeplink_parts","checkout_parts":parts,
+                                 "checkout_url":"https://www.tutu.ru/search"})
+    register=AsyncMock()
+    monkeypatch.setattr(web.tutu_mcp,"create_checkout_link",site)
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",register)
+    result=await web.api_booking_site_link(None)
+    assert result["self_transfer"] is True
+    assert [p["url"] for p in result["parts"]]==[p["checkout_url"] for p in parts]
+    assert "url" not in result
+    assert result["parts"][0]["label"]=="Билет 1 из 2 · A → B"
+    site.assert_awaited_once_with(ref)
+    register.assert_not_awaited()
+    site.return_value={**site.return_value,"checkout_parts":parts[:1]}
+    with pytest.raises(HTTPException):
+        await web.api_booking_site_link(None)
+    site.return_value={**site.return_value,"checkout_parts":parts}
+    parts[1]["checkout_url"]="https://example.invalid/synthetic"
+    with pytest.raises(HTTPException):
+        await web.api_booking_site_link(None)
+    register.assert_not_awaited()
+
+
+def test_group_avia_rejects_bad_reference_and_impossible_chronology():
+    from copy import deepcopy
+    profiles,payload,item=aviation_group_fixture()
+    args=web.BookingPrepare(profile_ids=["primary","child","infant"],family_review=True,
+        review_full=True,expected_version=1)
+    for field,value in (("offer_hash",""),("departure_geo_city_id",True),("transport","bus"),("passengers_full",True)):
+        broken=deepcopy(payload)
+        broken["checkout_ref"][field]=value
+        with pytest.raises(HTTPException):
+            web._booking_selection(profiles,args,broken)
+    for value in (payload["checkout_ref"]["departure_at"],"2099-01-01","2099-01-01T10:00:00"):
+        broken=deepcopy(payload)
+        broken["offer_summary"]["segments"][0]["arrival_at"]=value
+        with pytest.raises(HTTPException):
+            web._booking_selection(profiles,args,broken)
+
+
+@pytest.mark.asyncio
+async def test_passenger_lifespan_starts_and_stops_once(monkeypatch):
+    startup=AsyncMock()
+    shutdown=AsyncMock()
+    monkeypatch.setattr(web,"startup",startup)
+    monkeypatch.setattr(web,"shutdown",shutdown)
+    async with web.app.router.lifespan_context(web.app):
+        startup.assert_awaited_once()
+        shutdown.assert_not_awaited()
+    shutdown.assert_awaited_once()
+
+
+def test_explicit_utc_consent_and_compatible_db_timestamp():
+    from datetime import datetime, timezone
+    from database.models import _utc_now
+    profile=saved_profile()
+    assert datetime.fromisoformat(profile["consent"]["accepted_at"]).utcoffset().total_seconds()==0
+    before=datetime.now(timezone.utc).replace(tzinfo=None)
+    now=_utc_now()
+    assert now.tzinfo is None
+    assert before<=now<=datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+@pytest.mark.asyncio
+async def test_per_segment_fare_change_rejected_even_with_same_price(monkeypatch):
+    from copy import deepcopy
+    from bot.handlers.tutu import _booking_summary,_with_avia_party
+    from bot.services.discovery_archive import _offer_summary
+    profiles,payload,item=aviation_group_fixture()
+    segment=item["legs"][0]["segments"][0]
+    segment["conditions"]={"baggage":{"included":True,"weight_kg":23},"refundable":True,"changeable":True}
+    segment["service_class"]="ECONOMIC"
+    payload["offer_summary"]=_with_avia_party(_booking_summary(item),item["checkout_ref"])
+    summary=payload["offer_summary"]
+    assert summary["segments"][0]["fare_conditions"]["baggage"]["weight_kg"]==23
+    assert "23 кг" in summary["segments"][0]["baggage"]
+    archived=_offer_summary(summary)
+    assert archived["segments"]==summary["segments"]
+    data=web.BookingPrepare(profile_ids=["primary","child","infant"],family_review=True,review_full=True,expected_version=1)
+    _,_,snapshot=web._booking_selection(profiles,data,payload)
+    provider=AsyncMock(return_value={"offers":[item]})
+    monkeypatch.setattr(web.tutu_mcp,"search_avia_all",provider)
+    assert await web._recheck_group_avia(snapshot)==item["checkout_ref"]
+    changed=deepcopy(item)
+    changed["legs"][0]["segments"][0]["conditions"]["baggage"]["weight_kg"]=10
+    provider.return_value={"offers":[changed]}
+    with pytest.raises(HTTPException):
+        await web._recheck_group_avia(snapshot)
+    malformed=deepcopy(item)
+    malformed["legs"][0]["segments"]=[None]
+    provider.return_value={"offers":[malformed,item]}
+    assert await web._recheck_group_avia(snapshot)==item["checkout_ref"]

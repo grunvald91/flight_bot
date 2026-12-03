@@ -71,8 +71,9 @@ async def _book_with_profile(callback: CallbackQuery, bundle: dict):
     if product != "avia":
         await callback.answer("Автооформление пока доступно только для авиабилетов.", show_alert=True)
         return
-    if int(checkout_ref.get("passengers_full") or 1) != 1 or int(checkout_ref.get("passengers_child") or 0) or int(checkout_ref.get("passengers_infant") or 0):
-        await callback.answer("Сохранённый профиль пока поддерживает оформление одного взрослого.", show_alert=True)
+    from bot.handlers.tutu import _supports_saved_checkout, _with_avia_party
+    if not _supports_saved_checkout({"checkout_ref":checkout_ref,"booking_summary":bundle.get("offer_summary") or {}}):
+        await callback.answer("Для этого предложения откройте оформление на сайте Туту.", show_alert=True)
         return
 
     try:
@@ -81,7 +82,7 @@ async def _book_with_profile(callback: CallbackQuery, bundle: dict):
             "booking",
             payload={
                 "checkout_ref": checkout_ref,
-                "offer_summary": bundle.get("offer_summary") or {},
+                "offer_summary": _with_avia_party(bundle.get("offer_summary") or {},checkout_ref),
             },
             ttl_minutes=10,
         )
@@ -96,7 +97,7 @@ async def _book_with_profile(callback: CallbackQuery, bundle: dict):
     await callback.message.answer(
         "<b>Оформление с сохранённым пассажиром</b>\n\n"
         "Откройте защищённую форму. Повторно вводить сохранённые данные не нужно; "
-        "выберите пассажира и сверьте полные данные, рейс и цену. "
+        "выберите пассажиров и сверьте полные данные, рейсы и цену. "
         "Неоплаченная бронь будет создана только после отдельного подтверждения внутри формы.",
         reply_markup=_webapp_markup(url, "🔐 Проверить данные и оформить"),
     )

@@ -96,6 +96,8 @@ async def main():
     dp.include_router(inline_mode.router)
     dp.include_router(tutu.router)
     dp.include_router(travel.router)
+    from bot.handlers import rail_seats
+    dp.include_router(rail_seats.router)
     dp.include_router(discover.router)
     dp.include_router(entry.router)
     dp.include_router(browse.router)
@@ -122,6 +124,8 @@ async def main():
         await dp.start_polling(bot, allowed_updates=updates)
     finally:
         scheduler.shutdown(wait=False)
+        from bot.services.ticket_images import ticket_images
+        await ticket_images.close()
         await bot.session.close()
 
 

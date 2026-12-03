@@ -1,0 +1,194 @@
+name: Unified ticket results checks
+on:
+  push:
+    branches: [feature/unified-ticket-results-20261203, integration/unified-assistant-20261204]
+  pull_request:
+    paths:
+      - 'pytest.ini'
+      - 'database/**'
+      - 'tests/test_saved_passenger_checkout.py'
+      - 'bot/services/unified_search.py'
+      - 'tests/test_unified_search.py'
+      - 'tests/test_search_orchestrator.py'
+      - 'tests/test_unified_navigation.py'
+      - 'tests/test_price_calendar.py'
+      - 'tests/test_results_controller.py'
+      - 'tests/test_unified_review.py'
+      - 'tests/test_ticket_card.py'
+      - 'tests/test_rail_seatmap.py'
+      - 'tests/test_ground_booking.py'
+      - 'tests/browser_passenger_review.py'
+      - 'bot/services/ground_booking.py'
+      - 'bot/services/passenger_profile_store.py'
+      - 'bot/passenger_web.py'
+      - 'bot/static/passenger_profile.js'
+      - 'bot/templates/passenger_profile.html'
+      - 'bot/services/rail_seatmap.py'
+      - 'bot/services/ticket_*.py'
+      - 'bot/services/flight_card_*.py'
+      - 'bot/templates/flight_card.html.j2'
+      - 'tests/test_flight_card_integration.py'
+      - 'tests/browser_flight_card_layout.py'
+      - 'requirements.txt'
+      - 'bot/services/discovery_archive.py'
+      - '.github/workflows/deploy-flight-bot.yml'
+      - 'bot/services/results_controller.py'
+      - 'bot/services/price_calendar.py'
+      - 'bot/keyboards/common_kb.py'
+      - 'bot/services/tutu_mcp.py'
+      - 'bot/services/search_orchestrator.py'
+      - 'bot/handlers/**'
+      - '.github/workflows/unified-ticket-results.yml'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: profile_test
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: profile_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U profile_test -d profile_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install pytest pytest-asyncio aiosqlite greenlet httpx
+      - name: Model and regression tests
+        env:
+          DB_TYPE: sqlite
+          DB_NAME: test_flight_bot
+          PROFILE_TEST_DATABASE_URL: postgresql+asyncpg://profile_test:local_ci_only@127.0.0.1:5432/profile_test
+          PYTHONPATH: .
+          ADMIN_IDS: ""
+        run: |
+          node --check bot/static/passenger_profile.js
+          node --check bot/static/assistant_pairing.js
+          node --check bot/static/assistant_owner_review.js
+          node --test tests/test_assistant_pairing_ui.js
+          python -m compileall -q bot database tests
+          python -m pytest -q -rs -W error::DeprecationWarning -W error::pytest.PytestWarning --ignore=tests/test_assistant_owner_review_browser.py tests
+  mcp-inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'mcp>=1.26,<2'
+      - name: Read public tool schemas without creating bookings
+        run: |
+          python - <<'PY'
+          import asyncio, json
+          from mcp import ClientSession
+          from mcp.client.streamable_http import streamable_http_client
+          async def main():
+              async with asyncio.timeout(90):
+                  async with streamable_http_client("https://mcp.tutu.ru/mcp") as (read, write, _):
+                      async with ClientSession(read, write) as session:
+                          await session.initialize()
+                          cursor = None
+                          while True:
+                              result = await session.list_tools(cursor=cursor) if cursor else await session.list_tools()
+                              for tool in result.tools:
+                                  print(json.dumps({"name": tool.name, "inputSchema": tool.inputSchema}, ensure_ascii=False))
+                              cursor = result.nextCursor
+                              if not cursor:
+                                  break
+          asyncio.run(main())
+          PY
+  png-render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install pytest pytest-asyncio httpx aiosqlite
+      - run: python -m playwright install --with-deps chromium
+      - run: sudo apt-get install -y fonts-inter
+      - name: Render four original ticket cards
+        run: |
+          mkdir -p rendered-cards
+          python - <<'PY'
+          import asyncio, struct, time
+          from pathlib import Path
+          from bot.services.ticket_card import EXAMPLES
+          from bot.services.ticket_images import ticket_images
+          from bot.services.rail_seatmap import seatmap_html
+          async def main():
+              try:
+                  for mode, card in EXAMPLES.items():
+                      start = time.monotonic()
+                      png = await ticket_images.render(card)
+                      assert png and png[:8] == b"\x89PNG\r\n\x1a\n"
+                      width, height = struct.unpack(">II", png[16:24])
+                      assert width == 1200 and 300 < height < 2400
+                      Path(f"rendered-cards/{mode}.png").write_bytes(png)
+                      print(mode, width, height, len(png), round((time.monotonic()-start)*1000), "ms")
+                      assert await ticket_images.render(card) == png
+                  car = {'car_number':'1','car_type':'RESERVED_SEAT','canvas':{'width':948,'height':160},'hints':{'wc':[{'x':50,'y':14,'width':24,'height':24}]},'seats':[{'number':'1','position':{'x':133,'y':51},'size':{'width':31,'height':31}},{'number':'2','position':{'x':133,'y':15},'size':{'width':31,'height':31}}]}
+                  png = await ticket_images.render_html(seatmap_html(car,['1']))
+                  assert png and png[:8] == b'\x89PNG\r\n\x1a\n'
+                  width, height = struct.unpack('>II', png[16:24])
+                  assert width == 1200 and 1000 < height < 6000
+                  Path('rendered-cards/rail-seatmap.png').write_bytes(png)
+                  print('rail seatmap',width,height,len(png))
+              finally:
+                  await ticket_images.close()
+          asyncio.run(main())
+          PY
+      - name: Render supplied aviation design with integrated offer adapter
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import asyncio,struct,runpy
+          from pathlib import Path
+          from bot.services.flight_card_integration import flight_card_html
+          from bot.services.ticket_images import ticket_images
+          test=runpy.run_path("tests/test_flight_card_integration.py")
+          async def main():
+              try:
+                  for name, row, mode in [
+                      ("direct",test["offer"](),None),
+                      ("roundtrip",test["round_trip"](),None),
+                      ("multi-pnr-compact",test["complex_offer"](),"compact"),
+                      ("multi-pnr-detailed",test["complex_offer"](),"detailed"),
+                  ]:
+                      png=await ticket_images.render_html(flight_card_html(row,test["CTX"],mode))
+                      assert png and png[:8]==b"\x89PNG\r\n\x1a\n"
+                      width,height=struct.unpack(">II",png[16:24])
+                      assert width==1200 and 300<height<8500
+                      Path(f"rendered-cards/flight-{name}.png").write_bytes(png)
+                      print(name,width,height,len(png))
+              finally:
+                  await ticket_images.close()
+          asyncio.run(main())
+          PY
+      - name: Audit integrated aviation layout in Chromium
+        env:
+          PYTHONPATH: .
+        run: python tests/browser_flight_card_layout.py
+      - name: Exercise protected passenger form in Chromium (offline fixtures)
+        run: python tests/browser_passenger_review.py
+      - name: Exercise assistant owner review browser
+        run: python -m pytest -q -W error::DeprecationWarning -W error::pytest.PytestWarning tests/test_assistant_owner_review_browser.py
+      - uses: actions/upload-artifact@v6
+        with:
+          name: original-ticket-card-previews
+          path: rendered-cards/

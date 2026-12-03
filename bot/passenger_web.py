@@ -5,7 +5,8 @@ import re
 import secrets
 import time
 from collections import defaultdict, deque
-from datetime import date, datetime
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -33,7 +34,9 @@ from bot.services.passenger_profile_store import (
     save_party_counts,
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
-from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
+from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp, avia_party_counts
+from bot.services.ground_booking import checked_ground_payload, ground_count, refresh_bus
+from bot.services.rail_seatmap import full_car, common_fares, ticketed_category, ticketed_fares, free_infant_eligible
 from database.database import async_session_maker, init_db
 from bot.services.assistant_pairing import AssistantPairing, GRANT_TTL, pairing_bot_username
 from bot.services.assistant_quotes import AssistantQuotes
@@ -53,7 +56,16 @@ ALLOWED_PAYMENT_HOSTS = {
     if item.strip()
 }
 
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    await startup()
+    try:
+        yield
+    finally:
+        await shutdown()
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 
 
 @app.exception_handler(RequestValidationError)
@@ -118,18 +130,25 @@ class BookingRecovery(BaseModel):
 
 
 class BookingPrepare(ProfileSelection):
+    profile_ids: list[str] | None = None
+    family_review: bool = False
+    birth_citizenship_confirmed: bool = False
+    rail_infant: bool = False
     review_full: bool = False
     expected_version: int
 
 
 class BookingConfirmation(ProfileSelection):
+    profile_ids: list[str] | None = None
+    family_review: bool = False
+    birth_citizenship_confirmed: bool = False
+    rail_infant: bool = False
     confirmed: bool
     reviewed_full: bool = False
     confirmation_token: str
     reviewed_profile: ProfileInput | None = None  # Legacy clients may still submit the full form.
 
 
-@app.on_event("startup")
 async def startup() -> None:
     global crypto, _purge_task
     crypto = ProfileCrypto.from_environment()
@@ -150,7 +169,6 @@ async def _purge_loop() -> None:
             logger.error("Passenger profile retention purge failed; details suppressed")
 
 
-@app.on_event("shutdown")
 async def shutdown() -> None:
     if _purge_task:
         _purge_task.cancel()
@@ -324,7 +342,7 @@ def _validated_profile(data: ProfileInput) -> dict:
             "phone": phone,
             "time_zone": "Europe/Moscow",
         },
-        "consent": {"storage": True, "version": 1, "accepted_at": datetime.utcnow().isoformat()},
+        "consent": {"storage": True, "version": 1, "accepted_at": datetime.now(timezone.utc).isoformat()},
     }
 
 
@@ -476,10 +494,52 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int, l
         raise HTTPException(409, "Список изменился. Откройте форму заново.") from None
 
 
-def _validate_air_passenger(profile: dict, payload: dict) -> None:
+def _validate_booking_passenger(profile: dict, payload: dict, *, allow_rail_minor=False) -> None:
+    if payload.get("product") not in ("rail", "bus"):
+        return _validate_air_passenger(profile, payload)
     _validate_saved_profile(profile)
-    if _document_type(profile) == "BIRTH_CERTIFICATE":
-        raise HTTPException(409, "Свидетельство сохранено. Для ребёнка используйте групповое оформление, когда оно станет доступно, или сайт Туту. Текущий режим одного взрослого не поддерживает этот документ.")
+    try:
+        ref = checked_ground_payload(payload)
+        departure = date.fromisoformat(ref["departure_at"][:10])
+        arrival = date.fromisoformat(payload["offer_summary"]["arrival_at"][:10])
+        birthday = date.fromisoformat(profile["passenger"]["birthday"])
+        expires = profile["passenger"]["document"].get("expires_at")
+        age = _age_on(birthday, departure)
+        if age < 0:
+            raise ValueError("Invalid age")
+        if age < 18 and not (allow_rail_minor and payload.get("product") == "rail"):
+            raise ValueError("Adult only")
+        if _document_type(profile) == "BIRTH_CERTIFICATE" and not (allow_rail_minor and payload.get("product") == "rail" and age < 14):
+            raise ValueError("Unsupported birth certificate for this passenger")
+        if expires and date.fromisoformat(expires) <= max(departure, arrival):
+            raise ValueError("Document expires")
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(409, "Проверьте возраст пассажира, тип и срок документа, дату поездки. При необходимости оформите на сайте.") from None
+
+
+async def _recheck_ground(payload: dict) -> dict | None:
+    if payload.get("product") == "bus":
+        try:
+            return await refresh_bus(payload,tutu_mcp)
+        except Exception:
+            raise HTTPException(409,"Не удалось подтвердить тот же автобус и цену группы. Повторите поиск.") from None
+    if payload.get("product") != "rail":
+        return
+    from decimal import Decimal
+    try:
+        ref = checked_ground_payload(payload)
+        raw = await tutu_mcp.get_rail_seatmap(payload["details_ref"], car_number=str(ref["car_number"]), view="full")
+        car = full_car(raw, str(ref["car_number"]))
+        price = common_fares(car, [str(n) for n in ref["seat_numbers"]]).get(ref["fare_type"])
+        if price is None or price != Decimal(str(payload["offer_summary"]["price_amount"])):
+            raise ValueError("Changed fare")
+    except Exception:
+        raise HTTPException(409, "Не удалось подтвердить место и тариф. Вернитесь к выбору мест и проверьте цену заново.") from None
+
+
+def _validate_air_passenger(profile: dict, payload: dict, *, group=False, birth_citizenship=False) -> None:
+    _validate_saved_profile(profile)
+    birth_certificate=_document_type(profile)=="BIRTH_CERTIFICATE"
     try:
         ref = payload["checkout_ref"]
         departure = date.fromisoformat(ref["departure_at"][:10])
@@ -494,16 +554,30 @@ def _validate_air_passenger(profile: dict, payload: dict) -> None:
         raise HTTPException(409, "Не удалось определить даты поездки. Повторите поиск.") from None
     birthday = date.fromisoformat(profile["passenger"]["birthday"])
     age = _age_on(birthday, departure)
-    if age < 18:
-        raise HTTPException(409, "Для несовершеннолетнего используйте оформление на сайте Туту. Групповое оформление с отдельным взрослым получателем пока не подключено.")
+    if birth_certificate and not (group and birth_citizenship and payload.get("offer_summary",{}).get("domestic_ru") is True and all(0<=_age_on(birthday,d)<14 for d in travel_dates)):
+        raise HTTPException(409,"Свидетельство допускается для граждан РФ младше 14 лет на подтверждённом внутреннем маршруте. Проверьте гражданство, маршрут и возраст.")
+    if age < 0 or (age < 18 and not group):
+        raise HTTPException(409, "Для несовершеннолетнего выберите поездку со взрослым или оформите на сайте Туту.")
+    if group and any(_avia_category(_age_on(birthday,d)) != _avia_category(age) for d in travel_dates):
+        raise HTTPException(409,"Возрастная категория меняется во время поездки. Оформите билет на сайте Туту.")
     expires = profile["passenger"]["document"].get("expires_at")
     if expires and date.fromisoformat(expires) <= max(travel_dates):
         raise HTTPException(409, "Документ истекает до завершения поездки. Обновите профиль.")
 
 
-def _safe_avia_offer(checkout_ref: dict) -> dict:
-    if checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts"):
-        raise HTTPException(409, "Отдельные билеты нельзя оформить одним подтверждением. Перейдите на Туту.")
+def _avia_category(age):
+    if age<0:
+        raise ValueError("Invalid age")
+    return "INFANT" if age<2 else "CHILD" if age<12 else "ADULT"
+
+
+def _safe_avia_offer(checkout_ref: dict, *, group=False) -> dict:
+    if not isinstance(checkout_ref,dict) or (checkout_ref.get("product_type") or checkout_ref.get("transport") or "avia")!="avia":
+        raise HTTPException(409,"Некорректное предложение авиабилета.")
+    if (checkout_ref.get("is_multi_pnr") or checkout_ref.get("checkout_parts") or checkout_ref.get("return_departure_at") or checkout_ref.get("is_round_trip")) and not group:
+        raise HTTPException(409,"Для сложного маршрута требуется полная сверка всех сегментов.")
+    if checkout_ref.get("is_round_trip") and not checkout_ref.get("return_departure_at"):
+        raise HTTPException(409,"Не подтверждён обратный рейс.")
     allowed = {
         "offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at",
         "service_class", "passengers_full", "passengers_child", "passengers_infant",
@@ -511,10 +585,32 @@ def _safe_avia_offer(checkout_ref: dict) -> dict:
     }
     clean = {key: value for key, value in checkout_ref.items() if key in allowed and value is not None}
     required = {"offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at"}
-    if not required.issubset(clean):
+    if not required.issubset(clean) or any(not clean.get(k) for k in required) or not isinstance(clean["offer_hash"],(str,dict)) or any(type(clean[k]) not in (str,int) for k in ("departure_geo_city_id","arrival_geo_city_id")) or not isinstance(clean["departure_at"],str):
         raise HTTPException(409, "Предложение не содержит данных для безопасного оформления")
-    if int(clean.get("passengers_full", 1)) != 1 or int(clean.get("passengers_child", 0)) or int(clean.get("passengers_infant", 0)):
-        raise HTTPException(409, "Автооформление сейчас поддерживает одного взрослого пассажира")
+    try:
+        counts=avia_party_counts(clean)
+    except ValueError:
+        raise HTTPException(409,"Некорректный состав поиска.") from None
+    if sum(counts)>1 and not group:
+        raise HTTPException(409,"Групповое оформление этого предложения недоступно.")
+    return clean
+
+
+def _safe_rail_offer(ref: dict, summary: dict) -> dict:
+    allowed = {*_RAIL_FIELDS, "car_number", "seat_numbers", "fare_type"}
+    clean = {k: v for k, v in ref.items() if k in allowed and v is not None}
+    if not _RAIL_REQUIRED.issubset(clean):
+        raise HTTPException(409, "Не удалось подтвердить поезд и место")
+    if (clean.get("fare_type") != "REFUNDABLE" or summary.get("transport") != "rail"
+            or clean.get("train_number") != summary.get("train_number")
+            or clean.get("car_number") != summary.get("car_number")
+            or clean.get("seat_numbers") != [summary.get("seat_number")]):
+        raise HTTPException(409, "Вагон, место или тариф изменились")
+    try:
+        if datetime.fromisoformat(clean["departure_at"]) != datetime.fromisoformat(summary["departure_at"]):
+            raise ValueError()
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(409, "Время поезда изменилось") from None
     return clean
 
 
@@ -537,6 +633,14 @@ def _safe_rail_offer(ref: dict, summary: dict) -> dict:
 
 
 def _booking_snapshot(profile: dict, payload: dict) -> dict:
+    if payload.get("product") in ("rail", "bus"):
+        try:
+            offer = checked_ground_payload(payload)
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(409, "Предложение устарело или неполное.") from None
+        return {"passenger": {**profile["passenger"], "voyager_type": "ADULT"},
+                "customer": dict(profile["customer"]), "offer": offer,
+                "summary": payload["offer_summary"], "product": payload["product"]}
     summary = payload.get("offer_summary") or {}
     if not summary.get("from") or not summary.get("to") or summary.get("price_amount") is None:
         raise HTTPException(409, "Не удалось подтвердить маршрут и цену. Повторите поиск.")
@@ -559,6 +663,257 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
         passenger.update(names)
         customer.update(names)
     return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary}
+
+
+def _validate_group_avia_itinerary(ref, summary):
+    """Check all timestamps; never present a partial return or an expired itinerary."""
+    segments=summary.get("segments")
+    if not isinstance(segments,list) or not segments:
+        raise ValueError("Missing segments")
+    def stamp(value):
+        if not isinstance(value,str) or "T" not in value:
+            raise ValueError("Missing flight time")
+        parsed=datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            raise ValueError("Missing timezone")
+        return parsed
+    first=stamp(ref["departure_at"])
+    if first<=datetime.now(first.tzinfo):
+        raise ValueError("Flight already departed")
+    if stamp(segments[0]["departure_at"])!=first:
+        raise ValueError("Departure mismatch")
+    previous=None
+    for seg in segments:
+        dep=stamp(seg["departure_at"])
+        arr=stamp(seg["arrival_at"])
+        if arr<=dep or (previous is not None and dep<previous):
+            raise ValueError("Impossible flight chronology")
+        previous=arr
+    if ref.get("return_departure_at"):
+        back=stamp(ref["return_departure_at"])
+        indices=[i for i,seg in enumerate(segments) if stamp(seg["departure_at"])==back]
+        if len(indices)!=1 or indices[0]<1 or stamp(summary["return_arrival_at"])!=previous:
+            raise ValueError("Invalid return leg")
+        if stamp(summary["arrival_at"])!=stamp(segments[indices[0]-1]["arrival_at"]):
+            raise ValueError("Outbound arrival mismatch")
+    elif stamp(summary["arrival_at"])!=previous:
+        raise ValueError("Arrival mismatch")
+
+
+def _group_avia_selection(collection,data,payload):
+    ref=_safe_avia_offer(payload.get("checkout_ref") or {},group=True)
+    counts=avia_party_counts(ref)
+    ids=data.profile_ids or [data.profile_id]
+    if not data.family_review or data.rail_infant or len(ids)!=sum(counts) or len(set(ids))!=len(ids):
+        raise HTTPException(422,"Выберите всех пассажиров для состава поиска и сверьте данные.")
+    profiles=[_selected_profile(collection,key) for key in ids]
+    if len({_person_key(key,p) for key,p in zip(ids,profiles)})!=len(ids):
+        raise HTTPException(422,"Выберите разных пассажиров.")
+    departure=date.fromisoformat(ref["departure_at"][:10])
+    passengers=[]
+    docs=set()
+    ages=[]
+    customer=None
+    for profile in profiles:
+        _validate_air_passenger(profile,payload,group=True,birth_citizenship=data.birth_citizenship_confirmed)
+        age=_age_on(date.fromisoformat(profile["passenger"]["birthday"]),departure)
+        ages.append(age)
+        passenger={**profile["passenger"],"voyager_type":_avia_category(age)}
+        doc=passenger["document"]
+        identity=(doc["document_type"],re.sub(r"[\s-]+","",doc["number"]).upper())
+        if identity in docs:
+            raise HTTPException(422,"Один документ выбран для нескольких пассажиров.")
+        docs.add(identity)
+        if doc["document_type"] in ("RUSSIAN_PASSPORT","BIRTH_CERTIFICATE"):
+            names=profile.get("avia_names") or {}
+            if not names.get("first_name") or not names.get("last_name"):
+                raise HTTPException(422,"Укажите точное написание имени для авиабилета латиницей.")
+            passenger.update({k:names.get(k) for k in ("first_name","last_name","middle_name")})
+        if customer is None:
+            customer={**profile["customer"],**{k:passenger.get(k) for k in ("first_name","last_name","middle_name")}}
+        passengers.append(passenger)
+    actual=tuple(sum(p["voyager_type"]==kind for p in passengers) for kind in ("ADULT","CHILD","INFANT"))
+    if actual!=counts or ages[0]<18 or sum(a>=18 for a in ages)<counts[2]:
+        raise HTTPException(422,"Состав по возрасту не совпадает с поиском или недостаточно взрослых сопровождающих. Первым выберите взрослого получателя.")
+    summary=payload.get("offer_summary") or {}
+    from decimal import Decimal
+    try:
+        amount=Decimal(str(summary["price_amount"]))
+        if not amount.is_finite() or not 0<amount<=10000000 or summary["price_currency"]!="RUB":
+            raise ValueError("Invalid price")
+        if summary["departure_at"]!=ref["departure_at"] or summary["from"] in ("","—",None) or summary["to"] in ("","—",None) or summary.get("service_class")!=ref.get("service_class","Y"):
+            raise ValueError("Invalid trip")
+        if not summary["segments"] or any(not all(seg.get(k) not in (None,"","—") for k in ("from","to","flight","departure_at","arrival_at")) for seg in summary["segments"]):
+            raise ValueError("Incomplete segments")
+        if (payload["checkout_ref"].get("is_multi_pnr") or payload["checkout_ref"].get("checkout_parts") or summary.get("self_transfer")) and (summary.get("self_transfer") is not True or len(summary["segments"])<2):
+            raise ValueError("Missing self-transfer review")
+        if ref.get("return_departure_at") and (summary.get("return_departure_at")!=ref["return_departure_at"] or len(summary["segments"])<2 or not any(seg["departure_at"]==ref["return_departure_at"] for seg in summary["segments"][1:])):
+            raise ValueError("Missing return review")
+        _validate_group_avia_itinerary(ref,summary)
+    except Exception:
+        raise HTTPException(409,"Не удалось подтвердить маршрут, класс и цену группы.") from None
+    return ids,profiles,{"product":"avia","group_avia":True,"offer":ref,"summary":summary,
+                         "passengers":passengers,"customer":customer,
+                         "birth_citizenship_confirmed":bool(data.birth_citizenship_confirmed and any(p["document"]["document_type"]=="BIRTH_CERTIFICATE" for p in passengers))}
+
+
+def _booking_selection(collection, data, payload):
+    """The submitted order is the seat assignment, not a set of passengers."""
+    mode=payload.get("product")
+    # Assistant exact-seat quotes have their own trusted product_type contract.
+    # Do not interpret that rail reference as an aviation offer.
+    if mode is None and payload.get("product_type")=="rail":
+        if data.rail_infant or data.profile_ids not in (None,[data.profile_id]):
+            raise HTTPException(422,"Для этого предложения выберите одного взрослого пассажира.")
+        profile=_selected_profile(collection,data.profile_id)
+        _validate_air_passenger(profile,payload)
+        return [data.profile_id],[profile],_booking_snapshot(profile,payload)
+    if mode in ("rail","bus"):
+        try:
+            count=ground_count(payload)
+        except (ValueError,TypeError,KeyError):
+            raise HTTPException(409,"Предложение устарело.") from None
+    else:
+        count=sum(avia_party_counts(_safe_avia_offer(payload.get("checkout_ref") or {},group=True)))
+        raw_ref=payload.get("checkout_ref") or {}
+        if count>1 or raw_ref.get("is_multi_pnr") or raw_ref.get("checkout_parts") or raw_ref.get("return_departure_at") or (payload.get("offer_summary") or {}).get("self_transfer"):
+            return _group_avia_selection(collection,data,payload)
+    infant=data.rail_infant
+    if infant:
+        if mode!="rail" or not data.family_review or count>=9:
+            raise HTTPException(422,"Бесплатный билет без места доступен только в семейном оформлении поезда.")
+        count+=1
+    ids=data.profile_ids if data.profile_ids is not None else [data.profile_id]
+    if len(ids)!=count or len(set(ids))!=count or (count==1 and ids[0]!=data.profile_id):
+        raise HTTPException(422,"Выберите отдельного пассажира для каждого места.")
+    if count==1:
+        profile=_selected_profile(collection,ids[0])
+        _validate_booking_passenger(profile,payload)
+        snapshot=_booking_snapshot(profile,payload)
+        return ids,[profile],snapshot
+    if mode not in ("rail","bus"):
+        raise HTTPException(409,"Групповое оформление этого предложения недоступно.")
+    profiles=[_selected_profile(collection,key) for key in ids]
+    if len({_person_key(key,p) for key,p in zip(ids,profiles)})!=count:
+        raise HTTPException(422,"Выбран один человек с разными документами. Выберите разных пассажиров.")
+    departure=date.fromisoformat(payload["checkout_ref"]["departure_at"][:10])
+    ages=[_age_on(date.fromisoformat(p["passenger"]["birthday"]),departure) for p in profiles]
+    if ages[0]<18:
+        raise HTTPException(422,"Первым выберите взрослого получателя билетов.")
+    family_rail=mode=="rail" and (infant or any(age<18 for age in ages))
+    documents=set()
+    for profile in profiles:
+        _validate_booking_passenger(profile,payload,allow_rail_minor=family_rail)
+        doc=profile["passenger"]["document"]
+        identity=(doc["document_type"], re.sub(r"[\s-]+","",doc["number"]).upper())
+        if identity in documents:
+            raise HTTPException(422,"Один документ выбран для нескольких пассажиров. Проверьте профили.")
+        documents.add(identity)
+    snapshot={"product":mode,"offer":checked_ground_payload(payload),
+              "summary":payload["offer_summary"],"passengers":[{**p["passenger"],"voyager_type":"ADULT"} for p in profiles],
+              "customer":dict(profiles[0]["customer"])}
+    if family_rail:
+        if not data.family_review:
+            raise HTTPException(409,"Обновите форму, чтобы увидеть детский тариф и подтвердить все места.")
+        snapshot["family_rail"]=True
+        if infant:
+            snapshot["rail_infant"]=True
+    return ids,profiles,snapshot
+
+
+async def _quote_family_rail(snapshot,payload):
+    """Quote current child/adult seat assignments before hashing the confirmation."""
+    if not snapshot.get("family_rail"):
+        return
+    try:
+        ref=checked_ground_payload(payload)
+        raw=await tutu_mcp.get_rail_seatmap(payload["details_ref"],car_number=str(ref["car_number"]),view="full")
+        car=full_car(raw,str(ref["car_number"]))
+        departure=date.fromisoformat(ref["departure_at"][:10])
+        passengers=snapshot["passengers"]
+        assignments=[]
+        per_seat=[]
+        for number,passenger in zip(ref["seat_numbers"],passengers):
+            age=_age_on(date.fromisoformat(passenger["birthday"]),departure)
+            category=ticketed_category(age,raw.get("passenger_requirements"))
+            # A minor with a paid seat is never implicitly converted to a free baby.
+            passenger["voyager_type"]=category
+            assignments.append((str(number),category))
+            amount=ticketed_fares(car,[(str(number),category)]).get(ref["fare_type"])
+            if amount is None:
+                raise ValueError("Seat/category fare unavailable")
+            per_seat.append(str(amount))
+        if snapshot.get("rail_infant"):
+            baby=passengers[-1]
+            age=_age_on(date.fromisoformat(baby["birthday"]),departure)
+            if not free_infant_eligible(age,raw.get("passenger_requirements")):
+                raise ValueError("Free infant fare unavailable")
+            baby["voyager_type"]="INFANT"
+            per_seat.append("0")
+        total=ticketed_fares(car,assignments).get(ref["fare_type"])
+        if total is None:
+            raise ValueError("Common fare unavailable")
+        snapshot["summary"]={**payload["offer_summary"],"price_amount":str(total),
+                             "price_preliminary":True,"price_basis":"selected_passengers",
+                             "seat_prices":per_seat}
+    except Exception:
+        raise HTTPException(409,"Не удалось подтвердить семейный тариф для выбранных мест. Проверьте места и документы или оформите на Туту.") from None
+
+
+async def _recheck_group_avia(snapshot):
+    """Fail closed on stale fare; never substitute a different flight or variant."""
+    from decimal import Decimal
+    from bot.handlers.tutu import _booking_summary
+    ref=snapshot["offer"]
+    summary=snapshot["summary"]
+    a,c,i=avia_party_counts(ref)
+    try:
+        def query_place(value):
+            codes={a or b for a,b in re.findall(r"\(([A-Z]{3})\)|,\s*([A-Z]{3})(?:\s|,|$)",value)}
+            return next(iter(codes)) if len(codes)==1 else value
+        raw=await tutu_mcp.search_avia_all(summary.get("search_origin") or query_place(summary["from"]),summary.get("search_destination") or query_place(summary["to"]),ref["departure_at"][:10],adults=a,children=c,infants=i,**({"return_date":ref["return_departure_at"][:10]} if ref.get("return_departure_at") else {}))
+        matches=[]
+        for item in raw.get("offers") or []:
+            candidate=item.get("checkout_ref") or {}
+            try:
+                current=_safe_avia_offer(candidate,group=True)
+            except HTTPException:
+                continue
+            if any(current.get(k)!=ref.get(k) for k in ("departure_geo_city_id","arrival_geo_city_id","departure_at","service_class","return_departure_at")) or avia_party_counts(current)!=(a,c,i):
+                continue
+            try:
+                now=_booking_summary(item)
+            except (ValueError,TypeError,AttributeError,KeyError):
+                continue
+            if snapshot.get("birth_citizenship_confirmed") and now.get("domestic_ru") is not True:
+                continue
+            if any(now.get(k)!=summary.get(k) for k in ("from","to","departure_at","arrival_at","segments","service_class","fare_family","baggage","price_currency","self_transfer","return_departure_at","return_arrival_at","fare_conditions")):
+                continue
+            if current.get("offer_hash")!=ref.get("offer_hash") and not summary.get("fare_conditions"):
+                continue
+            if Decimal(str(now["price_amount"]))==Decimal(str(summary["price_amount"])):
+                matches.append(current)
+        if len(matches)!=1:
+            raise ValueError("Offer changed or not unique")
+        return matches[0]
+    except Exception:
+        raise HTTPException(409,"Не удалось подтвердить тот же авиабилет и цену всей группы. Повторите поиск.") from None
+
+
+def _selection_fingerprint(snapshot,ids,owner):
+    selection={"selected_profile_id":ids[0]} if len(ids)==1 else {"selected_profile_ids":ids}
+    return _profile_crypto().fingerprint({**snapshot,**selection},owner_id=owner,purpose="booking-snapshot")
+
+
+def _review_profile(profile,passenger,customer):
+    review=_flatten_profile(profile)
+    for key in ("first_name","last_name","middle_name"):
+        review[f"document_{key}"]=review[key]
+        review[key]=passenger.get(key) or ""
+        review[f"customer_{key}"]=customer.get(key) or ""
+    review["email"]=customer["email"]
+    review["phone"]=customer["phone"]
+    return review
 
 
 def _validate_payment_url(value: str) -> str:
@@ -1079,13 +1434,30 @@ async def api_booking_site_link(request: Request):
         raise HTTPException(409, "Оформление уже начато. Проверьте прежнюю бронь.")
     await _require_no_previous_attempt(session)
     ref = session["payload"].get("checkout_ref") or {}
-    _safe_avia_offer(ref)
+    if session["payload"].get("product") in ("rail","bus"):
+        try:
+            ref = {"transport":session["payload"]["product"], **checked_ground_payload(session["payload"])}
+        except (ValueError,KeyError,TypeError):
+            raise HTTPException(409, "Предложение устарело.") from None
+    else:
+        _safe_avia_offer(ref,group=True)
     try:
         result = await tutu_mcp.create_checkout_link(ref)
+        if result.get("kind")=="deeplink_parts":
+            parts=result.get("checkout_parts") or []
+            expected=ref.get("checkout_parts")
+            if not isinstance(parts,list) or len(parts)<2 or (isinstance(expected,list) and len(expected)!=len(parts)):
+                raise ValueError("Incomplete separate-ticket links")
+            links=[]
+            for i,part in enumerate(parts,1):
+                url=_validate_payment_url(str(part.get("checkout_url") or ""))
+                route=" → ".join(str(part.get(k) or "").strip() for k in ("from","to")) if part.get("from") and part.get("to") else ""
+                links.append({"url":url,"label":f"Билет {i} из {len(parts)}"+(" · "+route[:180] if route else "")})
+            return {"parts":links,"self_transfer":True}
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
     except Exception:
         raise HTTPException(502, "Не удалось получить ссылку. Повторите поиск.") from None
-    return {"url": url, "search_redirect": result.get("kind") == "search_redirect"}
+    return {"url": url, "search_redirect": result.get("kind") in ("search_redirect","deeplink_parts")}
 
 
 @app.post("/api/booking/prepare")
@@ -1106,10 +1478,14 @@ async def _prepare_saved_booking(data: BookingPrepare, session: dict):
     collection, profile_version = loaded
     if data.expected_version != profile_version:
         raise HTTPException(409, "Список изменился. Откройте форму заново.")
-    profile = _selected_profile(collection, data.profile_id)
-    _validate_air_passenger(profile, session["payload"])
-    snapshot = _booking_snapshot(profile, session["payload"])
-    snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    ids,profiles,snapshot = _booking_selection(collection,data,session["payload"])
+    profile=profiles[0]
+    await _quote_family_rail(snapshot,session["payload"])
+    snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
+    if snapshot.get("group_avia"):
+        await _recheck_group_avia(snapshot)
+    elif not snapshot.get("family_rail"):
+        await _recheck_ground(session["payload"])
     confirmation_token = secrets.token_urlsafe(32)
     prepared = await prepare_booking(
         session["launch_id"], session["telegram_id"], snapshot_hash, profile_version,
@@ -1117,19 +1493,22 @@ async def _prepare_saved_booking(data: BookingPrepare, session: dict):
     )
     if not prepared:
         raise HTTPException(409, "Состояние оформления изменилось. Откройте форму заново.")
-    review = _flatten_profile(profile)
-    # Even an older Mini App reads first_name/last_name/middle_name.
-    # Those fields MUST reflect the actual confirmed provider payload.
-    for key in ("first_name", "last_name", "middle_name"):
-        review[f"document_{key}"] = review[key]
-        review[key] = snapshot["passenger"].get(key) or ""
-        review[f"customer_{key}"] = snapshot["customer"].get(key) or ""
+    passengers=snapshot.get("passengers") or [snapshot["passenger"]]
+    reviews=[_review_profile(p,passenger,snapshot["customer"]) for p,passenger in zip(profiles,passengers)]
+    for i,review in enumerate(reviews):
+        seats=snapshot["offer"].get("seat_numbers") or []
+        review["seat_number"]=seats[i] if i<len(seats) else None
+        review["buyer"]=i==0
+        review["voyager_type"]=passengers[i]["voyager_type"]
+        if snapshot.get("family_rail"):
+            review["seat_price"]=snapshot["summary"]["seat_prices"][i]
     return {
-        "booking_state": "READY",
-        "profile_masked": _mask_profile(profile),
-        "offer_summary": session["payload"].get("offer_summary"),
-        "confirmation_token": confirmation_token,
-        "review": review,
+        "booking_state":"READY",
+        "profile_masked":_mask_profile(profile),
+        "offer_summary":snapshot["summary"],
+        "confirmation_token":confirmation_token,
+        "review":reviews[0],
+        "reviews":reviews,
     }
 
 
@@ -1269,14 +1648,30 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
     collection, profile_version = loaded
-    profile = _selected_profile(collection, data.profile_id)
-    _validate_air_passenger(profile, session["payload"])
+    ids,profiles,snapshot = _booking_selection(collection,data,session["payload"])
+    profile=profiles[0]
     if data.reviewed_profile is not None:
+        if len(ids)!=1:
+            raise HTTPException(422,"Сверьте весь состав пассажиров.")
         reviewed = _validated_profile(data.reviewed_profile)
         if _flatten_profile(reviewed) != _flatten_profile(profile):
             raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
-    snapshot = _booking_snapshot(profile, session["payload"])
-    snapshot_hash = _profile_crypto().fingerprint({**snapshot, "selected_profile_id": data.profile_id}, owner_id=session["telegram_id"], purpose="booking-snapshot")
+    await _quote_family_rail(snapshot,session["payload"])
+    snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
+    if snapshot.get("group_avia"):
+        fresh_ref = await _recheck_group_avia(snapshot)
+    else:
+        fresh_ref = None if snapshot.get("family_rail") else await _recheck_ground(session["payload"])
+    if session.get("assistant_browser_hash"):
+        if refreshed_assistant_ref is None:
+            raise HTTPException(409,"Подтвердите актуальное предложение ассистента.")
+        if session["payload"].get("product_type")=="rail":
+            transport_offer={"rail_offer":_safe_rail_offer(refreshed_assistant_ref,snapshot["summary"])}
+        else:
+            transport_offer={"avia_offer":_safe_avia_offer(refreshed_assistant_ref)}
+    else:
+        product=snapshot.get("product","avia")
+        transport_offer={f"{product}_offer":fresh_ref if isinstance(fresh_ref,dict) and product in ("bus","avia") else snapshot["offer"]}
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
@@ -1286,15 +1681,10 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
         raise HTTPException(409, "Подтверждение устарело или данные изменились. Перечитайте сведения заново.")
     phase = "provider_call"
     try:
-        if session["payload"].get("product_type") == "rail":
-            transport_offer = {"rail_offer": _safe_rail_offer(
-                refreshed_assistant_ref or snapshot["offer"], snapshot["summary"]
-            )}
-        else:
-            transport_offer = {"avia_offer": _safe_avia_offer(refreshed_assistant_ref)
-                if refreshed_assistant_ref else snapshot["offer"]}
         result = await tutu_mcp.register_checkout_passengers(
-            passengers=[snapshot["passenger"]], customer=snapshot["customer"], **transport_offer,
+            passengers=snapshot.get("passengers") or [snapshot["passenger"]],
+            customer=snapshot["customer"],
+            **transport_offer,
         )
         phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))

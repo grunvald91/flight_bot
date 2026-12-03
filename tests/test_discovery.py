@@ -1,6 +1,4 @@
 import asyncio
-import importlib
-import sys
 import types
 from unittest.mock import AsyncMock
 
@@ -9,41 +7,23 @@ import pytest
 
 @pytest.fixture
 def modules(monkeypatch):
-    def module(name, **items):
-        obj = types.ModuleType(name)
-        obj.__dict__.update(items)
-        monkeypatch.setitem(sys.modules, name, obj)
-        return obj
-
+    from bot.services import international_discovery as discovery
+    from bot.handlers import discover as handler
     resolver = types.SimpleNamespace(
         get_country_code=lambda code: "RU" if code == "MOW" else "TR",
         get_city_name=lambda code: code,
     )
     source = types.SimpleNamespace(search_destinations_on_date=AsyncMock())
     provider = types.SimpleNamespace(search_avia=AsyncMock())
-    cache = types.SimpleNamespace(put=lambda value: "key")
-    module("bot", __path__=["bot"])
-    module("bot.services", __path__=["bot/services"])
-    module("bot.handlers", __path__=["bot/handlers"])
-    module("bot.services.aviasales_api", aviasales_api=source)
-    module("bot.services.city_resolver", city_resolver=resolver)
-    module("bot.services.tutu_mcp", tutu_mcp=provider, tutu_search_cache=cache,
-           tutu_checkout_cache=cache, passenger_booking_cache=cache)
-    module("bot.handlers.tutu", _booking_summary=lambda x: "", _format_offer=lambda x: "offer")
-    module("bot.keyboards", __path__=[])
-    module("bot.keyboards.calendar_kb", calendar_keyboard=lambda x: None)
-    module("bot.states", __path__=[])
-    module("bot.states.search", InternationalDiscoveryStates=types.SimpleNamespace(
-        choosing_origin=None, choosing_date=None))
-    module("bot.utils", __path__=[])
-    module("bot.utils.parsers", _parse_date=lambda x: x)
-    for name in ("bot.services.international_discovery", "bot.handlers.discover"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
-    discovery = importlib.import_module("bot.services.international_discovery")
-    handler = importlib.import_module("bot.handlers.discover")
-    # Unit tests must never write fabricated offers to the server's archive.
-    handler.discovery_archive = types.SimpleNamespace(put=lambda *args: None,
-                                                       get=lambda key: None)
+    cache = types.SimpleNamespace(put=lambda value: "key", get=lambda key: None)
+    monkeypatch.setattr(discovery, "city_resolver", resolver)
+    monkeypatch.setattr(discovery, "aviasales_api", source)
+    monkeypatch.setattr(discovery, "tutu_mcp", provider)
+    monkeypatch.setattr(handler, "city_resolver", resolver)
+    monkeypatch.setattr(handler, "tutu_search_cache", cache)
+    monkeypatch.setattr(handler, "send_offers_widget", AsyncMock(return_value=False))
+    monkeypatch.setattr(handler, "discovery_archive", types.SimpleNamespace(
+        put=lambda *args: None, get=lambda key: None))
     return discovery, handler, source, provider
 
 
@@ -126,6 +106,9 @@ async def test_handler_warns_and_shows_every_verified_offer_sorted_after_incompl
         def __init__(self):
             self.sent = []
             self.edits = []
+            self.bot = None
+            self.chat = types.SimpleNamespace(id=42, type="private")
+            self.from_user = types.SimpleNamespace(id=42)
         async def answer(self, text, **kwargs):
             self.sent.append(text)
             return self
@@ -220,6 +203,9 @@ async def test_empty_result_with_failed_route_is_not_declared_no_fares(modules):
         def __init__(self):
             self.sent = []
             self.edits = []
+            self.bot = None
+            self.chat = types.SimpleNamespace(id=42, type="private")
+            self.from_user = types.SimpleNamespace(id=42)
         async def answer(self, text, **kwargs):
             self.sent.append(text)
             return self
@@ -246,7 +232,6 @@ async def test_discovery_navigation_restores_archive_without_stale_booking(modul
     })
     handler.discovery_archive = archive
     handler.tutu_search_cache.get = lambda key: None  # process restarted
-    handler.tutu_checkout_cache.put = lambda value: pytest.fail("stale checkout minted")
     edits, answers = [], []
     class Callback:
         data = "discpage:searchkey:1"
@@ -256,10 +241,10 @@ async def test_discovery_navigation_restores_archive_without_stale_booking(modul
     await handler.discovery_page(Callback())
     assert len(edits) == 1
     assert "2 из 2" in edits[0][0]
-    assert "устар" in edits[0][0].lower()
+    assert "сохранённые результаты" in edits[0][0].lower()
     assert "7 непроверенных" in edits[0][0]
     buttons = [button for row in edits[0][1]["reply_markup"].inline_keyboard for button in row]
-    assert not any(button.callback_data and button.callback_data.startswith(("tutubuy:", "tutubook:")) for button in buttons)
+    assert not any(button.callback_data and button.callback_data.startswith(("tutubuy:", "tutubook:", "discbuy:", "discbook:")) for button in buttons)
     assert not any("устарели" in (answer or "") for answer in answers)
 
 

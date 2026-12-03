@@ -29,13 +29,14 @@ _PART_FIELDS = (
 )
 _SUMMARY_FIELDS = (
     "from", "to", "departure_at", "arrival_at", "price_amount",
-    "price_currency", "service_class",
+    "price_currency", "service_class", "fare_family", "baggage", "return_departure_at",
+    "return_arrival_at", "self_transfer", "domestic_ru", "search_origin", "search_destination",
 )
-_SEGMENT_FIELDS = ("from", "to", "departure_at", "arrival_at", "flight", "carrier")
+_SEGMENT_FIELDS = ("from", "to", "departure_at", "arrival_at", "flight", "carrier", "from_geo_point_id", "to_geo_point_id", "baggage", "service_class", "self_transfer")
 _SENSITIVE_KEYS = frozenset(("passport", "passport_number", "document", "document_number",
                              "birth_date", "first_name", "last_name", "email", "phone",
                              "contact", "passenger_name", "passenger_data"))
-_NESTED_FLIGHT_FIELDS = frozenset(("name", "city", "code", "iata", "id", "airport",
+_NESTED_FLIGHT_FIELDS = frozenset(("name", "city", "city_name", "terminal", "code", "iata", "id", "airport",
                                    "from", "to", "flights", "flight", "number",
                                    "voyage_no", "carrier", "airline", "departure_at",
                                    "arrival_at", "offer_hash", "service_class"))
@@ -81,8 +82,12 @@ def _offer_summary(summary: dict) -> dict:
     if not isinstance(summary, dict):
         return {}
     result = {name: _scalar(summary[name]) for name in _SUMMARY_FIELDS if name in summary}
+    conditions=summary.get("fare_conditions")
+    if isinstance(conditions,dict):
+        result["fare_conditions"]={k:_redact_sensitive(v) for k,v in conditions.items() if k in ("fare_family","refundable","changeable","exchangeable","baggage","cabin_baggage","carry_on")}
     result["segments"] = [
-        {name: _scalar(segment[name]) for name in _SEGMENT_FIELDS if name in segment}
+        {**{name: _scalar(segment[name]) for name in _SEGMENT_FIELDS if name in segment},
+         **({"fare_conditions": _redact_sensitive(segment["fare_conditions"])} if isinstance(segment.get("fare_conditions"),dict) else {})}
         for segment in summary.get("segments", []) if isinstance(segment, dict)
     ]
     return result
@@ -96,10 +101,19 @@ def can_open_result(payload: dict, callback) -> bool:
     user = getattr(getattr(callback, "from_user", None), "id", None)
     chat_now = getattr(getattr(getattr(callback, "message", None), "chat", None), "id", None)
     if owner is not None:
-        return user == owner or (chat is not None and user == chat == chat_now)
+        return user == owner and (chat is None or chat_now == chat)
     if chat is not None:
-        return chat_now == chat
+        return chat_now == chat and not any(offer.get("checkout_ref") for offer in payload.get("offers") or [])
     return not any(offer.get("checkout_ref") for offer in payload.get("offers") or [])
+
+
+def _card_segment_conditions(conditions):
+    result={k:_scalar(conditions[k]) for k in ("refundable","changeable","exchangeable") if k in conditions}
+    for key in ("baggage","cabin_baggage","carry_on"):
+        bag=conditions.get(key)
+        if isinstance(bag,dict):
+            result[key]={k:_scalar(bag[k]) for k in ("included","pieces","kg","weight_kg") if k in bag}
+    return result
 
 
 def _display_offer(offer: dict, summary: dict | None = None) -> dict:
@@ -120,28 +134,40 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
         "duration_min": offer.get("duration_min"),
         "carriers": [str(value) for value in (offer.get("carriers") or [])],
         "checkout_ref": _link_ref(offer.get("checkout_ref") or {}),
-        "booking_summary": _offer_summary(summary or {}),
+        "has_self_transfer": offer.get("has_self_transfer") is True or offer.get("is_multi_pnr") is True,
+        "booking_summary": _offer_summary(summary if isinstance(summary,dict) else offer.get("booking_summary") or {}),
     }
-    result["legs"] = [{
+    result["legs"] = [({
         "from": _flight_value(leg.get("from")),
         "to": _flight_value(leg.get("to")),
-        "segments": [{"voyage_no": segment.get("voyage_no")}
-                     for segment in (leg.get("segments") or []) if isinstance(segment, dict)],
-    } for leg in (offer.get("legs") or []) if isinstance(leg, dict)]
+        **{k:_scalar(leg[k]) for k in ("label","departure_at","arrival_at","duration_min") if k in leg},
+        # Preserve empty/malformed positions as empty dicts: the transfer-count
+        # validator must reach the same result before and after a restart.
+        "segments": [({"voyage_no": _scalar(segment.get("voyage_no")),
+                       "departure_at": _scalar(segment.get("departure_at")),
+                       "arrival_at": _scalar(segment.get("arrival_at")),
+                       **{k:_scalar(segment[k]) for k in ("carrier","airline","flight_number","duration_min","service_class","cabin","from_geo_point_id","to_geo_point_id") if k in segment},
+                       **{k:_flight_value(segment[k]) for k in ("from","to") if k in segment},
+                       **({"connection":{k:_scalar(segment["connection"][k]) for k in ("self_transfer","layover_min") if k in segment["connection"]}} if isinstance(segment.get("connection"),dict) else {}),
+                       **({"conditions":_card_segment_conditions(segment["conditions"])} if isinstance(segment.get("conditions"),dict) else {})}
+                      if isinstance(segment, dict) and segment else {})
+                     for segment in (leg.get("segments") or [])]
+                     if isinstance(leg.get("segments"), list) else [],
+    } if isinstance(leg, dict) else {}) for leg in (offer.get("legs") or [])] if isinstance(offer.get("legs"), list) else []
     result["variants"] = []
     for variant in (offer.get("variants") or []):
         if not isinstance(variant, dict):
             continue
-        conditions = variant.get("conditions") or {}
-        baggage = conditions.get("baggage") or {}
-        cabin = conditions.get("cabin_baggage") or {}
-        result["variants"].append({"conditions": {
-            "fare_family": conditions.get("fare_family"),
-            "refundable": conditions.get("refundable"),
-            "changeable": conditions.get("changeable"),
-            "baggage": {name: baggage.get(name) for name in ("pieces", "kg")},
-            "cabin_baggage": {name: cabin.get(name) for name in ("pieces", "kg", "dimensions")},
-        }})
+        conditions = variant.get("conditions")
+        conditions = conditions if isinstance(conditions,dict) else {}
+        visible = _card_segment_conditions(conditions)
+        if "fare_family" in conditions:
+            visible["fare_family"] = _scalar(conditions["fare_family"])
+        for name in ("baggage","cabin_baggage","carry_on"):
+            bag=conditions.get(name)
+            if isinstance(bag,dict) and "dimensions" in bag:
+                visible.setdefault(name,{})["dimensions"]=_scalar(bag["dimensions"])
+        result["variants"].append({"conditions":visible})
     return result
 
 
@@ -171,8 +197,14 @@ class DiscoveryArchive:
             "offers": [_display_offer(offer, summaries[index] if index < len(summaries) else None)
                        for index, offer in enumerate(payload.get("offers", []))],
             "meta": {name: (payload.get("meta") or {}).get(name)
-                     for name in ("origin", "destination", "departure_date", "unverified", "owner_id", "chat_id", "kind", "compare_fares", "party")},
+                     for name in ("origin", "destination", "departure_date", "return_date", "unverified", "owner_id", "chat_id", "kind", "compare_fares", "party")},
         }
+        nearby = (payload.get("meta") or {}).get("nearby")
+        if isinstance(nearby, list):
+            display["meta"]["nearby"] = [
+                {"day": _scalar(row.get("day")), "price": _scalar(row.get("price"))}
+                for row in nearby[:2] if isinstance(row, dict)
+            ]
         encoded = json.dumps(display, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as conn:
             with conn:
@@ -222,7 +254,8 @@ class DiscoveryArchive:
                 meta.get("kind") != "month"):
             raise ValueError("Month results require a private owner and chat")
         fields = ("origin", "destination", "price", "departure_at",
-                  "transfers", "airline", "flight_number", "duration")
+                  "transfers", "airline", "flight_number", "duration",
+                  "currency", "return_at", "return_date")
         options = []
         for row in payload.get("options") or []:
             if isinstance(row, dict):

@@ -35,6 +35,22 @@ on:
       - "tests/test_channel_publisher.py"
       - "bot/handlers/browse.py"
       - "bot/services/discovery_archive.py"
+      - "bot/services/unified_search.py"
+      - "bot/services/search_orchestrator.py"
+      - "bot/services/price_calendar.py"
+      - "bot/services/results_controller.py"
+      - "bot/services/ticket_card.py"
+      - "bot/services/flight_card_integration.py"
+      - "bot/services/flight_card_view.py"
+      - "bot/templates/flight_card.html.j2"
+      - "bot/services/ticket_card_adapter.py"
+      - "bot/services/ticket_images.py"
+      - "bot/services/ticket_presentation.py"
+      - "bot/services/rail_seatmap.py"
+      - "bot/services/ground_booking.py"
+      - "bot/handlers/rail_seats.py"
+      - "bot/services/tutu_mcp.py"
+      - "bot/services/city_resolver.py"
       - "bot/widgets/**"
 
 permissions:
@@ -48,7 +64,7 @@ concurrency:
 env:
   # Единый список файлов: по нему делается резервная копия, загрузка и откат.
   # Правила въезда (entry.py, entry_rules.py) вручную сверяются с источниками, см. VERIFIED_COUNTRY_RULES (21 страна); поиск по стране вместо города, названия стран
-  DEPLOY_FILES: "bot/config.py,bot/main.py,bot/handlers/admin.py,bot/handlers/common.py,bot/handlers/settings.py,bot/services/assistant_pairing.py,bot/handlers/calendar.py,bot/handlers/search.py,bot/handlers/history.py,bot/handlers/tutu.py,bot/handlers/subscriptions.py,bot/handlers/travel.py,bot/handlers/entry.py,bot/handlers/browse.py,bot/handlers/discover.py,bot/handlers/month.py,bot/keyboards/common_kb.py,bot/keyboards/calendar_kb.py,bot/states/search.py,bot/services/scheduler.py,bot/services/notifications.py,bot/services/channel_publisher.py,bot/services/tutu_mcp.py,bot/services/entry_rules.py,bot/services/fast_browse.py,bot/services/discovery_archive.py,bot/services/aviasales_api.py,bot/services/search_prefs.py,bot/services/countries.py,bot/services/country_search.py,bot/widgets/__init__.py,bot/widgets/browse.py,bot/widgets/browse.html,bot/widgets/offers.py,bot/widgets/offers.html,bot/widgets/month.py,bot/widgets/month.html,database/crud.py,database/database.py,database/models.py,data/kdmid_entry_rules.csv"
+  DEPLOY_FILES: "bot/config.py,bot/main.py,bot/handlers/admin.py,bot/handlers/common.py,bot/handlers/calendar.py,bot/handlers/search.py,bot/handlers/history.py,bot/handlers/tutu.py,bot/handlers/subscriptions.py,bot/handlers/travel.py,bot/handlers/entry.py,bot/handlers/browse.py,bot/handlers/discover.py,bot/handlers/month.py,bot/keyboards/common_kb.py,bot/keyboards/calendar_kb.py,bot/states/search.py,bot/services/scheduler.py,bot/services/notifications.py,bot/services/channel_publisher.py,bot/services/tutu_mcp.py,bot/services/city_resolver.py,bot/services/entry_rules.py,bot/services/fast_browse.py,bot/services/discovery_archive.py,bot/services/aviasales_api.py,bot/services/unified_search.py,bot/services/search_orchestrator.py,bot/services/price_calendar.py,bot/services/results_controller.py,bot/services/ticket_card.py,bot/services/flight_card_integration.py,bot/services/flight_card_view.py,bot/templates/flight_card.html.j2,bot/services/ticket_card_adapter.py,bot/services/ticket_images.py,bot/services/ticket_presentation.py,bot/services/rail_seatmap.py,bot/services/ground_booking.py,bot/handlers/rail_seats.py,bot/services/search_prefs.py,bot/services/countries.py,bot/services/country_search.py,bot/widgets/__init__.py,bot/widgets/browse.py,bot/widgets/browse.html,bot/widgets/offers.py,bot/widgets/offers.html,bot/widgets/month.py,bot/widgets/month.html,database/crud.py,database/database.py,database/models.py,data/kdmid_entry_rules.csv,bot/handlers/settings.py,bot/services/assistant_pairing.py"
 
 jobs:
   test:
@@ -92,6 +108,65 @@ jobs:
         run: |
           echo "::warning::KDMID недоступен — файл правил въезда на сервере не обновляется"
           echo "DEPLOY_FILES=$(echo "$DEPLOY_FILES" | tr ',' '\n' | grep -vx 'data/kdmid_entry_rules.csv' | paste -sd, -)" >> "$GITHUB_ENV"
+
+      - name: Prepare and verify the ticket-image runtime before replacing files
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          script: |
+            set -eu
+            cd /opt/flight_bot
+            umask 022
+            venv/bin/python -m pip install 'playwright>=1.51,<2' 'jinja2>=3.1,<4'
+            install -d -m 0755 .render-runtime/browsers
+            export PLAYWRIGHT_BROWSERS_PATH=/opt/flight_bot/.render-runtime/browsers
+            if ! venv/bin/python -m playwright install chromium --only-shell; then
+              # For Linux x86_64 the package pins a Chrome for Testing version.
+              # Its official storage is an alternative to the Playwright redirect.
+              [ "$(uname -m)" = x86_64 ]
+              read -r revision version <<< "$(venv/bin/python - <<'PYCODE'
+            import json, re
+            from pathlib import Path
+            import playwright
+            spec = Path(playwright.__file__).parent / "driver/package/browsers.json"
+            browser = next(row for row in json.loads(spec.read_text())["browsers"]
+                           if row["name"] == "chromium-headless-shell")
+            revision, version = browser["revision"], browser["browserVersion"]
+            assert re.fullmatch(r"[0-9]+", revision) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version)
+            print(revision, version)
+            PYCODE
+              )"
+              temp=$(mktemp -d "$PLAYWRIGHT_BROWSERS_PATH/.download.XXXXXX")
+              trap 'rm -rf -- "$temp"' EXIT
+              curl -fsSL --max-time 120 \
+                "https://storage.googleapis.com/chrome-for-testing-public/$version/linux64/chrome-headless-shell-linux64.zip" \
+                -o "$temp/browser.zip"
+              unzip -q "$temp/browser.zip" -d "$temp"
+              test -x "$temp/chrome-headless-shell-linux64/chrome-headless-shell"
+              target="$PLAYWRIGHT_BROWSERS_PATH/chromium_headless_shell-$revision"
+              install -d -m 0755 "$target"
+              cp -a "$temp/chrome-headless-shell-linux64" "$target/"
+            fi
+            service_user=$(systemctl show flight-bot -p User --value)
+            runuser -u "${service_user:-root}" -- env PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" \
+              venv/bin/python - <<'PYCODE'
+            import asyncio
+            from playwright.async_api import async_playwright
+
+            async def check():
+                async with async_playwright() as pw:
+                    browser = await pw.chromium.launch(args=["--no-sandbox"])
+                    try:
+                        page = await browser.new_page()
+                        await page.set_content("<main>Ticket render probe</main>")
+                        assert (await page.screenshot()).startswith(b"\x89PNG")
+                    finally:
+                        await browser.close()
+
+            asyncio.run(check())
+            PYCODE
 
       - name: Back up files that will be replaced
         uses: appleboy/ssh-action@v1
@@ -150,6 +225,23 @@ jobs:
             venv/bin/python -m compileall -q bot database || rollback "код не компилируется"
             # Проверяем, что все модули импортируются (ловит отсутствующие файлы), бот при этом не запускается
             venv/bin/python -c "import bot.main; from bot.widgets.offers import _template; from bot.widgets.month import _template as mt; _template(); mt()" || rollback "ошибка импорта или размера HTML-карточки"
+
+            service_user=$(systemctl show flight-bot -p User --value)
+            runuser -u "${service_user:-root}" -- venv/bin/python - <<'PYCODE' || rollback "нет рабочего изображения билета"
+            import asyncio
+            from bot.services.ticket_card import CardRenderer, EXAMPLES
+
+            async def check():
+                async with asyncio.timeout(30):
+                    renderer = CardRenderer()
+                    try:
+                        await renderer.start()
+                        assert (await renderer.render(EXAMPLES["plane"])).startswith(b"\x89PNG")
+                    finally:
+                        await renderer.close()
+
+            asyncio.run(check())
+            PYCODE
 
             STARTED_AT=$(date +%s)
             systemctl restart flight-bot || rollback "не удалось перезапустить бота"
