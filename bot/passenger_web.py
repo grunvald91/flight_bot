@@ -34,7 +34,7 @@ from bot.services.passenger_profile_store import (
 )
 from bot.services.telegram_web_auth import validate_telegram_init_data
 from bot.services.tutu_mcp import CheckoutNotSent, tutu_mcp
-from bot.services.ground_booking import checked_ground_payload, ground_count
+from bot.services.ground_booking import checked_ground_payload, ground_count, refresh_bus
 from bot.services.rail_seatmap import full_car, common_fares
 from database.database import init_db
 
@@ -490,7 +490,12 @@ def _validate_booking_passenger(profile: dict, payload: dict) -> None:
         raise HTTPException(409, "Проверьте взрослый профиль, срок документа и дату поездки. При необходимости оформите на сайте.") from None
 
 
-async def _recheck_ground(payload: dict) -> None:
+async def _recheck_ground(payload: dict) -> dict | None:
+    if payload.get("product") == "bus":
+        try:
+            return await refresh_bus(payload,tutu_mcp)
+        except Exception:
+            raise HTTPException(409,"Не удалось подтвердить тот же автобус и цену группы. Повторите поиск.") from None
     if payload.get("product") != "rail":
         return
     from decimal import Decimal
@@ -1002,7 +1007,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         if _flatten_profile(reviewed) != _flatten_profile(profile):
             raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
     snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
-    await _recheck_ground(session["payload"])
+    fresh_ref = await _recheck_ground(session["payload"])
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
@@ -1014,7 +1019,7 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
         result = await tutu_mcp.register_checkout_passengers(
             passengers=snapshot.get("passengers") or [snapshot["passenger"]],
             customer=snapshot["customer"],
-            **{f"{snapshot.get('product', 'avia')}_offer": snapshot["offer"]},
+            **{f"{snapshot.get('product', 'avia')}_offer": fresh_ref if isinstance(fresh_ref,dict) and snapshot.get("product")=="bus" else snapshot["offer"]},
         )
         phase = "payment_url"
         pay_url = _validate_payment_url(str(result.get("pay_url") or ""))
