@@ -30,7 +30,7 @@ _PART_FIELDS = (
 _SUMMARY_FIELDS = (
     "from", "to", "departure_at", "arrival_at", "price_amount",
     "price_currency", "service_class", "fare_family", "baggage", "return_departure_at",
-    "return_arrival_at", "self_transfer", "domestic_ru",
+    "return_arrival_at", "self_transfer", "domestic_ru", "search_origin", "search_destination",
 )
 _SEGMENT_FIELDS = ("from", "to", "departure_at", "arrival_at", "flight", "carrier", "from_geo_point_id", "to_geo_point_id")
 _SENSITIVE_KEYS = frozenset(("passport", "passport_number", "document", "document_number",
