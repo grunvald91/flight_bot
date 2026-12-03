@@ -283,11 +283,15 @@ class CardRenderer:
             await self._pw.stop()
 
     async def render(self, ticket: dict) -> bytes:
+        return await self.render_html(build_html(ticket))
+
+    async def render_html(self, html: str) -> bytes:
         page = await self._browser.new_page(
             viewport={"width": 600, "height": 900}, device_scale_factor=self.scale
         )
         try:
-            await page.set_content(build_html(ticket), wait_until="load")
+            await page.route("**/*", lambda route: route.abort())
+            await page.set_content(html, wait_until="load")
             await page.evaluate("document.fonts.ready")
             return await (await page.query_selector(".frame")).screenshot(type="png")
         finally:
