@@ -34,7 +34,14 @@
     return data;
   };
 
-  const fmtDate = value => value ? new Date(value.length===10 ? value+'T00:00:00' : value).toLocaleString('ru-RU',{dateStyle:'medium',timeStyle:value.length===10?undefined:'short'}) : '—';
+  // Keep the provider's local departure/arrival clock, not the phone's timezone.
+  const fmtDate = value => {
+    if (typeof value !== 'string') return '—';
+    const match=value.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/);
+    if (!match) return '—';
+    const [,year,month,day,hour,minute,offset]=match;
+    return day+'.'+month+'.'+year+(hour!==undefined?' '+hour+':'+minute+(offset?' UTC'+(offset==='Z'?'+00:00':offset):''):'');
+  };
   const addLine = (box, label, value) => { const div=document.createElement('div'); const b=document.createElement('b'); b.textContent=label+': '; div.appendChild(b); div.appendChild(document.createTextNode(value ?? '—')); box.appendChild(div); };
 
   const documentLabel = type => ({RUSSIAN_PASSPORT:'Паспорт РФ',FOREIGN_PASSPORT:'Загранпаспорт',BIRTH_CERTIFICATE:'Свидетельство о рождении РФ'}[type] || 'Документ');
