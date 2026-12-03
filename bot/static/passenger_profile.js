@@ -9,6 +9,7 @@
   let editingId = null;
   let documentFor = null;
   let confirmedProfileId = null;
+  let confirmedProfileIds = null;
   let editorRequest = 0;
   let reviewRequest = 0;
   let ordinaryUrl = '';
@@ -87,6 +88,39 @@
     $('profileHeading').textContent='Добавить пассажира';
   }
 
+  function groupCount() {
+    const summary=context?.offer_summary;
+    return summary?.product==='rail'?(summary.seat_numbers?.length||1):
+      summary?.product==='bus'?(summary.passenger_count||1):1;
+  }
+  function selectedBookingIds() {
+    return groupCount()>1?Array.from($('groupPassengers').querySelectorAll('select'),s=>s.value):[$('bookingProfile').value];
+  }
+  function renderGroupSelectors() {
+    const box=$('groupPassengers'),count=groupCount();
+    const previous=Array.from(box.querySelectorAll('select'),s=>s.value);
+    box.textContent='';
+    box.classList.toggle('hidden',count<=1);
+    if (count<=1) return;
+    $('bookingProfileField').classList.add('hidden');
+    const note=document.createElement('p'); note.className='muted';
+    note.textContent='Выберите отдельного пассажира для каждого места. Первый пассажир — взрослый получатель билетов.';
+    box.appendChild(note);
+    for(let i=0;i<count;i++) {
+      const label=document.createElement('label');
+      label.textContent=context.offer_summary.product==='rail'?'Место '+context.offer_summary.seat_numbers[i]:'Пассажир '+(i+1);
+      const select=$('bookingProfile').cloneNode(true);
+      select.removeAttribute('id');
+      select.disabled=false;
+      const placeholder=document.createElement('option');
+      placeholder.value=''; placeholder.textContent='Выберите документ';
+      select.prepend(placeholder);
+      select.value=previous[i]||'';
+      select.addEventListener('change',()=>{invalidateConfirmation();});
+      label.appendChild(select); box.appendChild(label);
+    }
+  }
+
   function renderProfiles(preferred) {
     const profiles=context.profiles || [];
     for (const id of ['profileSelect','bookingProfile']) {
@@ -117,6 +151,7 @@
     $('reviewProfile').disabled=!profiles.length;
     $('bookingProfileField').classList.toggle('hidden',profiles.length<=1);
     $('deleteBtn').classList.toggle('hidden',!profiles.length);
+    renderGroupSelectors();
   }
 
   function formData() {
@@ -172,8 +207,9 @@
     addLine(box,'Телефон',profile.phone);
   }
 
-  function renderFullReview(profile) {
-    const box=$('passengerSummary'); box.textContent='';
+  function renderFullReview(profile, target=null) {
+    const box=target||$('passengerSummary'); if (!target) box.textContent='';
+    if (profile.seat_number) addLine(box,'Место этого пассажира',profile.seat_number);
     const russian=profile.document_type==='RUSSIAN_PASSPORT';
     const ticketName=[profile.last_name,profile.first_name,profile.middle_name].filter(Boolean).join(' ');
     const documentName=[profile.document_last_name,profile.document_first_name,profile.document_middle_name].filter(Boolean).join(' ') || ticketName;
@@ -202,7 +238,7 @@
   }
 
   function invalidateConfirmation() {
-    reviewRequest++; confirmationToken=''; confirmedProfileId=null;
+    reviewRequest++; confirmationToken=''; confirmedProfileId=null; confirmedProfileIds=null;
     $('passengerSummary').textContent='';
     $('bookingConsent').checked=false;
     $('bookingConsent').disabled=true;
@@ -300,21 +336,33 @@
       return;
     }
     renderPassenger((context.profiles || []).find(p=>p.id===$('bookingProfile').value));
-    if (document.visibilityState==='visible') await prepareReview();
+    if (document.visibilityState==='visible' && groupCount()===1) await prepareReview();
   }
 
   async function prepareReview() {
     if (bookingInFlight || !context || !context.has_profile || ['SUCCEEDED','UNKNOWN','FAILED_DEFINITE','PREVIOUS_ATTEMPT'].includes(context.booking_state) || document.visibilityState==='hidden') return;
     const wasBusy=profileBusy; profileBusy=true; invalidateConfirmation(); $('reviewProfile').disabled=true; $('bookingProfile').disabled=true;
-    const id=$('bookingProfile').value;
+    const ids=selectedBookingIds();
+    const id=ids[0];
+    if (ids.length!==groupCount() || ids.some(v=>!v) || new Set(ids).size!==ids.length) {
+      setStatus('bookingStatus','Выберите отдельный документ для каждого пассажира.','error');
+      profileBusy=wasBusy; $('reviewProfile').disabled=false; $('bookingProfile').disabled=false; return;
+    }
     const selected=(context.profiles || []).find(p=>p.id===id);
     $('editBookingProfile').textContent=editorOpen?'Скрыть управление пассажирами':!['rail','bus'].includes(context?.offer_summary?.product) && selected?.single_booking_supported!==false && selected?.avia_ready===false?'Указать латиницу для авиабилета':'Изменить или добавить пассажира';
     const requestId=reviewRequest;
     try {
-      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,review_full:true,expected_version:context.profile_version})});
-      if (requestId!==reviewRequest || $('bookingProfile').value!==id) return;
-      confirmationToken=review.confirmation_token; confirmedProfileId=id;
-      renderFullReview(review.review);
+      const review=await api('api/booking/prepare',{method:'POST',body:JSON.stringify({profile_id:id,profile_ids:ids,review_full:true,expected_version:context.profile_version})});
+      if (requestId!==reviewRequest || JSON.stringify(selectedBookingIds())!==JSON.stringify(ids)) return;
+      confirmationToken=review.confirmation_token; confirmedProfileId=id; confirmedProfileIds=ids.slice();
+      if(groupCount()>1) {
+        const box=$('passengerSummary'); box.textContent='';
+        for(const [i,p] of (review.reviews||[]).entries()) {
+          const heading=document.createElement('h3');
+          heading.textContent='Пассажир '+(i+1)+(p.buyer?' · получатель билетов':'');
+          box.appendChild(heading); renderFullReview(p,box);
+        }
+      } else renderFullReview(review.review);
       $('bookingConsent').disabled=false;
       $('reviewProfile').classList.add('hidden');
       setStatus('bookingStatus','Сверьте полные данные и подтвердите оформление.');
@@ -494,15 +542,16 @@
     bookingInFlight=true;
     const token=confirmationToken;
     const id=confirmedProfileId;
+    const ids=confirmedProfileIds;
     ordinaryUrl=''; $('ordinaryLink').removeAttribute('href'); $('ordinaryLink').classList.add('hidden');
-    if (!id || id!==$('bookingProfile').value) { invalidateConfirmation(); bookingInFlight=false; return; }
+    if (!id || !ids || JSON.stringify(ids)!==JSON.stringify(selectedBookingIds())) { invalidateConfirmation(); bookingInFlight=false; return; }
     invalidateConfirmation();
     $('saveBtn').disabled=true;
     $('deleteBtn').disabled=true;
     setStatus('bookingStatus','Передаю подтверждённые данные в Туту, без оплаты…');
     try {
       const result=await api('api/booking/confirm',{method:'POST',body:JSON.stringify({
-        confirmed:true,reviewed_full:true,profile_id:id,confirmation_token:token
+        confirmed:true,reviewed_full:true,profile_id:id,profile_ids:ids,confirmation_token:token
       })});
       $('profileForm').reset();
       $('profileCard').classList.add('hidden'); $('existingCard').classList.add('hidden');
