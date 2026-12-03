@@ -333,21 +333,21 @@ def _list_card(key, payload, mode="a", sort="p", page=0):
     meta = payload["meta"]
     tickets = payload["options"]
     today = date.today().isoformat()
-    visible = [(i, r) for i, r in enumerate(tickets)
-        if (_day(r.get("departure_at")) or "") >= today
-        and (mode == "a" or (mode == "d" and _stops(r) == 0)
-        or (mode == "c" and _stops(r) is not None and _stops(r) > 0))]
-    visible.sort(key=lambda pair: ((pair[1]["departure_at"], pair[1]["price"], pair[0])
-        if sort == "t" else (pair[1]["price"], pair[1]["departure_at"], pair[0])))
-    pages = max(1, (len(visible) + PAGE_SIZE - 1) // PAGE_SIZE)
-    page = max(0, min(page, pages - 1))
+    from bot.services.results_controller import order_results, result_page
+    visible = order_results(tickets,
+        include=lambda r: (_day(r.get("departure_at")) or "") >= today
+            and (mode == "a" or (mode == "d" and _stops(r) == 0)
+                 or (mode == "c" and _stops(r) is not None and _stops(r) > 0)),
+        key=lambda r: (r["departure_at"], r["price"]) if sort == "t" else (r["price"], r["departure_at"]))
+    page_view = result_page(visible, page, PAGE_SIZE)
+    page, pages = page_view.page, page_view.pages
     route = f"{_safe(meta['origin_name'])} → {_safe(meta['target_name'])}"
     day = format_date_full(meta["departure_date"]) if meta.get("departure_date") else "Любая дата"
     lines = [f"✈️ <b>{route}</b>", f"📅 {day} · {len(visible)} вар."]
     if visible:
         lines.append(f"От <b>{_money(min(r['price'] for _, r in visible))}</b> · цены Aviasales")
     lines.append("")
-    page_rows = visible[page * PAGE_SIZE:(page + 1) * PAGE_SIZE]
+    page_rows = page_view.items
     for pos, (index, row) in enumerate(page_rows, page * PAGE_SIZE + 1):
         departure = format_time(row["departure_at"]) or "Время неизвестно"
         when = departure if meta.get("departure_date") else f"{format_date_short(row['departure_at'])} · {departure}"
