@@ -181,3 +181,76 @@ def test_invalid_baggage_conflict_and_huge_price():
     row["price"]["amount"]=10**500
     with pytest.raises(ValueError):
         to_flight_card(row,CTX)
+
+
+def test_split_ticket_legs_have_correct_stop_count_and_detail_toggle():
+    from bot.handlers import tutu
+    row=complex_offer()
+    segments=row["legs"][0]["segments"]
+    row["legs"]=[{"segments":[seg]} for seg in segments]+[row["legs"][1]]
+    assert tutu._transfer_count(row)==1
+    kb=tutu._carousel_keyboard("testkey",[row],0,"price")
+    view_buttons=[b for line in kb.inline_keyboard for b in line if (b.callback_data or "").startswith("tutuview:")]
+    assert len(view_buttons)==1 and view_buttons[0].text=="Подробнее"
+    kb=tutu._carousel_keyboard("testkey",[row],0,"price",flight_mode="detailed")
+    assert any(b.text=="Свернуть" for line in kb.inline_keyboard for b in line)
+    row["checkout_ref"].pop("return_departure_at")
+    row["checkout_ref"].pop("is_round_trip")
+    row["legs"]=row["legs"][:2]
+    assert tutu._transfer_count(row)==1
+    assert "Рейс с пересадкой" in tutu._format_carousel_card({**row,"checkout_ref":{**row["checkout_ref"],"is_multi_pnr":False}},0,1,"price")
+
+
+def test_provider_decimal_string_and_checkout_departure_match():
+    row=offer()
+    row["price"]["amount"]="3689.97"
+    assert build_view(to_flight_card(row,CTX)).price=="3\u00a0689,97"
+    row["checkout_ref"]["departure_at"]=DAY+"T11:00:00+03:00"
+    with pytest.raises(ValueError,match="Departure reference mismatch"):
+        to_flight_card(row,CTX)
+    row["checkout_ref"]["departure_at"]=DAY+"T10:00:00+03:00"
+    assert to_flight_card(row,CTX)["price"]["amount"]==3689.97
+
+
+def test_return_label_without_checkout_return_cannot_be_shown_as_one_way():
+    from bot.handlers import tutu
+    row=round_trip()
+    row["checkout_ref"].pop("return_departure_at")
+    row["checkout_ref"].pop("is_round_trip")
+    with pytest.raises(ValueError,match="Missing return"):
+        to_flight_card(row,CTX)
+    assert tutu._transfer_count(row)==10**9
+
+
+@pytest.mark.asyncio
+async def test_carousel_prevents_overlapping_updates_and_releases_lock(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+    from bot.handlers import tutu
+    message=SimpleNamespace(chat=SimpleNamespace(id=42),message_id=123)
+    first=SimpleNamespace(message=message,answer=AsyncMock())
+    second=SimpleNamespace(message=message,answer=AsyncMock())
+    started,release=asyncio.Event(),asyncio.Event()
+    calls=[]
+    async def render(callback,key,index,sort,flight_mode=None):
+        calls.append(index)
+        started.set()
+        await release.wait()
+    monkeypatch.setattr(tutu,"_show_carousel_page_locked",render)
+    task=asyncio.create_task(tutu._show_carousel_page(first,"testkey",0,"price"))
+    await started.wait()
+    try:
+        await tutu._show_carousel_page(second,"testkey",1,"price")
+        assert calls==[0]
+        second.answer.assert_awaited_once()
+    finally:
+        release.set()
+        await task
+    await tutu._show_carousel_page(second,"testkey",1,"price")
+    assert calls==[0,1]
+    async def fail(*args,**kwargs):
+        raise RuntimeError("synthetic render failure")
+    monkeypatch.setattr(tutu,"_show_carousel_page_locked",fail)
+    with pytest.raises(RuntimeError):
+        await tutu._show_carousel_page(first,"testkey",0,"price")
+    assert (42,123) not in tutu._active_carousel_updates
