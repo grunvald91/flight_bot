@@ -1,0 +1,97 @@
+"""Ground booking contract, shared by Telegram launch and protected web form."""
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from math import isfinite
+
+RAIL_KEYS=("offer_hash","segment_hash","train_number","departure_at","departure_geo_point_id","arrival_geo_point_id","departure_station_code","arrival_station_code","car_number","seat_numbers","fare_type")
+BUS_KEYS=("offer_hash","departure_id","arrival_id","departure_at","passengers","passengers_adult","passengers_child")
+
+
+def ground_ref(mode, ref):
+    if not isinstance(ref,dict) or mode not in ("rail","bus"):
+        raise ValueError("Invalid ground offer")
+    keys=RAIL_KEYS if mode=="rail" else BUS_KEYS
+    clean={k:ref[k] for k in keys if k in ref and ref[k] is not None}
+    if any(k not in clean or clean[k] in ("",None,[]) for k in keys):
+        raise ValueError("Incomplete ground offer")
+    if mode=="bus":
+        if tuple(clean[k] for k in ("passengers","passengers_adult","passengers_child"))!=(1,1,0):
+            raise ValueError("Single adult bus only")
+    else:
+        seats=clean["seat_numbers"]
+        if not isinstance(seats,list) or len(seats)!=1 or not str(seats[0]).strip() or clean["fare_type"] not in ("REFUNDABLE","NON_REFUNDABLE"):
+            raise ValueError("Single confirmed adult rail seat only")
+    departure=datetime.fromisoformat(clean["departure_at"])
+    if departure <= datetime.now(departure.tzinfo):
+        raise ValueError("Departure passed")
+    return clean
+
+
+def _money(amount):
+    if isinstance(amount,bool):
+        raise ValueError("Invalid amount")
+    try:
+        n=Decimal(str(amount))
+    except (InvalidOperation,TypeError,ValueError):
+        raise ValueError("Invalid amount") from None
+    if not n.is_finite() or not 0<n<=10000000:
+        raise ValueError("Invalid amount")
+    return str(n)
+
+
+def label(value):
+    if isinstance(value,dict):
+        value=value.get("name") or value.get("city_name") or value.get("code")
+    return value.strip() if isinstance(value,str) else ""
+
+
+def bus_payload(item, meta):
+    if meta.get("party")!={"adults":1,"children":0,"infants":0}:
+        raise ValueError("Single adult only")
+    ref=ground_ref("bus",item.get("checkout_ref"))
+    legs=item.get("legs") or []
+    if len(legs)!=1:
+        raise ValueError("One bus trip required")
+    segments=legs[0].get("segments") or []
+    if len(segments)!=1:
+        raise ValueError("One bus segment required")
+    seg=segments[0]
+    carrier=label(seg.get("carrier") or item.get("carrier"))
+    number=seg.get("voyage_no") or item.get("number")
+    price=item.get("price") or {}
+    origin=label(seg.get("from") or legs[0].get("from"))
+    dest=label(seg.get("to") or legs[0].get("to"))
+    arrival=seg.get("arrival_at") or item.get("arrival_at")
+    if not (carrier and number and origin and dest and arrival and price.get("currency")=="RUB" and (seg.get("departure_at") or item.get("departure_at"))==ref["departure_at"]):
+        raise ValueError("Incomplete bus summary")
+    return {"product":"bus","checkout_ref":ref,"offer_summary":{"product":"bus","from":origin,"to":dest,"carrier":carrier,"service":str(number),"departure_at":ref["departure_at"],"arrival_at":arrival,"price_amount":_money(price.get("amount")),"price_currency":"RUB","price_preliminary":True}}
+
+
+def rail_payload(s):
+    if s.get("count")!=1:
+        raise ValueError("Single adult only")
+    ref=ground_ref("rail",{**s["checkout"],"car_number":str(s["car"]["car_number"]),"seat_numbers":list(s["selected"]),"fare_type":s["fare"]})
+    details=s["details"]
+    if any(str(ref[k])!=str(details.get(k)) for k in ("train_number","departure_at","departure_station_code","arrival_station_code")):
+        raise ValueError("Rail reference mismatch")
+    if not details.get("arrival_at"):
+        raise ValueError("Arrival unknown")
+    return {"product":"rail","checkout_ref":ref,"details_ref":details,"offer_summary":{"product":"rail","from":s["origin"],"to":s["destination"],"service":ref["train_number"],"departure_at":ref["departure_at"],"arrival_at":details["arrival_at"],"car_number":ref["car_number"],"seat_numbers":ref["seat_numbers"],"fare_family":ref["fare_type"],"price_amount":_money(s["confirmed_price"]),"price_currency":"RUB","price_preliminary":True}}
+
+
+def checked_ground_payload(payload):
+    mode=payload.get("product")
+    ref=ground_ref(mode,payload.get("checkout_ref"))
+    summary=payload.get("offer_summary") or {}
+    if summary.get("product")!=mode or not all(summary.get(k) for k in ("from","to","service","arrival_at")) or summary.get("departure_at")!=ref["departure_at"] or summary.get("price_currency")!="RUB" or summary.get("price_preliminary") is not True:
+        raise ValueError("Incomplete ground summary")
+    _money(summary.get("price_amount"))
+    if mode=="rail":
+        details=payload.get("details_ref") or {}
+        if any(str(ref[k])!=str(details.get(k)) for k in ("train_number","departure_at","departure_station_code","arrival_station_code")):
+            raise ValueError("Rail reference mismatch")
+        if summary.get("car_number")!=ref["car_number"] or summary.get("seat_numbers")!=ref["seat_numbers"] or summary.get("fare_family")!=ref["fare_type"]:
+            raise ValueError("Seat or fare mismatch")
+    elif not summary.get("carrier"):
+        raise ValueError("Bus carrier unknown")
+    return ref
