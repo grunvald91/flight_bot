@@ -589,7 +589,7 @@ async def purchase_check_answer(callback: CallbackQuery):
         await callback.answer("Ответ уже сохранён или опрос устарел.",show_alert=True)
         return
     await callback.answer("Ответ сохранён.")
-    text=("✅ Спасибо! Поездка сохранена в «Ещё» → «Мои билеты». Напоминания будут отправлены за 24 и 6 часов, если время и часовой пояс известны."
+    text=("✅ Спасибо! Поездка сохранена в «Ещё» → «Мои билеты». Напоминания за 24 и 6 часов включены, если до отправления ещё есть время и известен часовой пояс."
           if parts[2]=="yes" else "Спасибо! Поездка не добавлена в список купленных.")
     try:
         original=callback.message.text or ""
@@ -604,10 +604,10 @@ async def purchase_check_answer(callback: CallbackQuery):
 
 async def _my_tickets_content(owner):
     from bot.services.purchase_followup import confirmed_trips, confirmed_trip_text
-    trips = await confirmed_trips(owner)
+    trips = await confirmed_trips(owner, limit=5)
     if not trips:
         return "🎫 Мои билеты\n\nЗдесь будут поездки, покупку которых вы подтвердили.", None
-    lines = ["🎫 Мои билеты · последние 10", "Покупка подтверждена вами, не платёжной системой."]
+    lines = ["🎫 Мои билеты · последние 5", "Покупка подтверждена вами, не платёжной системой."]
     rows = []
     for i, trip in enumerate(trips, 1):
         lines.append(f"{i}. {confirmed_trip_text(trip.trip)}")
