@@ -1445,6 +1445,11 @@ async def api_booking_site_link(request: Request):
             raise HTTPException(409, "Предложение устарело.") from None
     else:
         _safe_avia_offer(ref,group=True)
+    async def followup():
+        from bot.services.purchase_followup import safe_schedule
+        payload = session["payload"]
+        await safe_schedule(session["telegram_id"], payload.get("product") or "avia",
+                            payload.get("offer_summary"))
     try:
         result = await tutu_mcp.create_checkout_link(ref)
         if result.get("kind")=="deeplink_parts":
@@ -1457,11 +1462,15 @@ async def api_booking_site_link(request: Request):
                 url=_validate_payment_url(str(part.get("checkout_url") or ""))
                 route=" → ".join(str(part.get(k) or "").strip() for k in ("from","to")) if part.get("from") and part.get("to") else ""
                 links.append({"url":url,"label":f"Билет {i} из {len(parts)}"+(" · "+route[:180] if route else "")})
+            await followup()
             return {"parts":links,"self_transfer":True}
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
     except Exception:
         raise HTTPException(502, "Не удалось получить ссылку. Повторите поиск.") from None
-    return {"url": url, "search_redirect": result.get("kind") in ("search_redirect","deeplink_parts")}
+    redirect = result.get("kind") in ("search_redirect", "deeplink_parts") or not result.get("checkout_url")
+    if not redirect:
+        await followup()
+    return {"url": url, "search_redirect": redirect}
 
 
 @app.post("/api/booking/prepare")
