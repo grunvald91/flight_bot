@@ -68,8 +68,8 @@ async def test_negative_rearm_and_old_callback_invalid(sessions):
     bot=SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
     await p.send_due_purchase_checks(bot,now=row.due_at,sessions=sessions)
     assert await p.answer_purchase_check(42,row.token,"no",now=row.due_at,sessions=sessions)
-    assert not await p.schedule_purchase_check(42,"avia",FLIGHT,now=NOW+timedelta(minutes=10),sessions=sessions)
-    assert await p.schedule_purchase_check(42,"avia",FLIGHT,now=NOW+timedelta(minutes=31),sessions=sessions)
+    assert await p.schedule_purchase_check(42,"avia",FLIGHT,now=NOW+timedelta(minutes=10),sessions=sessions)
+    assert not await p.schedule_purchase_check(42,"avia",FLIGHT,now=NOW+timedelta(minutes=11),sessions=sessions)
     new=(await rows(sessions))[0]
     assert new.token!=row.token and new.state=="pending"
     assert not await p.answer_purchase_check(42,row.token,"yes",now=new.due_at,sessions=sessions)
@@ -115,3 +115,13 @@ def test_return_and_ground_identity_from_public_offers():
     assert rail["mode"]=="rail" and rail["seat_numbers"]==["14","16"]
     assert p.normalize_trip("hotel",FLIGHT) is None
     assert p.normalize_trip("avia",{**FLIGHT,"departure_at":"invalid"}) is None
+
+
+@pytest.mark.asyncio
+async def test_two_workers_claim_only_one_delivery(sessions):
+    import asyncio
+    await p.schedule_purchase_check(42,"avia",FLIGHT,now=NOW,sessions=sessions)
+    bot=SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+    sent=await asyncio.gather(*(p.send_due_purchase_checks(bot,now=NOW+p.DELAY,sessions=sessions) for _ in range(2)))
+    assert sum(sent)==1
+    bot.send_message.assert_awaited_once()
