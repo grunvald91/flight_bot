@@ -6,7 +6,7 @@ from datetime import date, datetime
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo, DisabledButton, InputRichMessage
 from urllib.parse import quote
 from bot.config import PASSENGER_WEBAPP_URL
 from bot.services.passenger_profile_store import create_web_launch
@@ -552,9 +552,9 @@ def _carousel_keyboard(
     previous_cb = f"tutupage:{search_key}:{index - 1}:{sort_mode}" if index > 0 else "tutunoop"
     next_cb = f"tutupage:{search_key}:{index + 1}:{sort_mode}" if index + 1 < len(offers) else "tutunoop"
     rows.append([
-        InlineKeyboardButton(text="◀️", callback_data=previous_cb),
-        InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", callback_data="tutunoop"),
-        InlineKeyboardButton(text="▶️", callback_data=next_cb),
+        InlineKeyboardButton(text="◀", **({"disabled":DisabledButton()} if previous_cb=="tutunoop" else {"callback_data":previous_cb})),
+        InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", disabled=DisabledButton()),
+        InlineKeyboardButton(text="▶", **({"disabled":DisabledButton()} if next_cb=="tutunoop" else {"callback_data":next_cb})),
     ])
 
     if booking_url:
@@ -1009,6 +1009,47 @@ def _tutu_list_card(key, payload, sort_mode, page):
     return text+"\n"+"\n".join(lines)+"\n\n<i>Цена на момент поиска; проверьте перед оплатой.</i>", InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def _tutu_rich_list(payload, sort_mode, page):
+    from bot.services.results_controller import result_page
+    from bot.utils.formatters import format_time
+    view = result_page(list(enumerate(_sort_offers(payload.get("offers") or [], sort_mode))), page, 8)
+    cells = [[{"text": label, "is_header": True} for label in ("№", "Вылет", "Прилёт", "Пер.", "Цена ₽")]]
+    for index, offer in view.items:
+        legs = offer.get("legs") or []
+        segments = [seg for leg in legs if isinstance(leg, dict)
+                    for seg in (leg.get("segments") or []) if isinstance(seg, dict)]
+        outbound = segments
+        ref = offer.get("checkout_ref") or {}
+        if isinstance(ref, dict) and ref.get("return_departure_at"):
+            split = next((i for i, seg in enumerate(segments) if seg.get("departure_at")==ref["return_departure_at"]), None)
+            outbound = segments[:split] if split is not None else []
+        dep = outbound[0].get("departure_at") if outbound else offer.get("departure_at")
+        arr = outbound[-1].get("arrival_at") if outbound else None
+        dep_label = format_time(dep) or "—"
+        arr_label = format_time(arr) or "—"
+        if isinstance(dep, str) and isinstance(arr, str) and len(dep)>=10 and len(arr)>=10:
+            try:
+                offset = (date.fromisoformat(arr[:10])-date.fromisoformat(dep[:10])).days
+                if offset:
+                    arr_label += f" {offset:+d}д"
+            except ValueError:
+                pass
+        count = _transfer_count(offer)
+        stops = str(count) if count < 10**9 else "—"
+        price = f"{math.ceil(float(offer['price']['amount'])):,}".replace(",", " ")
+        cells.append([{"text": str(value)} for value in (index+1, dep_label, arr_label, stops, price)])
+    meta = payload.get("meta") or {}
+    title = f"Все рейсы · {meta.get('departure_date') or ''} · {view.total} вар."
+    party = meta.get("party")
+    if party:
+        title += f" · {sum(party.values())} пасс."
+    return InputRichMessage(blocks=[
+        {"type":"paragraph", "text":title},
+        {"type":"table", "cells":cells, "is_compact":True, "is_striped":True},
+        {"type":"paragraph", "text":"Выберите номер рейса. Цена на момент поиска; проверьте перед оплатой."},
+    ], skip_entity_detection=True)
+
+
 @router.callback_query(F.data.startswith("tutulist:"))
 async def cb_tutu_list(callback: CallbackQuery):
     parts = (callback.data or "").split(":")
@@ -1030,7 +1071,14 @@ async def cb_tutu_list(callback: CallbackQuery):
     await callback.answer()
     from aiogram.exceptions import TelegramBadRequest
     try:
-        from bot.services.ticket_presentation import replace_text
+        from bot.services.ticket_presentation import replace_text, replace_rich
+        if isinstance(message, Message):
+            try:
+                rich = _tutu_rich_list(payload,sort_mode,int(page))
+                if await replace_rich(message,rich,markup):
+                    return
+            except (ValueError,TypeError,KeyError,AttributeError):
+                logger.warning("Rich table unavailable; using ordinary list")
         await replace_text(message,text,reply_markup=markup,disable_web_page_preview=True)
     except TelegramBadRequest as exc:
         if "message is not modified" not in str(exc):

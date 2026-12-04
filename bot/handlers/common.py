@@ -5,7 +5,7 @@ import time
 
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile, CopyTextButton
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
@@ -103,6 +103,10 @@ def _dot_guide(*, allowed: bool, issue: bool = False, self_open: bool = False) -
         buttons.append([InlineKeyboardButton(text="Как хранятся данные", url=notice)])
     if issue:
         buttons.append([InlineKeyboardButton(text="Создать приглашение", callback_data="assistant:issue_guest")])
+    own_prompt = ("Создай моё защищённое хранилище пассажиров на моём сервере с HTTPS, "
+                  "шифрованием и входом владельца. Подключи Dot с ограниченными правами. "
+                  "Документы не передавай в чат; заказ только после подтверждения. "
+                  "Проверь интеграцию на тестовых данных.")
     guide += ("\n\n<b>Своё хранилище вместо готового</b>\n"
               "Можно развернуть отдельный сервис на своём VPS, домашнем сервере или защищённом хостинге. "
               "Для облачного браузера Dot нужен доступный HTTPS-адрес с действительным сертификатом. "
@@ -112,11 +116,11 @@ def _dot_guide(*, allowed: bool, issue: bool = False, self_open: bool = False) -
               "Сервис должен отдельно реализовать безопасное оформление билетов; произвольное хранилище "
               "пока нельзя напрямую подключить к этому боту.\n\n"
               "<b>Запрос для создания собственного хранилища:</b>\n<pre>"
-              "Помоги развернуть моё личное зашифрованное хранилище пассажиров на моём сервере "
-              "с HTTPS, отдельным входом владельца и ограниченным доступом Dot. "
-              "Документы не передавай в чат. Оформление только после моего подтверждения. "
-              "Сначала согласуй план и проверь интеграцию на тестовых данных.</pre>")
-    return guide, InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
+              + html.escape(own_prompt) + "</pre>")
+    buttons.append([InlineKeyboardButton(text="Копировать: своё", copy_text=CopyTextButton(text=own_prompt))])
+    if len(prompt) <= 256:
+        buttons.append([InlineKeyboardButton(text="Копировать: готовое", copy_text=CopyTextButton(text=prompt))])
+    return guide, InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 @router.message(F.text.in_({DOT_CONNECT_BUTTON, "🤖 Подключить Dot в ChatGPT"}))

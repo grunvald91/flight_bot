@@ -415,3 +415,20 @@ def test_departure_sort_and_three_short_sort_buttons():
     row=next(row for row in markup.inline_keyboard if any((b.callback_data or "").startswith("tutusort:") for b in row))
     assert [b.text for b in row]==["Цена","Время","Пересадки"]
     assert row[1].style=="primary"
+
+def test_preview_aspect_ratio_and_native_table():
+    import struct
+    from bot.services.ticket_presentation import preview_fits
+    from bot.handlers import tutu
+    def header(w,h):
+        return b"\x89PNG\r\n\x1a\n" + struct.pack(">I",13) + b"IHDR" + struct.pack(">II",w,h)
+    assert preview_fits(header(1200,1500))
+    assert not preview_fits(header(1200,1501))
+    assert not preview_fits(b"not png")
+    rich=tutu._tutu_rich_list({"offers":[offer()],"meta":{"departure_date":DAY}},"time",0)
+    blocks=rich.model_dump(exclude_none=True)["blocks"]
+    assert blocks[1]["type"]=="table" and blocks[1]["is_compact"] is True
+    assert blocks[1]["cells"][1][1]["text"]=="10:00"
+    assert blocks[1]["cells"][1][2]["text"]=="12:00"
+    kb=tutu._carousel_keyboard("testkey",[offer()],0,"price")
+    assert all(b.disabled is not None for b in kb.inline_keyboard[1])

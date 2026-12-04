@@ -1,9 +1,10 @@
 """Telegram text/photo result transitions. Native actions stay below the image."""
 import logging
+import struct
 from datetime import datetime, timezone
 
 from aiogram.types import Message, BufferedInputFile, InputMediaPhoto
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
 from bot.services.ticket_images import ticket_images
 from bot.services.ticket_card_adapter import to_card
 
@@ -31,6 +32,35 @@ async def retire(message):
             logger.warning("Could not retire old result message")
 
 
+def preview_fits(png):
+    # PNG IHDR dimensions; never deliver a tall image that Telegram may crop.
+    if not isinstance(png, bytes) or len(png)<24 or png[:8]!=b"\x89PNG\r\n\x1a\n" or png[12:16]!=b"IHDR":
+        return False
+    width,height=struct.unpack(">II",png[16:24])
+    return width>0 and height>0 and height*4<=width*5
+
+
+async def replace_rich(message, rich, keyboard):
+    """Native structured message; no Widget/HTML bubble. Preserve original on failure."""
+    try:
+        if message.photo:
+            new = await message.answer_rich_message(rich_message=rich,reply_markup=keyboard)
+            if not getattr(new,"rich_message",None):
+                await retire(new)
+                return False
+            await retire(message)
+        else:
+            await message.edit_text(rich_message=rich,reply_markup=keyboard)
+        return True
+    except TelegramBadRequest as exc:
+        if "message is not modified" in str(exc).lower():
+            return True
+        logger.warning("Native rich message rejected; keeping ordinary presentation")
+        return False
+    except (TelegramNotFound, AttributeError):
+        return False
+
+
 async def show_ticket(message, *, row, ctx, index, text, caption, keyboard,
                       provider="tutu", edit=True, flight_mode=None):
     """Render only the open offer. Fall back to the full existing text card."""
@@ -42,7 +72,7 @@ async def show_ticket(message, *, row, ctx, index, text, caption, keyboard,
             else:
                 card = to_card(row, ctx, index, fetched_at=datetime.now(timezone.utc), provider=provider)
                 png = await ticket_images.render(card)
-            if png and len(caption.encode("utf-16-le")) // 2 <= 950:
+            if png and preview_fits(png) and len(caption.encode("utf-16-le")) // 2 <= 950:
                 photo = BufferedInputFile(png, filename="ticket.png")
                 if edit:
                     try:

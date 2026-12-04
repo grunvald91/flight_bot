@@ -178,7 +178,8 @@ def test_dot_guide_button_is_in_more_and_explains_manual_confirmation(monkeypatc
     assert "Фраза для Dot" in guest_message
     assert "Паспорт вводи только в защищённой форме" in guest_message
     assert "нажми «Разрешить»" in guest_message
-    assert forbidden_control is None
+    assert all(b.copy_text is not None for row in forbidden_control.inline_keyboard for b in row)
+    assert any("хранилище" in b.copy_text.text for row in forbidden_control.inline_keyboard for b in row)
     _, admin_control = _dot_guide(allowed=True, issue=True)
     assert admin_control.inline_keyboard[0][0].callback_data == "assistant:issue_guest"
 
@@ -271,7 +272,7 @@ def test_self_service_buttons_show_only_for_open_mode_and_owner_settings(monkeyp
     from bot.handlers.settings import _settings_keyboard
 
     monkeypatch.delenv("ASSISTANT_GUEST_INVITES", raising=False)
-    assert _dot_guide(allowed=False)[1] is None
+    assert all(b.copy_text is not None for row in _dot_guide(allowed=False)[1].inline_keyboard for b in row)
     text, markup = _dot_guide(allowed=False, self_open=True)
     assert "Получить ссылку для Dot" in text
     assert markup.inline_keyboard[0][0].callback_data == "assistant:self_request"
