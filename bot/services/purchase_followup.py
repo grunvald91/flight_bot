@@ -6,7 +6,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, or_, and_
 from sqlalchemy.exc import IntegrityError
 
 from database.database import async_session_maker
@@ -46,6 +46,13 @@ def _stamp(value):
 def _instant(value):
     stamp = datetime.fromisoformat(value)
     return stamp.astimezone(timezone.utc).replace(tzinfo=None) if stamp.tzinfo else None
+
+
+def _identity_stamp(value):
+    if not value:
+        return None
+    instant = _instant(value)
+    return instant.isoformat() + "Z" if instant is not None else datetime.fromisoformat(value).isoformat() if len(value) > 10 else value
 
 
 def _still_future(value, now):
@@ -129,7 +136,7 @@ def trip_from_offer(mode, offer, meta=None):
                "departure_at": first.get("departure_at") or offer.get("departure_at") or ref.get("departure_at"),
                "arrival_at": outbound_last.get("arrival_at") or offer.get("arrival_at"),
                "return_departure_at": back, "return_arrival_at": last.get("arrival_at") if back else None,
-               "service": first.get("voyage_no") or first.get("train_number") or offer.get("flight_number") or offer.get("number"),
+               "service": first.get("voyage_no") or first.get("train_number") or first.get("flight") or first.get("flight_number") or offer.get("service") or offer.get("train_number") or offer.get("flight_number") or offer.get("number"),
                "carrier": first.get("carrier") or offer.get("airline") or offer.get("carrier"),
                "segments": segments}
     return normalize_trip(mode, summary)
@@ -139,9 +146,11 @@ def _trip_key(trip):
     # Ignore rotating provider identifiers and price. Distinguish exact itineraries.
     fields = ("from", "to", "departure_at", "service")
     key = {k:trip.get(k) for k in ("mode","from","to","departure_at","return_departure_at")}
+    for field in ("departure_at", "return_departure_at"):
+        key[field] = _identity_stamp(key[field])
     segments=trip.get("segments") or []
     if len(segments)>1:
-        key["segments"] = [{k:s.get(k) for k in fields} for s in segments]
+        key["segments"] = [{**{k:s.get(k) for k in fields}, "departure_at": _identity_stamp(s["departure_at"])} for s in segments]
     else:
         key["service"] = (segments[0].get("service") if segments else None) or trip.get("service")
     if trip["mode"] == "rail":
@@ -174,7 +183,9 @@ async def schedule_purchase_check(owner, mode, summary, *, now=None, sessions=No
         async with sessions() as session:
             result = await session.execute(update(PurchaseFollowup).where(
                 PurchaseFollowup.telegram_id==owner, PurchaseFollowup.trip_key==key,
-                PurchaseFollowup.state.in_(["no","expired","failed"]),
+                or_(PurchaseFollowup.state.in_(["no","expired","failed"]),
+                    and_(PurchaseFollowup.state.in_(["pending","sent","sending"]),
+                         PurchaseFollowup.expires_at <= now)),
             ).values(token=token, trip=trip, state="pending", created_at=now,
                 due_at=now+DELAY, expires_at=now+DELAY+ANSWER_TTL, answered_at=None, message_id=None))
             await session.commit()
@@ -227,6 +238,7 @@ def prompt_keyboard(token):
 async def send_due_purchase_checks(bot, *, now=None, sessions=None, limit=100):
     """Claim atomically before sending; do not resend ambiguous Telegram deliveries."""
     sessions = sessions or async_session_maker
+    fixed_clock = now is not None
     now = now or utcnow()
     async with sessions() as session:
         await session.execute(update(PurchaseFollowup).where(
@@ -243,15 +255,18 @@ async def send_due_purchase_checks(bot, *, now=None, sessions=None, limit=100):
         await session.commit()
     sent = 0
     for row in rows:
+        current = now if fixed_clock else utcnow()
         async with sessions() as session:
             claimed = await session.execute(update(PurchaseFollowup).where(
                 PurchaseFollowup.id==row.id, PurchaseFollowup.token==row.token,
-                PurchaseFollowup.state=="pending", PurchaseFollowup.expires_at>now,
+                PurchaseFollowup.state=="pending", PurchaseFollowup.expires_at>current,
             ).values(state="sending"))
             await session.commit()
         if not claimed.rowcount:
             continue
-        if not _still_future(row.trip["departure_at"], now):
+        # A last-minute ticket is still worth saving after departure.
+        # The answer TTL, not departure time, controls the purchase survey.
+        if current >= row.expires_at:
             state, message_id = "expired", None
         else:
             try:
