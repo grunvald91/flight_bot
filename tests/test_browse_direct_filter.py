@@ -109,7 +109,8 @@ def test_filter_with_no_direct_options_explains_and_keeps_toggle():
     text = browse._format_page(payload, 0, True)
     keyboard = browse._page_keyboard("abc", payload, 0, True)
 
-    assert "нет" in text and "Выключите" in text
+    assert "Прямые цены не найдены" in text and "Выключите" in text
+    assert "Прямых рейсов нет" not in text
     assert _ranks(text) == []
     assert _buttons(keyboard)[0].callback_data == "brdirect:abc:0"
     assert not [c for c in _callbacks(keyboard) if c.startswith("brsel:")]
