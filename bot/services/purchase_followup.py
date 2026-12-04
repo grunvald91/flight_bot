@@ -26,7 +26,7 @@ def utcnow():
 
 def _label(value, limit=180):
     if isinstance(value, dict):
-        value = value.get("name") or value.get("city_name") or value.get("city") or value.get("code")
+        value = value.get("name") or value.get("station_name") or value.get("city_name") or value.get("city") or value.get("code")
     if not isinstance(value, str):
         return ""
     return " ".join(value.split())[:limit]
@@ -102,10 +102,16 @@ def trip_from_offer(mode, offer, meta=None):
     if not isinstance(offer, dict):
         return None
     meta = meta or {}
+    # Comparison results can wrap the selected public offer.
+    best = offer.get("best_offer")
+    if isinstance(best, dict):
+        offer = {**offer, **best}
     legs = offer.get("legs")
     segments = [s for leg in legs if isinstance(leg, dict) and isinstance(leg.get("segments"), list)
                 for s in leg["segments"] if isinstance(s, dict)] if isinstance(legs,list) else []
     first, last = (segments[0], segments[-1]) if segments else ({}, {})
+    valid_legs = [leg for leg in legs if isinstance(leg, dict)] if isinstance(legs, list) else []
+    first_leg, last_leg = (valid_legs[0], valid_legs[-1]) if valid_legs else ({}, {})
     ref = offer.get("checkout_ref") or {}
     ref = ref if isinstance(ref,dict) else {}
     back = ref.get("return_departure_at")
@@ -118,8 +124,8 @@ def trip_from_offer(mode, offer, meta=None):
         outbound_last = segments[split[0]-1]
     else:
         outbound_last = last
-    summary = {"from": first.get("from") or offer.get("from") or meta.get("origin_name") or meta.get("origin"),
-               "to": outbound_last.get("to") or offer.get("to") or meta.get("target_name") or meta.get("destination"),
+    summary = {"from": first.get("from") or offer.get("from") or first_leg.get("from") or meta.get("origin_name") or meta.get("origin"),
+               "to": outbound_last.get("to") or offer.get("to") or (last_leg.get("to") if not back else None) or meta.get("target_name") or meta.get("destination"),
                "departure_at": first.get("departure_at") or offer.get("departure_at") or ref.get("departure_at"),
                "arrival_at": outbound_last.get("arrival_at") or offer.get("arrival_at"),
                "return_departure_at": back, "return_arrival_at": last.get("arrival_at") if back else None,
