@@ -413,5 +413,8 @@ def test_native_aviasales_table_uses_the_same_sorted_page_and_callbacks():
     assert keyboard==fallback and "5 вар." in plain
     table=next(b for b in native.model_dump(exclude_none=True)["blocks"] if b["type"]=="table")
     assert table["is_compact"] is True
-    assert [row[1]["text"] for row in table["cells"][1:]]==["00:00","02:00","04:00","06:00","08:00"]
+    assert [row[1]["text"] for row in table["cells"][1:]]==["00:00","02:00","04:00","06:00"]
+    second,_=search._list_card("abcdefghij",payload,mode="d",sort="t",page=1,rich=True)
+    table2=next(b for b in second.model_dump(exclude_none=True)["blocks"] if b["type"]=="table")
+    assert [row[1]["text"] for row in table2["cells"][1:]]==["08:00"]
     assert table["cells"][1][3]["text"]=="2 000 ₽"
