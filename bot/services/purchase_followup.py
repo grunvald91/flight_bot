@@ -69,7 +69,7 @@ def _segment(raw):
 
 def normalize_trip(mode, summary):
     """Allowlist only trip facts. Never persist URLs, refs, documents or contacts."""
-    if mode not in MODES or not isinstance(summary, dict):
+    if not isinstance(mode, str) or mode not in MODES or not isinstance(summary, dict):
         return None
     mode = ALIASES.get(mode, mode)
     origin, destination = _label(summary.get("from")), _label(summary.get("to"))
@@ -93,7 +93,7 @@ def normalize_trip(mode, summary):
         if not seats and summary.get("seat_number") is not None:
             seats = [summary["seat_number"]]
         if isinstance(seats, list) and len(seats) <= 9:
-            trip["seat_numbers"] = [str(x)[:12] for x in seats if type(x) in (str,int)]
+            trip["seat_numbers"] = sorted(set(str(x)[:12] for x in seats if type(x) in (str,int) and str(x).strip()))
     return trip
 
 
@@ -144,6 +144,9 @@ def _trip_key(trip):
         key["segments"] = [{k:s.get(k) for k in fields} for s in segments]
     else:
         key["service"] = (segments[0].get("service") if segments else None) or trip.get("service")
+    if trip["mode"] == "rail":
+        key["car_number"] = trip.get("car_number") or ""
+        key["seat_numbers"] = sorted(set(trip.get("seat_numbers") or []))
     return hashlib.sha256(json.dumps(key, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -207,6 +210,8 @@ def prompt_text(trip):
             f"{MODES[trip['mode']]} · {trip['from']} → {trip['to']}\n"
             f"Отправление: {departure}\n"
             + (f"Рейсы: {', '.join(services)}\n" if services else "")
+            + (f"Вагон: {trip['car_number']}\n" if trip.get("car_number") else "")
+            + (f"Места: {', '.join(trip['seat_numbers'])}\n" if trip.get("seat_numbers") else "")
             + (f"Обратно: {trip['return_departure_at'].replace('T',' ')[:16]}\n" if trip.get("return_departure_at") else "")
             + "\nЭто нужно, чтобы сохранить поездку и в дальнейшем отправлять напоминания о рейсе. "
             "Выберите «Да» только если купили билет именно на указанный маршрут.")
@@ -310,8 +315,11 @@ def confirmed_trip_text(trip):
     text = _trip_line(trip)
     if trip.get("return_departure_at"):
         text += "\nОбратно: " + trip["return_departure_at"].replace("T", " ")[:16]
-    if trip.get("service"):
-        text += "\nРейс: " + trip["service"]
+    services = list(dict.fromkeys(segment["service"] for segment in trip.get("segments", []) if segment.get("service")))
+    if not services and trip.get("service"):
+        services = [trip["service"]]
+    if services:
+        text += "\nРейсы: " + ", ".join(services)[:200]
     if trip.get("car_number"):
         text += "\nВагон: " + trip["car_number"]
     if trip.get("seat_numbers"):
@@ -321,14 +329,14 @@ def confirmed_trip_text(trip):
     return text
 
 
-async def confirmed_trips(owner, *, sessions=None, limit=10):
+async def confirmed_trips(owner, *, sessions=None, limit=10, offset=0):
     if type(owner) is not int or owner <= 0:
         return []
     sessions = sessions or async_session_maker
     async with sessions() as session:
         return (await session.execute(select(PurchaseFollowup).where(
             PurchaseFollowup.telegram_id == owner, PurchaseFollowup.state == "yes"
-        ).order_by(PurchaseFollowup.answered_at.desc(), PurchaseFollowup.id.desc()).limit(limit))).scalars().all()
+        ).order_by(PurchaseFollowup.answered_at.desc(), PurchaseFollowup.id.desc()).offset(offset).limit(limit))).scalars().all()
 
 
 async def remove_confirmed_trip(owner, token, *, sessions=None):
