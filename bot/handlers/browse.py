@@ -9,7 +9,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, DisabledButton, InlineKeyboardButton, InlineKeyboardMarkup, InputRichMessage, Message
 
 from bot.handlers.tutu import _run_tutu_search
 from bot.keyboards.calendar_kb import calendar_keyboard
@@ -18,7 +18,9 @@ from bot.services.aviasales_api import aviasales_api
 from bot.services.city_resolver import city_resolver
 from bot.services.countries import country_label, resolve_country
 from bot.services.discovery_archive import can_open_result, discovery_archive
-from bot.widgets.browse import send_browse_widget, test_widget_delivery, enabled as widget_enabled
+from bot.widgets.browse import test_widget_delivery, enabled as widget_enabled
+from bot.services.results_controller import compact_table_block
+from bot.services.ticket_presentation import replace_rich, replace_text
 from bot.services.fast_browse import (
     PAGE_SIZE, direct_view, load_indicative_destinations, page_options, visible_options,
 )
@@ -223,109 +225,100 @@ async def _run_browse(
         return
     # Переключатель «Без пересадок» стартует с последнего выбора пользователя.
     direct_only = await load_direct_only(owner_id)
-    # Beta/10.4 HTML bubbles are opt-in. Always leave a functional text fallback
-    # for clients that do not support the widget media type.
-    if widget_enabled() and await send_browse_widget(message.bot, message.chat.id, key, payload, direct_only):
-        await progress.edit_text(
-            "⚡ Направления найдены. Интерактивная карточка отправлена ниже.\n"
-            "Если ваш Telegram её не отображает, откройте обычный список:",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(
-                    text="📋 Обычная выдача",
-                    callback_data=f"brpage:{key}:0:{int(direct_only)}",
-                )
-            ]]),
-        )
-        return
-    fallback_text = _format_page(payload, 0, direct_only)
-    if widget_enabled() and message.chat.id == owner_id:
-        fallback_text = (
-            "⚠️ Telegram API не отправил HTML-карточку. "
-            "Показываю обычный список. Причину можно проверить командой /widgettest.\n\n"
-            + fallback_text
-        )
-    await progress.edit_text(
-        fallback_text, disable_web_page_preview=True,
-        reply_markup=_page_keyboard(key, payload, 0, direct_only),
-    )
-
+    await _display_page(progress, key, payload, 0, direct_only)
 
 def _total_pages(count: int) -> int:
     return max(1, (count + PAGE_SIZE - 1) // PAGE_SIZE)
 
 
-def _format_page(payload: dict, page: int, direct_only: bool = False) -> str:
-    options = payload["options"]
+def _page_heading(payload, page, direct_only):
     meta = payload["meta"]
-    view = visible_options(options, direct_only)
-    total_pages = _total_pages(len(view))
+    view = visible_options(payload["options"], direct_only)
+    origin = meta.get("origin")
+    origin_name = city_resolver.get_city_name(origin) if origin else ""
     country = meta.get("country_code")
-    title = f"⚡ {country_label(country)}" if country else "⚡ Зарубежные направления"
-    lines = [f"<b>{html.escape(title)} · {_date_label(meta['departure_date'])}</b>"]
-    if direct_only:
-        lines.append("✈️ Только без пересадок · цена самого дешёвого прямого рейса")
-        if meta.get("direct_checked") is False:
-            lines.append("⚠️ Прямые рейсы запросить не удалось, список может быть неполным.")
-        lines.append(
-            f"Вариантов: <b>{len(view)}</b> из {len(options)} · страница <b>{page + 1}/{total_pages}</b>"
-        )
-    else:
-        lines.append(f"Вариантов: <b>{len(options)}</b> · страница <b>{page + 1}/{total_pages}</b>")
-    lines += [
-        "Сортировка: цена ↑, при равной цене — меньше пересадок.",
-        "Выберите направление или сразу нажмите «ℹ️ Виза и документы».",
-        "",
-    ]
-    if not view:
-        lines.append("Вариантов без пересадок на эту дату нет. Выключите «Без пересадок», чтобы увидеть все.")
-    for rank, (_, option) in enumerate(page_options(view, page), start=page * PAGE_SIZE + 1):
-        lines.append(
-            f"<b>{rank}.</b> {html.escape(str(option['country']))} — "
-            f"{html.escape(str(option['city']))} · ≈{_money(option['price'])} ₽ · "
-            f"{_stops_label(option.get('transfers'))}"
-        )
-    lines.append("\n⚠️ Цены Aviasales ориентировочные: наличие и итоговую цену нужно проверить у провайдера.")
+    title = f"Из {origin_name} · " if origin_name else ""
+    title += country_label(country) if country else "За границу"
+    title += f" · {_date_label(meta['departure_date'])}"
+    count = f"{len(view)} из {len(payload['options'])}" if direct_only else str(len(view))
+    return title, count, view
+
+
+def _page_warnings(meta, direct_only):
+    warnings = []
+    if direct_only and meta.get("direct_checked") is False:
+        warnings.append("Прямые рейсы проверены не полностью; список может быть неполным.")
     if meta.get("unresolved"):
-        lines.append(f"Не определена страна для {meta['unresolved']} строк источника; они не включены.")
+        warnings.append(f"Без страны: {meta['unresolved']} строк не включены.")
+    return warnings
+
+
+def _format_page(payload: dict, page: int, direct_only: bool = False) -> str:
+    title, count, view = _page_heading(payload, page, direct_only)
+    mode = "Только без пересадок" if direct_only else "Все рейсы"
+    if direct_only:
+        count = f"<b>{len(view)}</b> из {len(payload['options'])}"
+    lines = [f"<b>{html.escape(title)}</b>", f"{mode} · Вариантов: {count} · {page+1}/{_total_pages(len(view))}", ""]
+    if not view:
+        lines.append("Прямых рейсов нет. Выключите фильтр.")
+    for rank, (_, option) in enumerate(page_options(view, page), start=page*PAGE_SIZE+1):
+        place = f"{option['city']} ({option['country']})"
+        stops = "" if direct_only else " · " + ("?" if option.get("transfers") is None else str(option["transfers"])+" пер.")
+        lines.append(f"<b>{rank}.</b> {html.escape(place)} · <b>≈{_money(option['price'])} ₽</b>{stops}")
+    lines.extend(["", "<i>Цены Aviasales ориентировочные. Выберите номер; виза и билеты — в деталях.</i>"])
+    lines.extend(html.escape(w) for w in _page_warnings(payload["meta"], direct_only))
     return "\n".join(lines)
+
+
+def _rich_page(payload, page, direct_only):
+    title, count, view = _page_heading(payload, page, direct_only)
+    mode = "Только прямые" if direct_only else "Все рейсы"
+    blocks = [{"type":"paragraph","text":title},
+              {"type":"paragraph","text":f"{mode} · {count} · {page+1}/{_total_pages(len(view))}"}]
+    rows = []
+    for rank, (_, option) in enumerate(page_options(view,page),start=page*PAGE_SIZE+1):
+        row = [rank, f"{option['city']} · {option['country']}", "≈"+_money(option["price"])]
+        if not direct_only:
+            row.append("—" if option.get("transfers") is None else str(option["transfers"]))
+        rows.append(row)
+    if rows:
+        headers = ("№","Куда","Цена ₽") if direct_only else ("№","Куда","Цена ₽","Пер.")
+        blocks.append(compact_table_block(headers, rows, right=(2,)))
+    else:
+        blocks.append({"type":"paragraph","text":"Прямых рейсов нет. Выключите фильтр."})
+    blocks.append({"type":"paragraph","text":"Цены Aviasales ориентировочные. Выберите номер; виза и билеты — в деталях."})
+    blocks.extend({"type":"paragraph","text":w} for w in _page_warnings(payload["meta"],direct_only))
+    return InputRichMessage(blocks=blocks, skip_entity_detection=True)
 
 
 def _page_keyboard(key: str, payload: dict, page: int, direct_only: bool = False) -> InlineKeyboardMarkup:
     view = visible_options(payload["options"], direct_only)
-    rows: list[list[InlineKeyboardButton]] = [[
-        InlineKeyboardButton(
-            text="✈️ Без пересадок: ВКЛ ✅" if direct_only else "✈️ Без пересадок: ВЫКЛ",
-            callback_data=f"brdirect:{key}:{int(not direct_only)}",
-        )
-    ]]
-    for rank, (index, option) in enumerate(page_options(view, page), start=page * PAGE_SIZE + 1):
-        city = str(option.get("city") or option.get("destination") or "Направление")
-        if len(city) > 22:
-            city = city[:21] + "…"
-        row = [
-            InlineKeyboardButton(
-                text=f"{rank}. {city}",
-                callback_data=f"brsel:{key}:{index}:{int(direct_only)}",
-            )
-        ]
-        country_code = str(option.get("country_code") or "").upper()
-        if len(country_code) == 2:
-            row.append(
-                InlineKeyboardButton(
-                    text="ℹ️ Виза и документы",
-                    callback_data=f"entry:{country_code}",
-                )
-            )
-        rows.append(row)
-
-    nav = []
-    if page:
-        nav.append(InlineKeyboardButton(text="◀️", callback_data=f"brpage:{key}:{page - 1}:{int(direct_only)}"))
-    nav.append(InlineKeyboardButton(text=f"{page + 1}/{_total_pages(len(view))}", callback_data="calnoop"))
-    if (page + 1) * PAGE_SIZE < len(view):
-        nav.append(InlineKeyboardButton(text="▶️", callback_data=f"brpage:{key}:{page + 1}:{int(direct_only)}"))
-    rows.append(nav)
+    rows = [[InlineKeyboardButton(text="Только прямые" if direct_only else "Без пересадок",
+                style="primary" if direct_only else None, callback_data=f"brdirect:{key}:{int(not direct_only)}")]]
+    buttons = [InlineKeyboardButton(text=str(rank),callback_data=f"brsel:{key}:{index}:{int(direct_only)}")
+               for rank,(index,_) in enumerate(page_options(view,page),start=page*PAGE_SIZE+1)]
+    rows.extend(buttons[i:i+5] for i in range(0,len(buttons),5))
+    pages=_total_pages(len(view))
+    if pages>1:
+        rows.append([
+            InlineKeyboardButton(text="‹", **({"callback_data":f"brpage:{key}:{page-1}:{int(direct_only)}"} if page else {"disabled":DisabledButton()})),
+            InlineKeyboardButton(text=f"{page+1}/{pages}", disabled=DisabledButton()),
+            InlineKeyboardButton(text="›", **({"callback_data":f"brpage:{key}:{page+1}:{int(direct_only)}"} if page+1<pages else {"disabled":DisabledButton()})),
+        ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _display_page(message, key, payload, page, direct_only):
+    keyboard = _page_keyboard(key,payload,page,direct_only)
+    if isinstance(message, Message):
+        try:
+            native = _rich_page(payload,page,direct_only)
+            if await replace_rich(message,native,keyboard):
+                return
+        except (ValueError,TypeError,KeyError,AttributeError):
+            logger.warning("Native destination table unavailable")
+    await replace_text(message,_format_page(payload,page,direct_only),
+                       reply_markup=keyboard,disable_web_page_preview=True)
 
 
 async def _payload(callback: CallbackQuery, key: str) -> dict | None:
@@ -375,10 +368,7 @@ async def browse_page(callback: CallbackQuery):
     if page > 0 and not page_options(view, page):
         await callback.answer("Такой страницы нет.", show_alert=True)
         return
-    await callback.message.edit_text(
-        _format_page(payload, page, direct_only), disable_web_page_preview=True,
-        reply_markup=_page_keyboard(key, payload, page, direct_only),
-    )
+    await _display_page(callback.message,key,payload,page,direct_only)
     await callback.answer()
 
 
@@ -396,10 +386,7 @@ async def browse_direct_toggle(callback: CallbackQuery):
     saved = await save_direct_only(callback.from_user, direct_only)
     # Если запомнить не вышло, переключатель всё равно работает в этой выдаче
     try:
-        await callback.message.edit_text(
-            _format_page(payload, 0, direct_only), disable_web_page_preview=True,
-            reply_markup=_page_keyboard(key, payload, 0, direct_only),
-        )
+        await _display_page(callback.message,key,payload,0,direct_only)
     except TelegramBadRequest as exc:
         if "message is not modified" not in str(exc):
             raise
@@ -415,15 +402,10 @@ def _selected_keyboard(
         [InlineKeyboardButton(text="🟣 Туту", callback_data=f"brtutu:{key}:{index}"),
          InlineKeyboardButton(text="✈️ Aviasales ↗", url=url)],
     ]
-    rows.append([watch_price_button(option["origin"], option["destination"], departure_date[:10])])
+    rows.append([watch_price_button(option["origin"], option["destination"], departure_date[:10],label="🔔 Следить")])
     country_code = str(option.get("country_code") or "").upper()
     if len(country_code) == 2:
-        rows.append([
-            InlineKeyboardButton(
-                text="ℹ️ Виза и документы",
-                callback_data=f"entry:{country_code}",
-            )
-        ])
+        rows[-1].append(InlineKeyboardButton(text="Виза и документы",callback_data=f"entry:{country_code}"))
     if back_page is None:
         back_page = index // PAGE_SIZE
     back = f"brpage:{key}:{back_page}" + ("" if direct_only is None else f":{int(direct_only)}")
@@ -449,8 +431,12 @@ async def browse_select(callback: CallbackQuery):
         number, total = positions.index(index) + 1, len(positions)
     else:
         number, total = index + 1, len(payload["options"])
-    if direct_only:  # в этом режиме показываем самый дешёвый прямой билет
-        option = direct_view(option) or option
+    if direct_only:  # Never substitute a connecting fare for a direct-only result.
+        direct = direct_view(option)
+        if direct is None:
+            await callback.answer("Прямой вариант недоступен. Вернитесь к списку.",show_alert=True)
+            return
+        option = direct
     departure_at = option.get("departure_at") or (payload["meta"]["departure_date"])
     lines = [
         f"<b>⚡ Направление {number} из {total}</b>",
@@ -468,7 +454,7 @@ async def browse_select(callback: CallbackQuery):
         lines.append(f"В пути: {option['duration']} мин")
     lines.append("\n⚠️ Цена и рейс из Aviasales не гарантируют наличия у Туту. "
                  "Проверьте выбранное направление отдельно у нужного провайдера.")
-    await callback.message.edit_text(
+    await replace_text(callback.message,
         "\n".join(lines), disable_web_page_preview=True,
         reply_markup=_selected_keyboard(
             key, index, option, payload["meta"]["departure_date"],

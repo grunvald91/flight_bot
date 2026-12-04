@@ -40,6 +40,8 @@ on:
       - "bot/config.py"
       - "tests/test_channel_publisher.py"
       - "bot/handlers/browse.py"
+      - "tests/test_browse_direct_filter.py"
+      - "tests/test_browse_direct_fallback.py"
       - "bot/services/discovery_archive.py"
       - "bot/services/unified_search.py"
       - "bot/services/search_orchestrator.py"
