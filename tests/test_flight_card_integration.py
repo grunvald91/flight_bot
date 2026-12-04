@@ -91,7 +91,7 @@ def test_unknown_transfer_boundary_and_unverified_party():
     assert not build_view(raw).has_self_transfer
     html=flight_card_html(row,CTX)
     assert "Конкретный участок не указан поставщиком" in html
-    assert build_view(raw).directions[0].connections[0].layover_known is False
+    assert build_view(raw).directions[0].connections[0].layover == "1 ч 30 мин"
     row["checkout_ref"]["passengers_child"]=0
     with pytest.raises(ValueError):
         to_flight_card(row,CTX)
@@ -390,3 +390,28 @@ async def test_return_search_to_card_and_restored_checkout_keep_same_offer(monke
     assert restored["ctx"].party==(1,1,1)
     assert checkout.await_args.args[0]["checkout_ref"]==saved["offers"][0]["checkout_ref"]
     assert checkout.await_args.args[0]["booking_summary"]["return_departure_at"]==RETURN+"T10:00:00+03:00"
+
+def test_connection_duration_includes_overnight_wait_and_defaults_to_compact():
+    row=offer()
+    group=row["legs"][0]["segments"]
+    group[0]["to"]="Казань, KZN"
+    group.append(segment("Казань, KZN","Сочи, AER",
+                         "2027-01-11T09:00:00+03:00","2027-01-11T11:00:00+03:00","DP-NEXT"))
+    row["legs"][0]["duration_min"]=240
+    view=build_view(to_flight_card(row,CTX))
+    assert view.mode=="compact"
+    assert view.directions[0].duration=="25 ч"
+    assert view.directions[0].connections[0].layover=="21 ч"
+
+
+def test_departure_sort_and_three_short_sort_buttons():
+    from bot.handlers import tutu
+    first=offer()
+    later=deepcopy(first)
+    later["legs"][0]["segments"][0]["departure_at"]=DAY+"T18:00:00+03:00"
+    later["price"]["amount"]=1000
+    assert tutu._sort_offers([later,first],"time")==[first,later]
+    markup=tutu._carousel_keyboard("testkey",[first,later],0,"time")
+    row=next(row for row in markup.inline_keyboard if any((b.callback_data or "").startswith("tutusort:") for b in row))
+    assert [b.text for b in row]==["Цена","Время","Пересадки"]
+    assert row[1].style=="primary"

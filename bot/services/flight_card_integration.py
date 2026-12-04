@@ -158,10 +158,18 @@ def to_flight_card(row, ctx):
             if arr<=dep or (previous is not None and dep<previous):
                 raise ValueError("Invalid flight chronology")
             previous=arr
-        duration=next((_number(leg.get("duration_min"),10080) for leg in legs
-                       if leg["segments"][0].get("departure_at")==group[0].get("departure_at")
-                       and leg["segments"][-1].get("arrival_at")==group[-1].get("arrival_at")),None)
-        directions.append({"duration_min":duration,"segments":[_segment(s,conditions,ref.get("service_class") if len(raw_segments)==1 else None) for s in group]})
+        # Absolute elapsed time includes connections and handles timezone changes.
+        # Provider duration may represent only flight time.
+        duration=(datetime.fromisoformat(group[-1]["arrival_at"])-datetime.fromisoformat(group[0]["departure_at"])).total_seconds()/60
+        rendered=[_segment(s,conditions,ref.get("service_class") if len(raw_segments)==1 else None) for s in group]
+        for i, segment in enumerate(group):
+            dep=datetime.fromisoformat(segment["departure_at"])
+            arr=datetime.fromisoformat(segment["arrival_at"])
+            rendered[i]["duration_min"]=(arr-dep).total_seconds()/60
+            if i+1<len(group):
+                next_dep=datetime.fromisoformat(group[i+1]["departure_at"])
+                rendered[i]["connection"]["layover_min"]=(next_dep-arr).total_seconds()/60
+        directions.append({"duration_min":duration,"segments":rendered})
     first=datetime.fromisoformat(raw_segments[0]["departure_at"])
     if ctx.departure_day and first.date()!=ctx.departure_day:
         raise ValueError("Departure date mismatch")

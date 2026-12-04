@@ -103,10 +103,23 @@ def _dot_guide(*, allowed: bool, issue: bool = False, self_open: bool = False) -
         buttons.append([InlineKeyboardButton(text="Как хранятся данные", url=notice)])
     if issue:
         buttons.append([InlineKeyboardButton(text="Создать приглашение", callback_data="assistant:issue_guest")])
+    guide += ("\n\n<b>Своё хранилище вместо готового</b>\n"
+              "Можно развернуть отдельный сервис на своём VPS, домашнем сервере или защищённом хостинге. "
+              "Для облачного браузера Dot нужен доступный HTTPS-адрес с действительным сертификатом. "
+              "Платный домен не обязателен: подойдёт выделенный HTTPS-поддомен хостинга. "
+              "Потребуются закрытая база данных, шифрование, ключи вне базы, резервные копии, "
+              "вход владельца и возможность отозвать доступ. Паспортные данные не отправляйте в чат или GitHub. "
+              "Сервис должен отдельно реализовать безопасное оформление билетов; произвольное хранилище "
+              "пока нельзя напрямую подключить к этому боту.\n\n"
+              "<b>Запрос для создания собственного хранилища:</b>\n<pre>"
+              "Помоги развернуть моё личное зашифрованное хранилище пассажиров на моём сервере "
+              "с HTTPS, отдельным входом владельца и ограниченным доступом Dot. "
+              "Документы не передавай в чат. Оформление только после моего подтверждения. "
+              "Сначала согласуй план и проверь интеграцию на тестовых данных.</pre>")
     return guide, InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
 
 
-@router.message(F.text == DOT_CONNECT_BUTTON)
+@router.message(F.text.in_({DOT_CONNECT_BUTTON, "🤖 Подключить Dot в ChatGPT"}))
 @router.message(Command("assistant_guide"))
 async def show_dot_guide(message: Message):
     from bot.handlers.admin import ADMIN_IDS

@@ -225,7 +225,7 @@ def trip_menu_keyboard() -> ReplyKeyboardMarkup:
     ])
 
 
-DOT_CONNECT_BUTTON = "🤖 Подключить Dot в ChatGPT"
+DOT_CONNECT_BUTTON = "🤖 Подключить Dot"
 
 
 def more_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
