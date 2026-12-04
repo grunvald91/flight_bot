@@ -470,13 +470,15 @@ async def cb_travel_buy(callback: CallbackQuery):
     async def followup():
         if mode in ("avia","plane","rail","railway","bus","etrain"):
             from bot.services.purchase_followup import from_callback, trip_from_offer
-            # Compare/trip rows may include their own reverse direction. Never assume outbound route.
-            await from_callback(callback,mode,trip_from_offer(mode,item))
+            route = meta
+            if meta.get("kind") == "trip" and index == 1:
+                route = {**meta, "origin": meta.get("destination"), "destination": meta.get("origin")}
+            await from_callback(callback,mode,trip_from_offer(mode,item,route))
     url = _item_url(item)
     if url:
         await callback.answer("Откройте ссылку кнопкой в новом сообщении.")
         await callback.message.answer(
-            "Проверьте итоговую цену и условия на Туту перед оплатой.",
+            "Проверьте итоговую цену, условия и email получателя перед оплатой на Туту.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="Открыть на Туту", url=url)
             ]]),
@@ -501,7 +503,7 @@ async def cb_travel_buy(callback: CallbackQuery):
         await callback.message.answer("Туту не вернул ссылку для этого варианта.")
         return
     await callback.message.answer(
-        "Проверьте итоговую цену и условия на Туту перед оплатой.",
+        "Проверьте итоговую цену, условия и email получателя перед оплатой на Туту.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="Открыть на Туту", url=url)
         ]]),
@@ -761,15 +763,15 @@ def _hotel_price(item: dict) -> float | None:
 
 
 def _item_url(item: dict) -> str | None:
-    best = item.get("best_offer") or {}
-    value = (
-        item.get("checkout_url")
-        or best.get("checkout_url")
-        or item.get("search_results_url")
-        or (item.get("checkout_ref") or {}).get("fallback_url")
-    )
-    if isinstance(value, str) and value.startswith(("https://", "http://")):
-        return value
+    best = item.get("best_offer")
+    best = best if isinstance(best, dict) else {}
+    ref = item.get("checkout_ref")
+    ref = ref if isinstance(ref, dict) else {}
+    for value in (item.get("checkout_url"), best.get("checkout_url"),
+                  item.get("search_results_url"), ref.get("fallback_url")):
+        url = _ground_url(value)
+        if url:
+            return url
     return None
 
 
@@ -1037,7 +1039,7 @@ async def ground_date_text(message: Message,state: FSMContext):
 
 
 def _ground_url(value):
-    if not isinstance(value,str) or any(ord(c)<32 for c in value): return None
+    if not isinstance(value,str) or "\\" in value or any(c.isspace() or ord(c)<32 for c in value): return None
     try:
         u=urlparse(value)
         host=(u.hostname or "").lower()
@@ -1227,7 +1229,7 @@ async def _ground_site_link(callback,data,item):
         return
     party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
     note=" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы." if data["meta"]["mode"]=="bus" and party.get("children",0)>0 else ""
-    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места, итоговую цену и email получателя. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
     from bot.services.purchase_followup import from_callback, trip_from_offer
     await from_callback(callback,data["meta"]["mode"],trip_from_offer(data["meta"]["mode"],item,data["meta"]))
 
