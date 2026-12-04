@@ -1013,7 +1013,7 @@ def _tutu_rich_list(payload, sort_mode, page):
     from bot.services.results_controller import result_page
     from bot.utils.formatters import format_time
     view = result_page(list(enumerate(_sort_offers(payload.get("offers") or [], sort_mode))), page, 8)
-    cells = [[{"text": label, "is_header": True} for label in ("№", "Вылет", "Прилёт", "Пер.", "Цена ₽")]]
+    cells = [[{"text": label, "is_header": True, "align":"center", "valign":"middle"} for label in ("№", "Вылет", "Прилёт", "Пер.", "Цена ₽")]]
     for index, offer in view.items:
         legs = offer.get("legs") or []
         segments = [seg for leg in legs if isinstance(leg, dict)
@@ -1037,7 +1037,7 @@ def _tutu_rich_list(payload, sort_mode, page):
         count = _transfer_count(offer)
         stops = str(count) if count < 10**9 else "—"
         price = f"{math.ceil(float(offer['price']['amount'])):,}".replace(",", " ")
-        cells.append([{"text": str(value)} for value in (index+1, dep_label, arr_label, stops, price)])
+        cells.append([{"text": str(value), "align":"right" if column==4 else "center", "valign":"middle"} for column,value in enumerate((index+1, dep_label, arr_label, stops, price))])
     meta = payload.get("meta") or {}
     title = f"Все рейсы · {meta.get('departure_date') or ''} · {view.total} вар."
     party = meta.get("party")
