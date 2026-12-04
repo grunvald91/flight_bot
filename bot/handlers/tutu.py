@@ -767,9 +767,11 @@ def _booking_summary(offer: dict) -> dict:
     if not isinstance(legs,list) or any(not isinstance(leg,dict) or not isinstance(leg.get("segments"),list) or any(not isinstance(seg,dict) or not seg for seg in leg["segments"]) for leg in legs):
         raise ValueError("Incomplete itinerary")
     segments = []
+    from bot.services.purchase_followup import flight_airports
     for leg in legs:
         for segment in leg["segments"]:
             segments.append({
+                **flight_airports(segment),
                 "from": _plain_location(segment.get("from")),
                 "to": _plain_location(segment.get("to")),
                 "departure_at": segment.get("departure_at"),

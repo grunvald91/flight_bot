@@ -25,7 +25,9 @@ on:
       - "bot/handlers/subscriptions.py"
       - "bot/services/notifications.py"
       - "bot/services/purchase_followup.py"
+      - "bot/services/flight_status.py"
       - "tests/test_purchase_followup.py"
+      - "tests/test_flight_status.py"
       - "bot/keyboards/calendar_kb.py"
       - "database/crud.py"
       - "tests/test_price_watch_flexible.py"
@@ -66,7 +68,7 @@ concurrency:
 env:
   # Единый список файлов: по нему делается резервная копия, загрузка и откат.
   # Правила въезда (entry.py, entry_rules.py) вручную сверяются с источниками, см. VERIFIED_COUNTRY_RULES (21 страна); поиск по стране вместо города, названия стран
-  DEPLOY_FILES: "bot/config.py,bot/main.py,bot/handlers/admin.py,bot/handlers/common.py,bot/handlers/calendar.py,bot/handlers/search.py,bot/handlers/history.py,bot/handlers/tutu.py,bot/handlers/subscriptions.py,bot/handlers/travel.py,bot/handlers/entry.py,bot/handlers/browse.py,bot/handlers/discover.py,bot/handlers/month.py,bot/keyboards/common_kb.py,bot/keyboards/calendar_kb.py,bot/states/search.py,bot/services/scheduler.py,bot/services/notifications.py,bot/services/purchase_followup.py,bot/services/channel_publisher.py,bot/services/tutu_mcp.py,bot/services/city_resolver.py,bot/services/entry_rules.py,bot/services/fast_browse.py,bot/services/discovery_archive.py,bot/services/aviasales_api.py,bot/services/unified_search.py,bot/services/search_orchestrator.py,bot/services/price_calendar.py,bot/services/results_controller.py,bot/services/ticket_card.py,bot/services/flight_card_integration.py,bot/services/flight_card_view.py,bot/templates/flight_card.html.j2,bot/services/ticket_card_adapter.py,bot/services/ticket_images.py,bot/services/ticket_presentation.py,bot/services/rail_seatmap.py,bot/services/ground_booking.py,bot/handlers/rail_seats.py,bot/services/search_prefs.py,bot/services/countries.py,bot/services/country_search.py,bot/widgets/__init__.py,bot/widgets/browse.py,bot/widgets/browse.html,bot/widgets/offers.py,bot/widgets/offers.html,bot/widgets/month.py,bot/widgets/month.html,database/crud.py,database/database.py,database/models.py,data/kdmid_entry_rules.csv,bot/handlers/settings.py,bot/services/assistant_pairing.py"
+  DEPLOY_FILES: "bot/config.py,bot/main.py,bot/handlers/admin.py,bot/handlers/common.py,bot/handlers/calendar.py,bot/handlers/search.py,bot/handlers/history.py,bot/handlers/tutu.py,bot/handlers/subscriptions.py,bot/handlers/travel.py,bot/handlers/entry.py,bot/handlers/browse.py,bot/handlers/discover.py,bot/handlers/month.py,bot/keyboards/common_kb.py,bot/keyboards/calendar_kb.py,bot/states/search.py,bot/services/scheduler.py,bot/services/notifications.py,bot/services/purchase_followup.py,bot/services/flight_status.py,bot/services/channel_publisher.py,bot/services/tutu_mcp.py,bot/services/city_resolver.py,bot/services/entry_rules.py,bot/services/fast_browse.py,bot/services/discovery_archive.py,bot/services/aviasales_api.py,bot/services/unified_search.py,bot/services/search_orchestrator.py,bot/services/price_calendar.py,bot/services/results_controller.py,bot/services/ticket_card.py,bot/services/flight_card_integration.py,bot/services/flight_card_view.py,bot/templates/flight_card.html.j2,bot/services/ticket_card_adapter.py,bot/services/ticket_images.py,bot/services/ticket_presentation.py,bot/services/rail_seatmap.py,bot/services/ground_booking.py,bot/handlers/rail_seats.py,bot/services/search_prefs.py,bot/services/countries.py,bot/services/country_search.py,bot/widgets/__init__.py,bot/widgets/browse.py,bot/widgets/browse.html,bot/widgets/offers.py,bot/widgets/offers.html,bot/widgets/month.py,bot/widgets/month.html,database/crud.py,database/database.py,database/models.py,data/kdmid_entry_rules.csv,bot/handlers/settings.py,bot/services/assistant_pairing.py"
 
 jobs:
   test:
@@ -89,7 +91,7 @@ jobs:
           ADMIN_IDS: ""
         run: |
           python -m compileall -q bot database tests
-          pytest -q tests/test_compact_search.py tests/test_channel_publisher.py tests/test_price_watch_flexible.py tests/test_management_buttons.py tests/test_aviasales_api.py tests/test_purchase_followup.py
+          pytest -q tests/test_compact_search.py tests/test_channel_publisher.py tests/test_price_watch_flexible.py tests/test_management_buttons.py tests/test_aviasales_api.py tests/test_purchase_followup.py tests/test_flight_status.py
 
   deploy:
     needs: test
@@ -205,16 +207,39 @@ jobs:
 
       - name: Restart and verify (roll back on failure)
         uses: appleboy/ssh-action@v1
+        env:
+          AIRLABS_API_KEY: ${{ secrets.AIRLABS_API_KEY }}
         with:
           host: 188.120.254.223
           username: root
           password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          envs: AIRLABS_API_KEY
           script: |
             cd /opt/flight_bot
             BACKUP_DIR=/opt/flight_bot/.deploy_backups/${{ github.sha }}
+            AIRLABS_ENV=/etc/flight-bot/airlabs.env
+            AIRLABS_DROPIN=/etc/systemd/system/flight-bot.service.d/80-airlabs.conf
+            AIRLABS_TMP=
+            AIRLABS_CHANGED=0
+            AIRLABS_VERIFY=0
+            cleanup_airlabs() {
+              [ -z "$AIRLABS_TMP" ] || rm -rf -- "$AIRLABS_TMP"
+            }
+            trap cleanup_airlabs EXIT
 
             rollback() {
               echo "!!! $1 — откатываю на прежние файлы"
+              if [ "$AIRLABS_CHANGED" = 1 ]; then
+                if [ -f "$AIRLABS_TMP/previous.env" ]; then
+                  mv -fT -- "$AIRLABS_TMP/previous.env" "$AIRLABS_ENV" || exit 1
+                else
+                  rm -f -- "$AIRLABS_ENV" || exit 1
+                fi
+                if [ ! -e "$AIRLABS_TMP/had_dropin" ]; then
+                  rm -f -- "$AIRLABS_DROPIN" || exit 1
+                fi
+                systemctl daemon-reload || exit 1
+              fi
               cp -rp "$BACKUP_DIR/files/." /opt/flight_bot/
               while read -r f; do [ -n "$f" ] && rm -f "/opt/flight_bot/$f"; done < "$BACKUP_DIR/new_files.txt"
               systemctl restart flight-bot
@@ -245,6 +270,77 @@ jobs:
             asyncio.run(check())
             PYCODE
 
+            if [ -z "${AIRLABS_API_KEY:-}" ]; then
+              echo "::notice::AirLabs repository secret absent; existing installation unchanged"
+            elif [ -f "$AIRLABS_DROPIN" ] && [ -f "$AIRLABS_ENV" ] \
+              && printf 'AIRLABS_STATUS_ENABLED=1\nAIRLABS_API_KEY=%s\n' "$AIRLABS_API_KEY" | cmp -s -- - "$AIRLABS_ENV"; then
+              AIRLABS_VERIFY=1
+            else
+              # Never print the key, request URL, or raw provider response.
+              venv/bin/python - <<'PYCODE' || rollback "проверка AirLabs не прошла"
+            import asyncio
+            import os
+            import re
+
+            import aiohttp
+
+            from bot.services.flight_status import _fetch_page
+
+            key = os.environ["AIRLABS_API_KEY"]
+            if re.fullmatch(r"[A-Za-z0-9._-]{12,128}", key) is None:
+                raise SystemExit("AirLabs smoke: invalid secret format")
+
+            async def check():
+                passing = False
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as http:
+                    for airport, carrier in (("SVO", "SU"), ("IST", "TK")):
+                        try:
+                            rows, more = await _fetch_page(http, key, airport, [carrier], 0)
+                            valid = sum(
+                                row.get("status") in {"scheduled", "cancelled", "active", "landed"}
+                                and row.get("dep_iata") == airport and bool(row.get("dep_time"))
+                                for row in rows
+                            )
+                            with_delay = sum(
+                                bool(row.get("dep_estimated")) or type(row.get("dep_delayed")) is int
+                                for row in rows
+                            )
+                            print(f"AirLabs smoke: {airport} rows={len(rows)} with_status={valid} "
+                                  f"with_delay_fields={with_delay} more={bool(more)}")
+                            passing = passing or valid > 0
+                        except Exception:
+                            print(f"AirLabs smoke: {airport} board unavailable (details suppressed)")
+                if not passing:
+                    raise SystemExit("AirLabs smoke: no playable departure status")
+
+            asyncio.run(check())
+            PYCODE
+              umask 077
+              mkdir -p -- /etc/flight-bot /etc/systemd/system/flight-bot.service.d \
+                || rollback "нет каталога для конфигурации AirLabs"
+              AIRLABS_TMP=$(mktemp -d /etc/flight-bot/.airlabs.XXXXXX) \
+                || rollback "нет временного каталога AirLabs"
+              printf 'AIRLABS_STATUS_ENABLED=1\nAIRLABS_API_KEY=%s\n' "$AIRLABS_API_KEY" \
+                > "$AIRLABS_TMP/next.env" || rollback "не удалось подготовить конфигурацию AirLabs"
+              if [ -e "$AIRLABS_ENV" ]; then
+                install -m 0600 -- "$AIRLABS_ENV" "$AIRLABS_TMP/previous.env" \
+                  || rollback "не удалось сохранить конфигурацию AirLabs"
+              fi
+              if [ -e "$AIRLABS_DROPIN" ]; then
+                : > "$AIRLABS_TMP/had_dropin" || rollback "не удалось сохранить состояние AirLabs"
+              fi
+              AIRLABS_CHANGED=1
+              mv -fT -- "$AIRLABS_TMP/next.env" "$AIRLABS_ENV" \
+                || rollback "не удалось обновить конфигурацию AirLabs"
+              if [ ! -e "$AIRLABS_DROPIN" ]; then
+                printf '[Service]\nEnvironmentFile=%s\n' "$AIRLABS_ENV" > "$AIRLABS_TMP/dropin" \
+                  && install -m 0644 -- "$AIRLABS_TMP/dropin" "$AIRLABS_DROPIN" \
+                  || rollback "не удалось подключить конфигурацию AirLabs"
+              fi
+              systemctl daemon-reload || rollback "не удалось перечитать конфигурацию AirLabs"
+              AIRLABS_VERIFY=1
+            fi
+
             STARTED_AT=$(date +%s)
             systemctl restart flight-bot || rollback "не удалось перезапустить бота"
 
@@ -265,6 +361,20 @@ jobs:
             journalctl -u flight-bot --since "@$STARTED_AT" --no-pager | grep -q "Scheduler started" \
               || rollback "планировщик не запустился"
             systemctl --no-pager --full status flight-bot | head -n 20
+            if [ "$AIRLABS_VERIFY" = 1 ]; then
+              venv/bin/python - "$MAIN_PID" <<'PYCODE' || rollback "бот не получил конфигурацию AirLabs"
+            import os
+            import sys
+            from pathlib import Path
+
+            process_env = Path("/proc", sys.argv[1], "environ").read_bytes().split(b"\0")
+            expected = b"AIRLABS_API_KEY=" + os.environ["AIRLABS_API_KEY"].encode("ascii")
+            if expected not in process_env or b"AIRLABS_STATUS_ENABLED=1" not in process_env:
+                raise SystemExit("AirLabs service credentials not loaded")
+            print("AirLabs monitor active; key verified without logging")
+            PYCODE
+            fi
+            unset AIRLABS_API_KEY
             # Telegram may recognize sendWidget but reject ordinary production bots.
             # Widget availability is diagnostic only; classic messages remain supported.
             WIDGET_PROBE=$(journalctl -u flight-bot --since "@$STARTED_AT" --no-pager -o cat | grep 'Widget API probe:' | tail -n 1 || true)

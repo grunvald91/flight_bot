@@ -32,11 +32,11 @@ _SUMMARY_FIELDS = (
     "price_currency", "service_class", "fare_family", "baggage", "return_departure_at",
     "return_arrival_at", "self_transfer", "domestic_ru", "search_origin", "search_destination",
 )
-_SEGMENT_FIELDS = ("from", "to", "departure_at", "arrival_at", "flight", "carrier", "from_geo_point_id", "to_geo_point_id", "baggage", "service_class", "self_transfer")
+_SEGMENT_FIELDS = ("from", "to", "departure_at", "arrival_at", "flight", "carrier", "dep_iata", "arr_iata", "from_geo_point_id", "to_geo_point_id", "baggage", "service_class", "self_transfer")
 _SENSITIVE_KEYS = frozenset(("passport", "passport_number", "document", "document_number",
                              "birth_date", "first_name", "last_name", "email", "phone",
                              "contact", "passenger_name", "passenger_data"))
-_NESTED_FLIGHT_FIELDS = frozenset(("name", "city", "city_name", "terminal", "code", "iata", "id", "airport",
+_NESTED_FLIGHT_FIELDS = frozenset(("name", "city", "city_name", "terminal", "code", "iata", "airport_iata", "id", "airport",
                                    "from", "to", "flights", "flight", "number",
                                    "voyage_no", "carrier", "airline", "departure_at",
                                    "arrival_at", "offer_hash", "service_class"))
@@ -146,7 +146,7 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
         "segments": [({"voyage_no": _scalar(segment.get("voyage_no")),
                        "departure_at": _scalar(segment.get("departure_at")),
                        "arrival_at": _scalar(segment.get("arrival_at")),
-                       **{k:_scalar(segment[k]) for k in ("carrier","airline","flight_number","duration_min","service_class","cabin","from_geo_point_id","to_geo_point_id") if k in segment},
+                       **{k:_scalar(segment[k]) for k in ("carrier","airline","flight_number","duration_min","service_class","cabin","from_geo_point_id","to_geo_point_id","dep_iata","arr_iata") if k in segment},
                        **{k:_flight_value(segment[k]) for k in ("from","to") if k in segment},
                        **({"connection":{k:_scalar(segment["connection"][k]) for k in ("self_transfer","layover_min") if k in segment["connection"]}} if isinstance(segment.get("connection"),dict) else {}),
                        **({"conditions":_card_segment_conditions(segment["conditions"])} if isinstance(segment.get("conditions"),dict) else {})}
