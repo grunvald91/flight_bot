@@ -351,8 +351,13 @@ async def remove_confirmed_trip(owner, token, *, sessions=None):
 async def send_due_trip_reminders(bot, *, now=None, sessions=None, limit=100):
     """Claim each reminder once, and never send a past-departure alert."""
     sessions = sessions or async_session_maker
+    fixed_clock = now is not None
     now = now or utcnow()
     async with sessions() as session:
+        await session.execute(update(PurchaseReminder).where(
+            PurchaseReminder.state.in_(["pending", "sending"]),
+            PurchaseReminder.due_at < now - timedelta(minutes=30)
+        ).values(state="expired"))
         await session.execute(update(PurchaseReminder).where(
             PurchaseReminder.state.in_(["pending", "sending"]),
             PurchaseReminder.departure_at <= now
@@ -366,10 +371,13 @@ async def send_due_trip_reminders(bot, *, now=None, sessions=None, limit=100):
         await session.commit()
     sent = 0
     for reminder_id, owner, trip, direction, hours in rows:
+        # A long scheduler outage must not replay old 24h and 6h reminders.
+        current = now if fixed_clock else utcnow()
         async with sessions() as session:
             claimed = await session.execute(update(PurchaseReminder).where(
                 PurchaseReminder.id == reminder_id, PurchaseReminder.state == "pending",
-                PurchaseReminder.departure_at > now
+                PurchaseReminder.departure_at > current,
+                PurchaseReminder.due_at >= current - timedelta(minutes=30)
             ).values(state="sending"))
             await session.commit()
         if not claimed.rowcount:
