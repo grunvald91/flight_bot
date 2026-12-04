@@ -356,23 +356,39 @@ async def confirmed_trips(owner, *, sessions=None, limit=10, offset=0):
 
 def calendar_legs(trip):
     """Use only dated segments with known timezone; never infer a local timezone."""
-    segments = trip.get("segments") or []
-    if segments:
-        legs = segments
-        if trip.get("return_departure_at") and not any(
-            _identity_stamp(leg["departure_at"]) == _identity_stamp(trip["return_departure_at"])
-            for leg in segments
-        ):
-            return []
-    else:
-        legs = [trip]
-        if trip.get("return_departure_at"):
-            legs.append({"from": trip["to"], "to": trip["from"],
-                         "departure_at": trip["return_departure_at"],
-                         "arrival_at": trip.get("return_arrival_at")})
-    if any(_instant(leg["departure_at"]) is None for leg in legs):
+    if not isinstance(trip, dict) or trip.get("mode") not in MODES:
         return []
-    return legs
+    try:
+        segments = trip.get("segments") or []
+        if segments:
+            legs = segments
+            if _identity_stamp(legs[0]["departure_at"]) != _identity_stamp(trip["departure_at"]):
+                return []
+            if trip.get("return_departure_at") and not any(
+                _identity_stamp(leg["departure_at"]) == _identity_stamp(trip["return_departure_at"])
+                for leg in legs[1:]
+            ):
+                return []
+        else:
+            legs = [trip]
+            if trip.get("return_departure_at"):
+                legs.append({"from": trip["to"], "to": trip["from"],
+                             "departure_at": trip["return_departure_at"],
+                             "arrival_at": trip.get("return_arrival_at")})
+        previous = None
+        for leg in legs:
+            departure = _instant(leg["departure_at"])
+            if departure is None or not leg.get("from") or not leg.get("to"):
+                return []
+            if previous is not None and departure < previous:
+                return []
+            arrival = _instant(leg["arrival_at"]) if leg.get("arrival_at") else None
+            if arrival is not None and arrival <= departure:
+                return []
+            previous = arrival or departure
+        return legs
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
+        return []
 
 
 def _ical_text(value):
@@ -400,15 +416,19 @@ def trip_calendar(trip, token, *, now=None):
         return None
     def stamp(value):
         return value.strftime("%Y%m%dT%H%M%SZ")
-    created = stamp(now or utcnow())
+    created_at = now or utcnow()
+    if created_at.tzinfo is not None:
+        created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+    created = stamp(created_at)
     uid = hashlib.sha256(token.encode()).hexdigest()
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//A_TicketBot//Trip Calendar//RU", "CALSCALE:GREGORIAN"]
     for i, leg in enumerate(legs):
         departure = _instant(leg["departure_at"])
         arrival = _instant(leg["arrival_at"]) if leg.get("arrival_at") else None
         title = f"{MODES[trip['mode']]} · {leg['from']} → {leg['to']}"
-        if leg.get("service"):
-            title += " · " + leg["service"]
+        service = leg.get("service") or (trip.get("service") if i == 0 else None)
+        if service:
+            title += " · " + service
         lines.extend(["BEGIN:VEVENT", f"UID:{uid}-{i}@a-ticketbot",
                       f"DTSTAMP:{created}", f"DTSTART:{stamp(departure)}",
                       "SUMMARY:" + _ical_text(title),

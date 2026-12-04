@@ -276,3 +276,17 @@ def test_calendar_round_trip_and_missing_timezone():
     unknown = p.normalize_trip("avia", {**summary, "return_departure_at":"2027-01-10T10:00:00"})
     assert p.trip_calendar(unknown, "test", now=NOW) is None
     assert p._ical_text("A,B;C\nD\\E") == r"A\,B\;C\nD\\E"
+
+
+def test_calendar_rejects_inconsistent_segments_and_normalizes_timestamp():
+    from datetime import timezone
+    segment = FLIGHT["segments"][0]
+    trip = p.normalize_trip("avia", FLIGHT)
+    incomplete = {**trip, "departure_at": "2027-01-03T07:30:00+03:00"}
+    assert p.trip_calendar(incomplete, "test", now=NOW) is None
+    backwards = {**trip, "segments": [{**trip["segments"][0], "arrival_at": "2027-01-03T07:30:00+03:00"}]}
+    assert p.trip_calendar(backwards, "test", now=NOW) is None
+    malformed = {**trip, "segments": [{"departure_at": "invalid"}]}
+    assert p.calendar_legs(malformed) == []
+    aware = datetime.fromisoformat("2027-01-01T15:00:00+03:00")
+    assert "DTSTAMP:20270101T120000Z" in p.trip_calendar(trip, "test", now=aware).decode()
