@@ -405,7 +405,7 @@ def _detail_card(key, payload, index, mode, sort, page):
     if type(duration) is int and 0 < duration < 10000:
         lines.append(f"⏱ В пути: {duration//60} ч {duration%60} мин")
     lines.extend(["", "<i>Цена из Aviasales. Проверьте наличие, тариф и багаж перед покупкой.</i>"])
-    rows = [[_btn("Проверить и купить" if specific else "Проверить рейсы на Aviasales", url=link, style="success")],
+    rows = [[_btn("Проверить и купить", f"fare:{key}:buy:{index}", style="success") if specific else _btn("Проверить рейсы на Aviasales", url=link, style="success")],
             [watch_price_button(origin,destination,departure,label="🔔 Следить за ценой"),
              _btn("⭐ Избранное", f"fav:{origin}:{destination}")],
             [_btn("‹ К списку рейсов", f"fare:{key}:l:{mode}:{sort}:{page}")]]
@@ -522,6 +522,26 @@ async def _fare_card_action(callback: CallbackQuery):
     markup=getattr(callback.message,"reply_markup",None)
     if markup and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
         await callback.answer("Карточка уже изменилась. Выберите актуальную кнопку.",show_alert=True)
+        return
+    if action=="buy" and len(args)==1:
+        if not args[0].isascii() or not args[0].isdigit() or len(args[0])>5:
+            await callback.answer("Билет недоступен.",show_alert=True)
+            return
+        index=int(args[0])
+        if not 0<=index<len(payload["options"]):
+            await callback.answer("Билет недоступен.",show_alert=True)
+            return
+        row=payload["options"][index]
+        if (_day(row.get("departure_at")) or "")<date.today().isoformat() or not aviasales_api._trusted_ticket_link(row):
+            await callback.answer("Предложение устарело. Повторите поиск.",show_alert=True)
+            return
+        link=aviasales_api.build_ticket_link(row,meta["origin"],meta["destination"])
+        await callback.answer()
+        await callback.message.answer("Проверьте рейс и итоговую стоимость перед покупкой.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Aviasales",url=link)]]),
+            disable_web_page_preview=True)
+        from bot.services.purchase_followup import from_callback, trip_from_offer
+        await from_callback(callback,"avia",trip_from_offer("avia",row,meta))
         return
     if action=="noop":
         await callback.answer()
