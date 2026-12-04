@@ -592,7 +592,11 @@ async def purchase_check_answer(callback: CallbackQuery):
     text=("✅ Спасибо! Поездка отмечена как купленная по вашему подтверждению."
           if parts[2]=="yes" else "Спасибо! Поездка не добавлена в список купленных.")
     try:
-        await callback.message.edit_reply_markup(reply_markup=None)
+        original=callback.message.text or ""
+        await callback.message.edit_text(original+"\n\n"+text,parse_mode=None,reply_markup=None)
     except Exception:
-        pass
-    await callback.message.answer(text)
+        # The answer is already durable. Avoid sending a duplicate message.
+        try:
+            await callback.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
