@@ -509,7 +509,12 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
             except (ValueError, TypeError, AttributeError):
                 logger.warning("Native Aviasales table unavailable")
         if not rendered:
-            await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
+            from bot.services.ticket_presentation import replace_text
+            rendered = await replace_text(status,text,reply_markup=markup,disable_web_page_preview=True)
+        new_id=getattr(rendered,"message_id",None)
+        if isinstance(new_id,int) and new_id!=payload["meta"]["message_id"]:
+            payload["meta"]["message_id"]=new_id
+            _store_result(key,payload)
         if getattr(message.chat, "type", None) == "private" and message.chat.id == owner_id:
             try:
                 await save_air_route_search(owner_id, origin, destination, depart_date, len(tickets))
@@ -610,15 +615,21 @@ async def _fare_card_action(callback: CallbackQuery):
         return
     await callback.answer()
     try:
+        from bot.services.ticket_presentation import replace_text, replace_rich
+        current=None
         if action == "l" and isinstance(callback.message, Message):
-            from bot.services.ticket_presentation import replace_rich
             try:
                 native, _ = _list_card(key, payload, mode, sort, int(raw_page), rich=True)
-                if isinstance(native, InputRichMessage) and await replace_rich(callback.message, native, markup):
-                    return
+                if isinstance(native, InputRichMessage):
+                    current=await replace_rich(callback.message,native,markup)
             except (ValueError, TypeError, AttributeError):
                 logger.warning("Native Aviasales table unavailable")
-        await callback.message.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
+        if not current:
+            current=await replace_text(callback.message,text,reply_markup=markup,disable_web_page_preview=True)
+        new_id=getattr(current,"message_id",None)
+        if isinstance(new_id,int) and new_id!=meta.get("message_id"):
+            meta["message_id"]=new_id
+            _store_result(key,payload)
     except TelegramBadRequest as exc:
         if "message is not modified" not in str(exc).lower():
             raise

@@ -190,7 +190,7 @@ def flight_card_html(row,ctx,mode=None):
     return _ENV.get_template("flight_card.html.j2").render(view=view,icons=ICONS,unknown=UNKNOWN,
         warning=SELF_TRANSFER_WARNING,global_self_transfer=raw["global_self_transfer"] and not view.has_self_transfer)
 
-def flight_card_rich(row, ctx, *, detailed=False):
+def flight_card_rich(row, ctx, *, detailed=False, context_note=""):
     """Native Bot API blocks, no external scripts or widget HTML."""
     from aiogram.types import InputRichMessage
     raw=to_flight_card(row,ctx)
@@ -230,4 +230,6 @@ def flight_card_rich(row, ctx, *, detailed=False):
         terms.append(paragraph(segment.title+" · "+" · ".join(f"{label}: {cond.value}" for label,cond in segment.items)))
     blocks.append({"type":"details","summary":"Тариф и багаж","blocks":terms,"is_open":True if detailed else None})
     blocks.append(paragraph(view.price_note+" Время указано местное."))
+    if context_note:
+        blocks.append(paragraph(context_note))
     return InputRichMessage(blocks=blocks,skip_entity_detection=True)

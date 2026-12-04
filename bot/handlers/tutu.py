@@ -291,13 +291,15 @@ async def cb_tutu_sort(callback: CallbackQuery):
         await callback.answer("Этот поиск доступен только его автору.", show_alert=True)
         return
     offers = _sort_offers(payload.get("offers") or [], sort_mode)
-    if offer_id.isdecimal():
-        index = next((i for i, offer in enumerate(offers)
-                      if offer.get("_source_index") == int(offer_id)), None)
-    else:  # Old Telegram buttons; never guess if the truncated prefix is ambiguous.
+    matches = []
+    if re.fullmatch(r"[0-9]{1,6}", offer_id):
+        matches = [i for i, offer in enumerate(offers)
+                   if type(offer.get("_source_index")) is int and offer["_source_index"] == int(offer_id)]
+    if not matches and offer_id:
+        # Legacy archive IDs: never guess from a sorted position or ambiguous prefix.
         matches = [i for i, offer in enumerate(offers)
                    if str(offer.get("offer_id") or "").startswith(offer_id)]
-        index = matches[0] if offer_id and len(matches) == 1 else None
+    index = matches[0] if len(matches) == 1 else None
     if index is None:
         await callback.answer("Нельзя однозначно определить билет.", show_alert=True)
         return
@@ -559,7 +561,8 @@ def _carousel_keyboard(
 
     if booking_url:
         rows[-1].append(InlineKeyboardButton(text="🔄", callback_data=f"tutunew:{search_key}:{index}:{sort_mode}"))
-    offer_token = str(offer.get("_source_index", index))
+    source_index = offer.get("_source_index")
+    offer_token = str(source_index) if type(source_index) is int and source_index >= 0 else str(offer.get("offer_id") or "")[:12]
     rows.append([InlineKeyboardButton(
         text=label, style="primary" if sort_mode==sort else None,
         callback_data=f"tutusort:{search_key}:{offer_token}:{sort}",
@@ -751,11 +754,13 @@ def _format_date(value: str) -> str:
 
 
 def _format_datetime(value: str) -> str:
+    if not isinstance(value, str) or "T" not in value:
+        return "—"
     try:
         dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
         return dt.strftime("%d.%m.%Y %H:%M")
-    except (ValueError, AttributeError):
-        return value or "—"
+    except (ValueError, OverflowError):
+        return "—"
 
 
 def _format_duration(minutes: int | None) -> str:
@@ -982,7 +987,8 @@ def _tutu_list_card(key, payload, sort_mode, page):
     lines, buttons = [], []
     for index, offer in view.items:
         info = offer.get("price") or {}
-        price = format_price(math.ceil(float(info["amount"])))
+        from bot.services.flight_card_view import fmt_price
+        price = fmt_price(info["amount"]) + " ₽"
         dep = format_time(offer.get("departure_at"))
         if not dep:
             legs = offer.get("legs") or []

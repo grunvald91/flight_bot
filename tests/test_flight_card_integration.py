@@ -465,3 +465,23 @@ def test_native_table_preserves_exact_price_and_roundtrip_scope():
     assert any("за весь маршрут" in b.get("text","") for b in blocks if b["type"]=="paragraph")
     from bot.utils.formatters import format_time
     assert format_time(123)==""
+
+@pytest.mark.asyncio
+async def test_photo_to_rich_returns_new_message_only_after_confirmation():
+    from unittest.mock import AsyncMock
+    from bot.services.ticket_presentation import replace_rich
+    from bot.services.flight_card_integration import flight_card_rich
+    rich=flight_card_rich(offer(),CTX,context_note="Соседние даты — ориентировочные цены Aviasales.")
+    new=SimpleNamespace(message_id=7,rich_message=rich)
+    old=SimpleNamespace(message_id=3,photo=[object()],answer_rich_message=AsyncMock(return_value=new),delete=AsyncMock())
+    assert await replace_rich(old,rich,None) is new
+    old.delete.assert_awaited_once()
+    assert "Соседние даты" in rich.model_dump_json()
+
+
+def test_fallback_datetime_is_safe_and_table_does_not_round_price():
+    from bot.handlers import tutu
+    assert tutu._format_datetime("<b>invalid</b>")=="—"
+    assert tutu._format_datetime(123)=="—"
+    text,_=tutu._tutu_list_card("testkey",{"offers":[offer()],"meta":{"departure_date":DAY}},"time",0)
+    assert "3\u00a0689,97 ₽" in text

@@ -30,6 +30,7 @@ on:
       - 'tests/test_flight_card_integration.py'
       - 'tests/browser_flight_card_layout.py'
       - 'requirements.txt'
+      - 'bot/utils/formatters.py'
       - 'bot/services/discovery_archive.py'
       - '.github/workflows/deploy-flight-bot.yml'
       - 'bot/services/results_controller.py'
