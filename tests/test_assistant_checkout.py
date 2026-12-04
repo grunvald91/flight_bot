@@ -148,6 +148,11 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
                 return
             if confirm_action not in {"success", "rotated_reference", "self_service"}:
                 assert done.status_code == (401 if confirm_action == "revoked" else 409), done.text
+                if confirm_action == "price_changed":
+                    detail = done.json()["detail"]
+                    assert detail["code"] == "PRICE_CHANGED"
+                    assert detail["price"] == {"amount": "4801", "currency": "RUB"}
+                    assert set(detail) == {"code", "message", "price"}
                 provider.assert_not_awaited()
                 return
             expected = {"state": "ready", "pay_url": payment_link, "expires_at": end}
