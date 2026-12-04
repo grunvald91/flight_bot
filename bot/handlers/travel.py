@@ -468,7 +468,7 @@ async def cb_travel_buy(callback: CallbackQuery):
     item = items[index]
     mode=item.get("transport")
     async def followup():
-        if mode in ("avia","plane","rail","railway","bus"):
+        if mode in ("avia","plane","rail","railway","bus","etrain"):
             from bot.services.purchase_followup import from_callback, trip_from_offer
             # Compare/trip rows may include their own reverse direction. Never assume outbound route.
             await from_callback(callback,mode,trip_from_offer(mode,item))
@@ -1089,7 +1089,7 @@ def _ground_card(key,payload):
         if mode=="railway" and item.get("details_ref"):
             rows.append([InlineKeyboardButton(text=f"{i+1}. Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
         if item.get("checkout_ref") or url:
-            label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
+            label=f"{i+1}. "+("Купить / расписание" if mode=="etrain" else "Оформить на Туту")
             rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
                          InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
         else:
@@ -1228,9 +1228,8 @@ async def _ground_site_link(callback,data,item):
     party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
     note=" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы." if data["meta"]["mode"]=="bus" and party.get("children",0)>0 else ""
     await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
-    if data["meta"]["mode"]!="etrain":
-        from bot.services.purchase_followup import from_callback, trip_from_offer
-        await from_callback(callback,data["meta"]["mode"],trip_from_offer(data["meta"]["mode"],item,data["meta"]))
+    from bot.services.purchase_followup import from_callback, trip_from_offer
+    await from_callback(callback,data["meta"]["mode"],trip_from_offer(data["meta"]["mode"],item,data["meta"]))
 
 
 @router.callback_query(F.data.startswith("groundsite:"))
@@ -1462,7 +1461,7 @@ async def ground_view(callback: CallbackQuery):
     if meta["mode"]=="railway" and item.get("details_ref"):
         rows.append([InlineKeyboardButton(text="Выбрать вагон и места",callback_data=f"railopen:{key}:{index}")])
     if item.get("checkout_ref") or _ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url")):
-        rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить на Туту",callback_data=f"groundbuy:{key}:{index}")])
+        rows.append([InlineKeyboardButton(text="Купить / расписание" if meta["mode"]=="etrain" else "Оформить на Туту",callback_data=f"groundbuy:{key}:{index}")])
     rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
                  InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
                  InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
