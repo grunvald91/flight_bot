@@ -270,6 +270,22 @@ jobs:
             asyncio.run(check())
             PYCODE
 
+            # Pasting a text-file secret can include a BOM or surrounding whitespace.
+            # Normalize only the outer whitespace; never print the value.
+            if [ -n "${AIRLABS_API_KEY:-}" ]; then
+              AIRLABS_API_KEY=$(venv/bin/python - <<'PYCODE'
+            import os
+            import re
+            import sys
+
+            canonical = os.environ["AIRLABS_API_KEY"].strip().removeprefix("\ufeff").strip()
+            if re.fullmatch(r"[A-Za-z0-9._-]{12,128}", canonical) is None:
+                raise SystemExit("AirLabs secret is not a single key; details suppressed")
+            sys.stdout.write(canonical)
+            PYCODE
+              ) || rollback "секрет AirLabs не похож на ключ"
+              export AIRLABS_API_KEY
+            fi
             if [ -z "${AIRLABS_API_KEY:-}" ]; then
               echo "::notice::AirLabs repository secret absent; existing installation unchanged"
             elif [ -f "$AIRLABS_DROPIN" ] && [ -f "$AIRLABS_ENV" ] \
@@ -280,16 +296,12 @@ jobs:
               venv/bin/python - <<'PYCODE' || rollback "проверка AirLabs не прошла"
             import asyncio
             import os
-            import re
 
             import aiohttp
 
             from bot.services.flight_status import _fetch_page
 
             key = os.environ["AIRLABS_API_KEY"]
-            if re.fullmatch(r"[A-Za-z0-9._-]{12,128}", key) is None:
-                raise SystemExit("AirLabs smoke: invalid secret format")
-
             async def check():
                 passing = False
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10)) as http:
