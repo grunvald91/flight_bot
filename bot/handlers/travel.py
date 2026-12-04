@@ -466,6 +466,12 @@ async def cb_travel_buy(callback: CallbackQuery):
         return
 
     item = items[index]
+    mode=item.get("transport")
+    async def followup():
+        if mode in ("avia","plane","rail","railway","bus"):
+            from bot.services.purchase_followup import from_callback, trip_from_offer
+            # Compare/trip rows may include their own reverse direction. Never assume outbound route.
+            await from_callback(callback,mode,trip_from_offer(mode,item))
     url = _item_url(item)
     if url:
         await callback.answer("Откройте ссылку кнопкой в новом сообщении.")
@@ -475,6 +481,7 @@ async def cb_travel_buy(callback: CallbackQuery):
                 InlineKeyboardButton(text="Открыть на Туту", url=url)
             ]]),
         )
+        await followup()
         return
 
     checkout_ref = item.get("checkout_ref") or {}
@@ -489,7 +496,7 @@ async def cb_travel_buy(callback: CallbackQuery):
         logger.warning("Travel checkout link failed: %s", exc)
         await callback.message.answer("Не удалось сформировать ссылку. Повторите поиск.")
         return
-    url = result.get("checkout_url") or result.get("search_results_url")
+    url = _ground_url(result.get("checkout_url")) or _ground_url(result.get("search_results_url"))
     if not url:
         await callback.message.answer("Туту не вернул ссылку для этого варианта.")
         return
@@ -499,6 +506,7 @@ async def cb_travel_buy(callback: CallbackQuery):
             InlineKeyboardButton(text="Открыть на Туту", url=url)
         ]]),
     )
+    await followup()
 
 
 def _priced_variants(payload: dict) -> list[dict]:
@@ -679,9 +687,7 @@ def _transport_keyboard(key: str, variants: list[dict], summary: dict | None = N
     for i, item in enumerate(variants):
         label = f"{i + 1}. {_transport_name(item)} · {_money(_price(item))}"
         url = _item_url(item)
-        if url:
-            rows.append([InlineKeyboardButton(text=label, url=url)])
-        elif item.get("checkout_ref"):
+        if url or item.get("checkout_ref"):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{i}")])
     modes = {("railway" if item.get("transport") == "rail" else item.get("transport")) for item in variants}
     modes.update(mode for mode, info in (summary or {}).items() if isinstance(info, dict) and info.get("count"))
@@ -713,9 +719,9 @@ def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel:
         if not item:
             continue
         url = _item_url(item)
-        if url:
+        if url and index==2:
             rows.append([InlineKeyboardButton(text=label, url=url)])
-        elif item.get("checkout_ref"):
+        elif url or item.get("checkout_ref"):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{index}")])
     for index, item in enumerate((outbound, inbound)):
         if item and item.get("transport") in {"railway", "rail", "bus", "etrain"}:
