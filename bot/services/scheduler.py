@@ -87,6 +87,13 @@ async def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
         misfire_grace_time=900,
     )
 
+    from bot.services.purchase_followup import send_due_purchase_checks, send_due_trip_reminders
+    scheduler.add_job(send_due_purchase_checks, "interval", seconds=15, args=[bot],
+        id="purchase_followups", replace_existing=True, coalesce=True, max_instances=1,
+        misfire_grace_time=60, next_run_time=datetime.now(ZoneInfo(TIMEZONE))+timedelta(seconds=5))
+    scheduler.add_job(send_due_trip_reminders, "interval", seconds=30, args=[bot],
+        id="trip_reminders", replace_existing=True, coalesce=True, max_instances=1,
+        misfire_grace_time=60)
     return scheduler
 
 

@@ -620,14 +620,14 @@ async def cb_tutu_buy_choice(callback: CallbackQuery):
             return
         await callback.answer("Не удалось открыть защищённую форму. Повторите поиск позже или проверьте заказ на сайте Туту.", show_alert=True)
         return
-    await _send_checkout_link(callback, offer["checkout_ref"])
+    await _send_checkout_link(callback, offer["checkout_ref"], offer=offer)
 
 
 @router.callback_query(F.data.startswith("tutulink:"))
 async def cb_tutu_saved_link(callback: CallbackQuery):
     offer = await _selected_saved_tutu_offer(callback)
     if offer is not None:
-        await _send_checkout_link(callback, offer["checkout_ref"])
+        await _send_checkout_link(callback, offer["checkout_ref"], offer=offer)
 
 
 @router.callback_query(F.data.startswith("tutuprofile:"))
@@ -652,7 +652,7 @@ async def cb_tutu_buy(callback: CallbackQuery):
     await _send_checkout_link(callback, checkout_ref)
 
 
-async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
+async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, offer=None):
     """Build a provider link on explicit click; do not re-search or book here."""
     from bot.handlers.travel import _ground_url
     await callback.answer("Готовлю ссылку Туту…")
@@ -665,6 +665,10 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
         )
         return
 
+    from bot.services.purchase_followup import from_callback, trip_from_offer
+    async def followup():
+        if offer is not None:
+            await from_callback(callback,"avia",trip_from_offer("avia",offer))
     kind = result.get("kind")
     if kind == "deeplink_parts" and result.get("checkout_parts"):
         rows = []
@@ -682,6 +686,7 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
                 "Самостоятельная пересадка: отдельные билеты и платежи. Оформите все участки. Стыковка не защищена; проверьте багаж и время пересадки.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
             )
+            await followup()
             return
 
     checkout_url = _ground_url(result.get("checkout_url"))
@@ -702,6 +707,8 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict):
     if kind == "search_redirect":
         note = "Откроется страница результатов Туту — выберите нужный рейс там."
     await callback.message.answer(note, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),disable_web_page_preview=True)
+    if checkout_url and kind!="search_redirect":
+        await followup()
 
 
 def _format_date(value: str) -> str:

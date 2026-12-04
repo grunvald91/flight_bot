@@ -276,3 +276,40 @@ class AssistantSelfServiceEnrollment(Base):
     __tablename__ = "assistant_self_service_enrollments"
     telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+class PurchaseFollowup(Base):
+    """User-reported purchase intent; never a provider payment receipt."""
+    __tablename__ = "purchase_followups"
+    __table_args__ = (
+        UniqueConstraint("telegram_id", "trip_key", name="uq_purchase_followup_trip"),
+        Index("ix_purchase_followup_due", "state", "due_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    telegram_id: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+    trip_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    token: Mapped[str] = mapped_column(String(32), unique=True, nullable=False)
+    trip: Mapped[dict] = mapped_column(JSON, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+class PurchaseReminder(Base):
+    """Durable, owner-confirmed trip departure reminder."""
+    __tablename__ = "purchase_reminders"
+    __table_args__ = (
+        UniqueConstraint("followup_id", "direction", "hours", name="uq_purchase_reminder"),
+        Index("ix_purchase_reminder_due", "state", "due_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    followup_id: Mapped[int] = mapped_column(ForeignKey("purchase_followups.id", ondelete="CASCADE"), nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False)
+    hours: Mapped[int] = mapped_column(Integer, nullable=False)
+    departure_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")

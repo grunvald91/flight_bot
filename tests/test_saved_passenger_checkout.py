@@ -289,6 +289,11 @@ def test_ordinary_checkout_does_not_send_passenger_data(monkeypatch):
            "departure_at":"2090-10-01"}
     session = {"purpose":"booking","checkout_state":"READY","telegram_id":123,
                "launch_id":456,"payload":{"checkout_ref":ref}}
+    summary = {"from":"A","to":"B","departure_at":"2090-10-01T10:00:00+03:00"}
+    session["payload"]["offer_summary"] = summary
+    from bot.services import purchase_followup
+    followup = AsyncMock()
+    monkeypatch.setattr(purchase_followup, "safe_schedule", followup)
     monkeypatch.setattr(web, "_session", AsyncMock(return_value=session))
     site = AsyncMock(return_value={"checkout_url":"https://www.tutu.ru/synthetic","kind":"deeplink"})
     register = AsyncMock()
@@ -303,9 +308,15 @@ def test_ordinary_checkout_does_not_send_passenger_data(monkeypatch):
             assert response.json()["url"] == "https://www.tutu.ru/synthetic"
             site.assert_awaited_once_with(ref)
             register.assert_not_awaited()
+            followup.assert_awaited_once_with(123, "avia", summary)
+            site.return_value = {"search_results_url":"https://www.tutu.ru/synthetic","kind":"search_redirect"}
+            response = await client.post("/api/booking/site-link", json={})
+            assert response.status_code == 200 and response.json()["search_redirect"] is True
+            followup.assert_awaited_once()
             site.return_value = {"checkout_url":"https://example.invalid/synthetic"}
             response = await client.post("/api/booking/site-link", json={})
             assert response.status_code == 502
+            followup.assert_awaited_once()
             session["checkout_state"] = "UNKNOWN"
             response = await client.post("/api/booking/site-link", json={})
             assert response.status_code == 409

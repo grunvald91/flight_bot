@@ -1445,6 +1445,11 @@ async def api_booking_site_link(request: Request):
             raise HTTPException(409, "Предложение устарело.") from None
     else:
         _safe_avia_offer(ref,group=True)
+    async def followup():
+        from bot.services.purchase_followup import safe_schedule
+        payload = session["payload"]
+        await safe_schedule(session["telegram_id"], payload.get("product") or "avia",
+                            payload.get("offer_summary"))
     try:
         result = await tutu_mcp.create_checkout_link(ref)
         if result.get("kind")=="deeplink_parts":
@@ -1457,11 +1462,15 @@ async def api_booking_site_link(request: Request):
                 url=_validate_payment_url(str(part.get("checkout_url") or ""))
                 route=" → ".join(str(part.get(k) or "").strip() for k in ("from","to")) if part.get("from") and part.get("to") else ""
                 links.append({"url":url,"label":f"Билет {i} из {len(parts)}"+(" · "+route[:180] if route else "")})
+            await followup()
             return {"parts":links,"self_transfer":True}
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
     except Exception:
         raise HTTPException(502, "Не удалось получить ссылку. Повторите поиск.") from None
-    return {"url": url, "search_redirect": result.get("kind") in ("search_redirect","deeplink_parts")}
+    redirect = result.get("kind") in ("search_redirect", "deeplink_parts") or not result.get("checkout_url")
+    if not redirect:
+        await followup()
+    return {"url": url, "search_redirect": redirect}
 
 
 @app.post("/api/booking/prepare")
@@ -1703,7 +1712,6 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
             safe_result, owner_id=session["telegram_id"], purpose="checkout-result"
         )
         await finish_booking(session["launch_id"], "SUCCEEDED", encrypted)
-        return safe_result
     except CheckoutNotSent:
         await finish_booking(session["launch_id"], "FAILED_DEFINITE")
         logger.warning("Booking not sent; launch_id=%s", session["launch_id"])
@@ -1715,6 +1723,16 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
             502,
             "Не удалось однозначно определить результат Туту. Повтор заблокирован, чтобы не создать дубль. Проверьте email и обратитесь в поддержку.",
         ) from None
+    # Provider success is already durable. A follow-up failure must never
+    # change the checkout outcome or trigger another registration.
+    from bot.services.purchase_followup import safe_schedule
+    payload = session["payload"]
+    await safe_schedule(
+        session["telegram_id"],
+        payload.get("product") or payload.get("product_type") or "avia",
+        snapshot.get("summary"),
+    )
+    return safe_result
 
 
 if __name__ == "__main__":

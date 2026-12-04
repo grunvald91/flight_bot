@@ -54,7 +54,7 @@
     addLine(box,'Документ',documentLabel(profile.document_type)+' '+profile.document);
     if (Number.isInteger(profile.age_years)) addLine(box,'Возраст сейчас',String(profile.age_years)+' лет');
     addLine(box,'Действует до',profile.expires_at);
-    addLine(box,'Email',profile.email);
+    addLine(box,'Email получателя билета',profile.email);
     addLine(box,'Телефон',profile.phone);
     $('existingCard').classList.remove('hidden');
     $('deleteBtn').classList.remove('hidden');
@@ -236,7 +236,7 @@
     addLine(box,'Год рождения',profile.birth_year);
     addLine(box,'Документ',documentLabel(profile.document_type)+' '+profile.document);
     addLine(box,'Действует до',profile.expires_at);
-    addLine(box,'Email',profile.email);
+    addLine(box,'Email получателя билета',profile.email);
     addLine(box,'Телефон',profile.phone);
   }
 
@@ -260,7 +260,7 @@
     addLine(box,'Номер документа',profile.document_number);
     if (profile.expires_at) addLine(box,'Действует до',profile.expires_at);
     addLine(box,'Получатель билета',customerName);
-    addLine(box,'Email',profile.email);
+    addLine(box,'Email получателя билета',profile.email);
     addLine(box,'Телефон',profile.phone);
   }
 

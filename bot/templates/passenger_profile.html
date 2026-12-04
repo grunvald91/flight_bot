@@ -38,6 +38,7 @@
     <button id="reviewProfile" class="secondary" type="button">Показать данные для сверки</button>
     <button id="editBookingProfile" class="secondary" type="button">Изменить или добавить пассажира</button>
     <div id="passengerSummary" class="summary"></div>
+    <p id="bookingEmailNotice" class="notice"><strong>Куда придут билеты:</strong> После успешной оплаты и оформления Туту отправит билеты на указанный email. Проверьте адрес и убедитесь, что у вас есть доступ к почте.</p>
     <label class="check"><input id="bookingConsent" type="checkbox" disabled><span>Я сверил полные паспортные и контактные данные, маршрут, рейс или поезд, место и тариф (если выбраны), стоимость и получателя билета. Разрешаю передать данные в Туту для оформления без оплаты.</span></label>
     <button id="bookingBtn" class="primary" type="button" disabled>Подтвердить и получить ссылку оплаты</button>
     </div>
@@ -55,6 +56,7 @@
     <div id="ordinaryParts" class="hidden"></div>
     <div id="paymentBox" class="hidden">
       <div class="notice">Ссылка одноразовая и обычно действует около часа. Не пересылайте её и открывайте только самостоятельно. Если ссылка истекла, не создавайте новую бронь без проверки статуса предыдущей.</div>
+      <p class="notice">После успешной оплаты и оформления Туту отправит билеты на указанный email. Если письмо не пришло, проверьте папку «Спам» и заказ в Туту.</p>
       <a id="payLink" class="pay" rel="noreferrer noopener">Перейти к оплате на Туту</a>
     </div>
   </section>

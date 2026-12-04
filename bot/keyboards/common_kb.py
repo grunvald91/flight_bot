@@ -234,7 +234,7 @@ def more_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
         ["⭐ Избранное", "📜 История поиска"],
         ["🏨 Найти отель", "🧳 Рассчитать поездку"],
         ["⚙️ Настройки", "📖 Помощь"],
-        [DOT_CONNECT_BUTTON],
+        ["🎫 Мои билеты", DOT_CONNECT_BUTTON],
         ["🏠 Главное меню"],
     ]
     if user_id is not None:

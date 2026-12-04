@@ -319,7 +319,7 @@ async function prepareReview() {
             ["ФИО для билета",name("")],["ФИО в документе",name("document_")],
             ["Дата рождения",r.birthday],["Пол",r.sex],["Категория","Взрослый"],
             ["Документ",[r.document_type,r.document_number].filter(Boolean).join(" ")],
-            ["Действителен до",r.expires_at],["Покупатель",name("customer_")],["Телефон покупателя",r.phone],["Email покупателя",r.email],
+            ["Действителен до",r.expires_at],["Покупатель",name("customer_")],["Телефон покупателя",r.phone],["Email получателя билета",r.email],
         ]) {
             if (!value) continue;
             const field = el("div","field");

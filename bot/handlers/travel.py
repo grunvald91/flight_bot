@@ -466,15 +466,24 @@ async def cb_travel_buy(callback: CallbackQuery):
         return
 
     item = items[index]
+    mode=item.get("transport")
+    async def followup():
+        if mode in ("avia","plane","rail","railway","bus","etrain"):
+            from bot.services.purchase_followup import from_callback, trip_from_offer
+            route = meta
+            if meta.get("kind") == "trip" and index == 1:
+                route = {**meta, "origin": meta.get("destination"), "destination": meta.get("origin")}
+            await from_callback(callback,mode,trip_from_offer(mode,item,route))
     url = _item_url(item)
     if url:
         await callback.answer("Откройте ссылку кнопкой в новом сообщении.")
         await callback.message.answer(
-            "Проверьте итоговую цену и условия на Туту перед оплатой.",
+            "Проверьте итоговую цену, условия и email получателя перед оплатой на Туту.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="Открыть на Туту", url=url)
             ]]),
         )
+        await followup()
         return
 
     checkout_ref = item.get("checkout_ref") or {}
@@ -489,16 +498,17 @@ async def cb_travel_buy(callback: CallbackQuery):
         logger.warning("Travel checkout link failed: %s", exc)
         await callback.message.answer("Не удалось сформировать ссылку. Повторите поиск.")
         return
-    url = result.get("checkout_url") or result.get("search_results_url")
+    url = _ground_url(result.get("checkout_url")) or _ground_url(result.get("search_results_url"))
     if not url:
         await callback.message.answer("Туту не вернул ссылку для этого варианта.")
         return
     await callback.message.answer(
-        "Проверьте итоговую цену и условия на Туту перед оплатой.",
+        "Проверьте итоговую цену, условия и email получателя перед оплатой на Туту.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="Открыть на Туту", url=url)
         ]]),
     )
+    await followup()
 
 
 def _priced_variants(payload: dict) -> list[dict]:
@@ -679,9 +689,7 @@ def _transport_keyboard(key: str, variants: list[dict], summary: dict | None = N
     for i, item in enumerate(variants):
         label = f"{i + 1}. {_transport_name(item)} · {_money(_price(item))}"
         url = _item_url(item)
-        if url:
-            rows.append([InlineKeyboardButton(text=label, url=url)])
-        elif item.get("checkout_ref"):
+        if url or item.get("checkout_ref"):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{i}")])
     modes = {("railway" if item.get("transport") == "rail" else item.get("transport")) for item in variants}
     modes.update(mode for mode, info in (summary or {}).items() if isinstance(info, dict) and info.get("count"))
@@ -713,9 +721,9 @@ def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel:
         if not item:
             continue
         url = _item_url(item)
-        if url:
+        if url and index==2:
             rows.append([InlineKeyboardButton(text=label, url=url)])
-        elif item.get("checkout_ref"):
+        elif url or item.get("checkout_ref"):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{index}")])
     for index, item in enumerate((outbound, inbound)):
         if item and item.get("transport") in {"railway", "rail", "bus", "etrain"}:
@@ -755,15 +763,15 @@ def _hotel_price(item: dict) -> float | None:
 
 
 def _item_url(item: dict) -> str | None:
-    best = item.get("best_offer") or {}
-    value = (
-        item.get("checkout_url")
-        or best.get("checkout_url")
-        or item.get("search_results_url")
-        or (item.get("checkout_ref") or {}).get("fallback_url")
-    )
-    if isinstance(value, str) and value.startswith(("https://", "http://")):
-        return value
+    best = item.get("best_offer")
+    best = best if isinstance(best, dict) else {}
+    ref = item.get("checkout_ref")
+    ref = ref if isinstance(ref, dict) else {}
+    for value in (item.get("checkout_url"), best.get("checkout_url"),
+                  item.get("search_results_url"), ref.get("fallback_url")):
+        url = _ground_url(value)
+        if url:
+            return url
     return None
 
 
@@ -1031,7 +1039,7 @@ async def ground_date_text(message: Message,state: FSMContext):
 
 
 def _ground_url(value):
-    if not isinstance(value,str) or any(ord(c)<32 for c in value): return None
+    if not isinstance(value,str) or "\\" in value or any(c.isspace() or ord(c)<32 for c in value): return None
     try:
         u=urlparse(value)
         host=(u.hostname or "").lower()
@@ -1083,7 +1091,7 @@ def _ground_card(key,payload):
         if mode=="railway" and item.get("details_ref"):
             rows.append([InlineKeyboardButton(text=f"{i+1}. Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
         if item.get("checkout_ref") or url:
-            label=f"{i+1}. "+("Расписание на Туту" if mode=="etrain" else "Оформить на Туту")
+            label=f"{i+1}. "+("Купить / расписание" if mode=="etrain" else "Оформить на Туту")
             rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
                          InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
         else:
@@ -1221,7 +1229,9 @@ async def _ground_site_link(callback,data,item):
         return
     party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
     note=" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы." if data["meta"]["mode"]=="bus" and party.get("children",0)>0 else ""
-    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места, итоговую цену и email получателя. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+    from bot.services.purchase_followup import from_callback, trip_from_offer
+    await from_callback(callback,data["meta"]["mode"],trip_from_offer(data["meta"]["mode"],item,data["meta"]))
 
 
 @router.callback_query(F.data.startswith("groundsite:"))
@@ -1453,7 +1463,7 @@ async def ground_view(callback: CallbackQuery):
     if meta["mode"]=="railway" and item.get("details_ref"):
         rows.append([InlineKeyboardButton(text="Выбрать вагон и места",callback_data=f"railopen:{key}:{index}")])
     if item.get("checkout_ref") or _ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url")):
-        rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить на Туту",callback_data=f"groundbuy:{key}:{index}")])
+        rows.append([InlineKeyboardButton(text="Купить / расписание" if meta["mode"]=="etrain" else "Оформить на Туту",callback_data=f"groundbuy:{key}:{index}")])
     rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
                  InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
                  InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])

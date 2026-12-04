@@ -270,7 +270,7 @@ async def _selected_discovery_offer(callback: CallbackQuery) -> dict | None:
 async def discovery_buy_link(callback: CallbackQuery):
     offer = await _selected_discovery_offer(callback)
     if offer is not None:
-        await _send_checkout_link(callback, offer["checkout_ref"])
+        await _send_checkout_link(callback, offer["checkout_ref"], offer=offer)
 
 
 @router.callback_query(F.data.startswith("discbook:"))
