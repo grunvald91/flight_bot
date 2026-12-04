@@ -5,7 +5,7 @@ import time
 
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
@@ -603,7 +603,7 @@ async def purchase_check_answer(callback: CallbackQuery):
 
 
 async def _my_tickets_content(owner, page=0):
-    from bot.services.purchase_followup import confirmed_trips, confirmed_trip_text
+    from bot.services.purchase_followup import confirmed_trips, confirmed_trip_text, calendar_legs
     page_size = 5
     trips = await confirmed_trips(owner, limit=page_size + 1, offset=page * page_size)
     if not trips and page:
@@ -614,7 +614,11 @@ async def _my_tickets_content(owner, page=0):
     rows = []
     for i, trip in enumerate(trips[:page_size], page * page_size + 1):
         lines.append(f"{i}. {confirmed_trip_text(trip.trip)}")
-        rows.append([InlineKeyboardButton(text=f"Удалить поездку {i}", callback_data=f"pticket:{trip.token}")])
+        actions = []
+        if calendar_legs(trip.trip):
+            actions.append(InlineKeyboardButton(text=f"📅 В календарь {i}", callback_data=f"ptcal:{trip.token}"))
+        actions.append(InlineKeyboardButton(text=f"Удалить {i}", callback_data=f"pticket:{trip.token}"))
+        rows.append(actions)
     nav = []
     if page:
         nav.append(InlineKeyboardButton(text="‹ Назад", callback_data=f"ptpage:{page - 1}"))
@@ -653,6 +657,25 @@ async def persistent_my_tickets(message: Message, state: FSMContext):
     await state.clear()
     text, markup = await _my_tickets_content(owner)
     await message.answer(text, reply_markup=markup, parse_mode=None)
+
+
+@router.callback_query(F.data.startswith("ptcal:"))
+async def export_my_ticket_calendar(callback: CallbackQuery):
+    from bot.services.purchase_followup import confirmed_trip, trip_calendar
+    if not _own_private_callback(callback):
+        await callback.answer("Недоступно.", show_alert=True)
+        return
+    token = (callback.data or "").split(":", 1)[-1]
+    row = await confirmed_trip(callback.from_user.id, token)
+    payload = trip_calendar(row.trip, row.token) if row else None
+    if not payload:
+        await callback.answer("Поездка недоступна или неизвестен часовой пояс.", show_alert=True)
+        return
+    await callback.answer()
+    await callback.message.answer_document(
+        BufferedInputFile(payload, filename="trip.ics"),
+        caption="Откройте файл в календаре телефона. Это сохранённое расписание, не автоматическая синхронизация изменений.",
+        parse_mode=None)
 
 
 @router.callback_query(F.data.startswith("pticket:"))

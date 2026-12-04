@@ -354,6 +354,83 @@ async def confirmed_trips(owner, *, sessions=None, limit=10, offset=0):
         ).order_by(PurchaseFollowup.answered_at.desc(), PurchaseFollowup.id.desc()).offset(offset).limit(limit))).scalars().all()
 
 
+def calendar_legs(trip):
+    """Use only dated segments with known timezone; never infer a local timezone."""
+    segments = trip.get("segments") or []
+    if segments:
+        legs = segments
+        if trip.get("return_departure_at") and not any(
+            _identity_stamp(leg["departure_at"]) == _identity_stamp(trip["return_departure_at"])
+            for leg in segments
+        ):
+            return []
+    else:
+        legs = [trip]
+        if trip.get("return_departure_at"):
+            legs.append({"from": trip["to"], "to": trip["from"],
+                         "departure_at": trip["return_departure_at"],
+                         "arrival_at": trip.get("return_arrival_at")})
+    if any(_instant(leg["departure_at"]) is None for leg in legs):
+        return []
+    return legs
+
+
+def _ical_text(value):
+    return str(value).replace("\\", "\\\\").replace("\r\n", "\\n").replace("\r", "\\n").replace("\n", "\\n").replace(";", "\\;").replace(",", "\\,")
+
+
+def _ical_fold(line):
+    # RFC 5545: fold physical lines at 75 UTF-8 octets without splitting codepoints.
+    parts, part, size = [], "", 0
+    for char in line:
+        width = len(char.encode("utf-8"))
+        if size + width > 75:
+            parts.append(part)
+            part, size = " ", 1
+        part += char
+        size += width
+    parts.append(part)
+    return "\r\n".join(parts)
+
+
+def trip_calendar(trip, token, *, now=None):
+    """Export a snapshot only; no personal documents, contacts or checkout links."""
+    legs = calendar_legs(trip)
+    if not legs:
+        return None
+    def stamp(value):
+        return value.strftime("%Y%m%dT%H%M%SZ")
+    created = stamp(now or utcnow())
+    uid = hashlib.sha256(token.encode()).hexdigest()
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//A_TicketBot//Trip Calendar//RU", "CALSCALE:GREGORIAN"]
+    for i, leg in enumerate(legs):
+        departure = _instant(leg["departure_at"])
+        arrival = _instant(leg["arrival_at"]) if leg.get("arrival_at") else None
+        title = f"{MODES[trip['mode']]} · {leg['from']} → {leg['to']}"
+        if leg.get("service"):
+            title += " · " + leg["service"]
+        lines.extend(["BEGIN:VEVENT", f"UID:{uid}-{i}@a-ticketbot",
+                      f"DTSTAMP:{created}", f"DTSTART:{stamp(departure)}",
+                      "SUMMARY:" + _ical_text(title),
+                      "DESCRIPTION:" + _ical_text("Время по сохранённому предложению. Проверьте актуальные данные у перевозчика.")])
+        if arrival is not None and arrival > departure:
+            lines.append(f"DTEND:{stamp(arrival)}")
+        lines.append("END:VEVENT")
+    lines.append("END:VCALENDAR")
+    return ("\r\n".join(_ical_fold(line) for line in lines) + "\r\n").encode("utf-8")
+
+
+async def confirmed_trip(owner, token, *, sessions=None):
+    if type(owner) is not int or owner <= 0 or not isinstance(token, str) or len(token) != 22:
+        return None
+    sessions = sessions or async_session_maker
+    async with sessions() as session:
+        return (await session.execute(select(PurchaseFollowup).where(
+            PurchaseFollowup.telegram_id == owner, PurchaseFollowup.token == token,
+            PurchaseFollowup.state == "yes"
+        ))).scalar_one_or_none()
+
+
 async def remove_confirmed_trip(owner, token, *, sessions=None):
     if type(owner) is not int or owner <= 0 or not isinstance(token, str) or len(token) != 22:
         return False
