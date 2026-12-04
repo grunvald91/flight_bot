@@ -18,7 +18,6 @@ MODES = {"avia": "Самолёт", "plane": "Самолёт", "rail": "Поез�
 ALIASES = {"plane": "avia", "railway": "rail"}
 DELAY = timedelta(minutes=5)
 ANSWER_TTL = timedelta(hours=24)
-REARM_DELAY = timedelta(minutes=30)
 
 
 def utcnow():
@@ -110,6 +109,8 @@ def trip_from_offer(mode, offer, meta=None):
     ref = offer.get("checkout_ref") or {}
     ref = ref if isinstance(ref,dict) else {}
     back = ref.get("return_departure_at")
+    if not back and (ref.get("is_round_trip") or (isinstance(legs,list) and any(isinstance(leg,dict) and leg.get("label")=="return" for leg in legs))):
+        return None
     if back:
         split = [i for i,s in enumerate(segments) if s.get("departure_at") == back]
         if len(split) != 1 or split[0] == 0:
@@ -132,10 +133,11 @@ def _trip_key(trip):
     # Ignore rotating provider identifiers and price. Distinguish exact itineraries.
     fields = ("from", "to", "departure_at", "service")
     key = {k:trip.get(k) for k in ("mode","from","to","departure_at","return_departure_at")}
-    if trip.get("segments"):
-        key["segments"] = [{k:s.get(k) for k in fields} for s in trip["segments"]]
+    segments=trip.get("segments") or []
+    if len(segments)>1:
+        key["segments"] = [{k:s.get(k) for k in fields} for s in segments]
     else:
-        key["service"] = trip.get("service")
+        key["service"] = (segments[0].get("service") if segments else None) or trip.get("service")
     return hashlib.sha256(json.dumps(key, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -159,12 +161,11 @@ async def schedule_purchase_check(owner, mode, summary, *, now=None, sessions=No
         return True
     except IntegrityError:
         # A second tap must not move the due time or create another message.
-        # A genuine later attempt after a negative/expired result can rearm.
+        # An explicit new purchase after a negative or expired result can rearm.
         async with sessions() as session:
             result = await session.execute(update(PurchaseFollowup).where(
                 PurchaseFollowup.telegram_id==owner, PurchaseFollowup.trip_key==key,
                 PurchaseFollowup.state.in_(["no","expired","failed"]),
-                PurchaseFollowup.created_at<=now-REARM_DELAY,
             ).values(token=token, trip=trip, state="pending", created_at=now,
                 due_at=now+DELAY, expires_at=now+DELAY+ANSWER_TTL, answered_at=None, message_id=None))
             await session.commit()
@@ -191,10 +192,15 @@ async def from_callback(callback, mode, summary):
 
 def prompt_text(trip):
     departure = trip["departure_at"].replace("T"," ")[:16]
-    scope = "весь маршрут" if trip.get("return_departure_at") or len(trip.get("segments") or [])>1 else "этот рейс"
+    segments=trip.get("segments") or []
+    scope = "весь маршрут" if trip.get("return_departure_at") or len(segments)>1 else "этот рейс"
+    services=list(dict.fromkeys(s["service"] for s in segments if s.get("service")))
+    if not services and trip.get("service"):
+        services=[trip["service"]]
     return (f"Удалось купить билет на {scope}?\n\n"
             f"{MODES[trip['mode']]} · {trip['from']} → {trip['to']}\n"
             f"Отправление: {departure}\n"
+            + (f"Рейсы: {', '.join(services)}\n" if services else "")
             + (f"Обратно: {trip['return_departure_at'].replace('T',' ')[:16]}\n" if trip.get("return_departure_at") else "")
             + "\nЭто нужно, чтобы сохранить поездку и в дальнейшем отправлять напоминания о рейсе. "
             "Выберите «Да» только если купили билет именно на указанный маршрут.")
