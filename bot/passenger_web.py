@@ -1275,6 +1275,10 @@ async def assistant_owner_confirm(data: AssistantOwnerConfirm, request: Request)
     # persisted result, after rechecking the same owner/browser binding.
     receipt = await _assistant_owner_session(request, data.quote_id, allow_receipt=True)
     payment = _assistant_payment(receipt)
+    if "pay_url" in payment:
+        from bot.services.purchase_followup import safe_schedule
+        payload=receipt["payload"]
+        await safe_schedule(receipt["telegram_id"],payload.get("product") or payload.get("product_type") or "avia",payload.get("offer_summary"))
     return {
         "ok": True, "state": "ready" if "pay_url" in payment else "unavailable", **payment,
     }
