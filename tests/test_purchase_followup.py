@@ -184,3 +184,29 @@ async def test_removal_cancels_pending_reminders_and_stale_alert_is_skipped(sess
     assert bot.send_message.await_args.args[0] == 43
     assert "за 6 ч" in bot.send_message.await_args.args[1]
     assert await p.send_due_trip_reminders(bot, now=departure, sessions=sessions) == 0
+
+
+@pytest.mark.asyncio
+async def test_distinct_rail_seats_and_stable_order(sessions):
+    rail = {**FLIGHT, "segments": [], "service": "143Я", "car_number": "07", "seat_numbers": ["16", "14"]}
+    assert await p.schedule_purchase_check(42, "rail", rail, now=NOW, sessions=sessions)
+    assert not await p.schedule_purchase_check(42, "railway", {**rail, "seat_numbers": ["14", "16"]}, now=NOW, sessions=sessions)
+    assert await p.schedule_purchase_check(42, "rail", {**rail, "seat_numbers": ["15"]}, now=NOW, sessions=sessions)
+    assert await p.schedule_purchase_check(42, "rail", {**rail, "car_number": "08"}, now=NOW, sessions=sessions)
+    assert "Вагон: 07" in p.prompt_text((await rows(sessions))[0].trip)
+    assert "Места: 14, 16" in p.prompt_text((await rows(sessions))[0].trip)
+
+
+@pytest.mark.asyncio
+async def test_confirmed_trip_pagination(sessions):
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+    for i in range(7):
+        assert await p.schedule_purchase_check(42, "bus", {**FLIGHT, "segments": [], "service": str(i)}, now=NOW, sessions=sessions)
+    await p.send_due_purchase_checks(bot, now=NOW+p.DELAY, sessions=sessions)
+    for row in await rows(sessions):
+        assert await p.answer_purchase_check(42, row.token, "yes", now=row.due_at, sessions=sessions)
+    first = await p.confirmed_trips(42, limit=5, sessions=sessions)
+    second = await p.confirmed_trips(42, limit=5, offset=5, sessions=sessions)
+    assert len(first) == 5 and len(second) == 2
+    assert not {r.id for r in first} & {r.id for r in second}
+    assert not await p.confirmed_trips(43, limit=5, offset=5, sessions=sessions)
