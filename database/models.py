@@ -313,3 +313,29 @@ class PurchaseReminder(Base):
     departure_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     due_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
+
+class FlightStatusQuota(Base):
+    """Conservative local budget for the dedicated AirLabs key (UTC month)."""
+    __tablename__ = "flight_status_quota"
+
+    month: Mapped[str] = mapped_column(String(7), primary_key=True)
+    used: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class FlightStatusBoard(Base):
+    """Shared hourly airport observation; claimed before external requests."""
+    __tablename__ = "flight_status_boards"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    rows: Mapped[list | None] = mapped_column(JSON, nullable=True)
+
+
+class FlightStatusNotice(Base):
+    """Last explicit operational change delivered/claimed per owner and flight."""
+    __tablename__ = "flight_status_notices"
+
+    telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    flight_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    event: Mapped[str] = mapped_column(String(128), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

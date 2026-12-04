@@ -74,11 +74,13 @@ def normalize_offer(offer, expected_day):
     segments = legs[0]["segments"]
     if not isinstance(segments, list) or not 1 <= len(segments) <= 6:
         raise ValueError("Missing flight legs")
+    from bot.services.purchase_followup import flight_airports
     out = []
     for segment in segments:
         departure, _ = _iso(segment["departure_at"])
         arrival, _ = _iso(segment["arrival_at"])
         out.append({
+            **flight_airports(segment),
             "from": _label(segment["from"]),
             "to": _label(segment["to"]),
             "flight": _label(segment.get("voyage_no") or segment.get("flight_number"), 30),

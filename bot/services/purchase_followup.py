@@ -2,6 +2,7 @@
 import hashlib
 import json
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -61,6 +62,30 @@ def _still_future(value, now):
     return instant > now if instant is not None else datetime.fromisoformat(value).date() >= (now-timedelta(hours=14)).date()
 
 
+def _airport_code(value):
+    """Never infer an airport from an arbitrary city name or city IATA code."""
+    if isinstance(value, dict):
+        value = value.get("airport_iata") or value.get("iata") or value.get("code")
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(r"[A-Z]{3}", value):
+        return value
+    codes = {a or b for a, b in re.findall(r"\(([A-Z]{3})\)|,\s*([A-Z]{3})(?:\s|,|$)", value)}
+    return next(iter(codes)) if len(codes) == 1 else None
+
+
+def flight_airports(raw):
+    result = {}
+    for field, names in (("dep_iata", ("dep_iata", "departure_airport", "origin_airport", "from")),
+                         ("arr_iata", ("arr_iata", "arrival_airport", "destination_airport", "to"))):
+        for name in names:
+            code = _airport_code(raw.get(name))
+            if code:
+                result[field] = code
+                break
+    return result
+
+
 def _segment(raw):
     if not isinstance(raw, dict):
         return None
@@ -71,7 +96,8 @@ def _segment(raw):
     return {"from": origin, "to": destination, "departure_at": dep,
             "arrival_at": _stamp(raw.get("arrival_at")),
             "service": _label(raw.get("flight") or raw.get("voyage_no") or raw.get("train_number") or raw.get("flight_number") or raw.get("service"), 60),
-            "carrier": _label(raw.get("carrier") or raw.get("airline"), 100)}
+            "carrier": _label(raw.get("carrier") or raw.get("airline"), 100),
+            **flight_airports(raw)}
 
 
 def normalize_trip(mode, summary):
@@ -89,6 +115,8 @@ def normalize_trip(mode, summary):
             "return_arrival_at": _stamp(summary.get("return_arrival_at")),
             "service": _label(summary.get("service") or summary.get("train_number") or summary.get("flight_number"), 60),
             "carrier": _label(summary.get("carrier"), 100)}
+    if mode == "avia":
+        trip.update(flight_airports(summary))
     raw = summary.get("segments")
     if isinstance(raw, list) and 0 < len(raw) <= 12:
         segments = [_segment(s) for s in raw]
@@ -138,7 +166,8 @@ def trip_from_offer(mode, offer, meta=None):
                "return_departure_at": back, "return_arrival_at": last.get("arrival_at") if back else None,
                "service": first.get("voyage_no") or first.get("train_number") or first.get("flight") or first.get("flight_number") or offer.get("service") or offer.get("train_number") or offer.get("flight_number") or offer.get("number"),
                "carrier": first.get("carrier") or offer.get("airline") or offer.get("carrier"),
-               "segments": segments}
+               "segments": segments,
+               **flight_airports(offer)}
     return normalize_trip(mode, summary)
 
 

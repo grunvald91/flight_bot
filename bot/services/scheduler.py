@@ -94,6 +94,12 @@ async def setup_scheduler(bot: Bot) -> AsyncIOScheduler:
     scheduler.add_job(send_due_trip_reminders, "interval", seconds=30, args=[bot],
         id="trip_reminders", replace_existing=True, coalesce=True, max_instances=1,
         misfire_grace_time=60)
+    from bot.services.flight_status import enabled as flight_status_enabled, check_flight_statuses
+    if flight_status_enabled():
+        scheduler.add_job(check_flight_statuses, "interval", hours=1, args=[bot],
+            id="flight_status_monitor", replace_existing=True, coalesce=True,
+            max_instances=1, misfire_grace_time=600,
+            next_run_time=datetime.now(ZoneInfo(TIMEZONE)) + timedelta(seconds=45))
     return scheduler
 
 
