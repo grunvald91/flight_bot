@@ -140,6 +140,9 @@ def test_profile_page_uses_dedicated_assets_and_telegram_auth():
     assert "tg.initData" in js and "api/session/exchange" in js
     assert "innerHTML" not in js
     assert 'id="bookingBtn" class="primary" type="button" disabled' in html
+    assert 'id="bookingEmailNotice"' in html
+    assert html.index('id="bookingEmailNotice"') < html.index('id="bookingConsent"')
+    assert html.count("После успешной оплаты и оформления Туту отправит билеты на указанный email.") == 2
     assert "profile_full" not in js
     assert "context.profiles" in js
     assert "review_full:true" in js
