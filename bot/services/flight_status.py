@@ -86,7 +86,9 @@ def _event(row, target):
     status = row.get("status")
     if status == "cancelled":
         return "cancelled"
-    if status in ("active", "landed", "en-route"):
+    if status != "scheduled":
+        # The free plan does not guarantee status. Missing status must not
+        # lead to a notification that contradicts a cancelled/departed flight.
         return None
     # Prefer the explicit estimated time. Do not equate absence with on-time.
     estimate = _local_time(row.get("dep_estimated"))
@@ -168,6 +170,7 @@ async def board(sessions, http, api_key, airport, airlines, now, *, fetch=_fetch
     rows = []
     for page in range(MAX_PAGES):
         if not await reserve_request(sessions, now, limit):
+            rows = []
             break
         try:
             part, more = await fetch(http, api_key, airport, airlines, page * PAGE_SIZE)
@@ -179,6 +182,9 @@ async def board(sessions, http, api_key, airport, airlines, now, *, fetch=_fetch
         rows.extend(part)
         if not more:
             break
+    else:
+        # Page cap reached before the board was complete: do not infer a status.
+        rows = []
     async with sessions() as session:
         await session.execute(update(FlightStatusBoard).where(FlightStatusBoard.key == key).values(rows=rows))
         await session.commit()
@@ -209,7 +215,7 @@ def _message(target, event):
     if event == "cancelled":
         detail = "Рейс отменён по данным AirLabs."
     elif event == "normal":
-        detail = "По данным AirLabs, ранее сообщённая задержка больше не указана; время по расписанию."
+        detail = "По данным AirLabs, рейс снова указан по исходному расписанию. Проверьте актуальность у перевозчика."
     else:
         kind, value = event.split(":", 1)
         if kind == "delay_minutes":

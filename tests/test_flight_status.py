@@ -98,3 +98,27 @@ async def test_deleted_ticket_and_disabled_provider(sessions, monkeypatch):
     monkeypatch.setenv("AIRLABS_STATUS_ENABLED", "0")
     assert await f.check_flight_statuses(bot) == 0
     bot.send_message.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_partial_board_never_notifies(sessions):
+    await confirm(42, sessions)
+    bot = SimpleNamespace(send_message=AsyncMock())
+    fetch = AsyncMock(return_value=([ROW], True))
+    assert await f.monitor(bot, None, "test-key", sessions=sessions, now=NOW, fetch=fetch, limit=1) == 0
+    assert fetch.await_count == 1
+    bot.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_page_cap_never_uses_incomplete_board(sessions):
+    await confirm(42, sessions)
+    bot = SimpleNamespace(send_message=AsyncMock())
+    fetch = AsyncMock(return_value=([ROW], True))
+    assert await f.monitor(bot, None, "test-key", sessions=sessions, now=NOW, fetch=fetch) == 0
+    assert fetch.await_count == f.MAX_PAGES
+    bot.send_message.assert_not_awaited()
+
+
+def test_missing_status_never_notifies():
+    target = f.flight_targets(p.normalize_trip("avia", TRIP), NOW)[0]
+    assert f.observed_event([{k: v for k, v in ROW.items() if k != "status"}], target) is None

@@ -245,3 +245,48 @@ def test_direct_trip_service_and_reverse_route_fallback():
     trip = p.trip_from_offer("rail", {"departure_at": "2027-01-03T08:30:00+03:00", "train_number": "143Я"},
                              {"origin": "Б", "destination": "А"})
     assert trip["from"] == "Б" and trip["to"] == "А" and trip["service"] == "143Я"
+
+
+@pytest.mark.asyncio
+async def test_calendar_export_only_confirmed_owner(sessions):
+    await p.schedule_purchase_check(42, "avia", FLIGHT, now=NOW, sessions=sessions)
+    row = (await rows(sessions))[0]
+    assert await p.confirmed_trip(42, row.token, sessions=sessions) is None
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+    await p.send_due_purchase_checks(bot, now=row.due_at, sessions=sessions)
+    assert await p.answer_purchase_check(42, row.token, "yes", now=row.due_at, sessions=sessions)
+    assert await p.confirmed_trip(43, row.token, sessions=sessions) is None
+    confirmed = await p.confirmed_trip(42, row.token, sessions=sessions)
+    data = p.trip_calendar(confirmed.trip, confirmed.token, now=NOW).decode()
+    assert "DTSTART:20270103T053000Z\r\n" in data
+    assert "DTEND:20270103T090000Z\r\n" in data
+    assert row.token not in data and "NEVER_SAVE" not in data and "example.invalid" not in data
+    assert all(len(line.encode()) <= 75 for line in data.split("\r\n"))
+    assert await p.remove_confirmed_trip(42, row.token, sessions=sessions)
+    assert await p.confirmed_trip(42, row.token, sessions=sessions) is None
+
+
+def test_calendar_round_trip_and_missing_timezone():
+    summary = {**FLIGHT, "segments": [], "return_departure_at": "2027-01-10T10:00:00+03:00"}
+    trip = p.normalize_trip("avia", summary)
+    data = p.trip_calendar(trip, "test", now=NOW).decode()
+    assert data.count("BEGIN:VEVENT") == 2
+    assert "DTSTART:20270110T070000Z" in data
+    assert "Сочи → Москва" in data
+    unknown = p.normalize_trip("avia", {**summary, "return_departure_at":"2027-01-10T10:00:00"})
+    assert p.trip_calendar(unknown, "test", now=NOW) is None
+    assert p._ical_text("A,B;C\nD\\E") == r"A\,B\;C\nD\\E"
+
+
+def test_calendar_rejects_inconsistent_segments_and_normalizes_timestamp():
+    from datetime import timezone
+    segment = FLIGHT["segments"][0]
+    trip = p.normalize_trip("avia", FLIGHT)
+    incomplete = {**trip, "departure_at": "2027-01-03T07:30:00+03:00"}
+    assert p.trip_calendar(incomplete, "test", now=NOW) is None
+    backwards = {**trip, "segments": [{**trip["segments"][0], "arrival_at": "2027-01-03T07:30:00+03:00"}]}
+    assert p.trip_calendar(backwards, "test", now=NOW) is None
+    malformed = {**trip, "segments": [{"departure_at": "invalid"}]}
+    assert p.calendar_legs(malformed) == []
+    aware = datetime.fromisoformat("2027-01-01T15:00:00+03:00")
+    assert "DTSTAMP:20270101T120000Z" in p.trip_calendar(trip, "test", now=aware).decode()
