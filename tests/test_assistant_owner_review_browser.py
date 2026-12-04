@@ -127,6 +127,8 @@ def test_private_owner_review(monkeypatch, rail, width, height, final_state):
         expect(page.get_by_role("checkbox")).to_be_disabled()
         page.get_by_role("button", name="Показать данные").click()
         expect(page.locator("#owner-fields")).to_contain_text(DOCUMENT)
+        expect(page.locator("#owner-email-notice")).to_be_visible()
+        expect(page.locator("#owner-email-notice")).to_contain_text("на указанный email")
         page.get_by_role("checkbox").check()
         page.get_by_role("button", name="Скрыть данные").click()
         expect(page.locator("#owner-fields")).not_to_contain_text(DOCUMENT)
@@ -153,6 +155,7 @@ def test_private_owner_review(monkeypatch, rail, width, height, final_state):
             expect(page.get_by_role("heading", name="Бронь создана")).to_be_focused()
             expect(page.get_by_role("link", name="Оплатить на Туту")).to_have_attribute("href", PAY_URL)
             expect(page.locator("#owner-payment-expiry")).to_contain_text("10:30")
+            expect(page.locator("#owner-email-payment")).to_be_visible()
         else:
             expect(page.get_by_role("heading", name="Оплата недоступна")).to_be_focused()
             expected = {"expired":"Ссылка истекла","not_sent":"Бронь точно не отправлена","unknown":"Итог неизвестен"}
