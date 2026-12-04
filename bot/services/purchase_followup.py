@@ -10,7 +10,7 @@ from sqlalchemy import select, update, delete
 from sqlalchemy.exc import IntegrityError
 
 from database.database import async_session_maker
-from database.models import PurchaseFollowup
+from database.models import PurchaseFollowup, PurchaseReminder
 
 logger = logging.getLogger(__name__)
 MODES = {"avia": "Самолёт", "plane": "Самолёт", "rail": "Поезд",
@@ -279,5 +279,120 @@ async def answer_purchase_check(owner, token, answer, *, now=None, sessions=None
             PurchaseFollowup.state.in_(["sending","sent","failed"]),
             PurchaseFollowup.due_at<=now, PurchaseFollowup.expires_at>now,
         ).values(state=answer, answered_at=now))
+        if result.rowcount and answer == "yes":
+            row = (await session.execute(select(PurchaseFollowup).where(
+                PurchaseFollowup.telegram_id == owner, PurchaseFollowup.token == token
+            ))).scalar_one()
+            for direction, value in _departures(row.trip):
+                departure = _instant(value)
+                if departure is None:
+                    continue
+                for hours in (24, 6):
+                    due = departure - timedelta(hours=hours)
+                    if due >= now:
+                        session.add(PurchaseReminder(followup_id=row.id, direction=direction,
+                            hours=hours, departure_at=departure, due_at=due, state="pending"))
         await session.commit()
         return bool(result.rowcount)
+
+
+def _departures(trip):
+    yield "outbound", trip["departure_at"]
+    if trip.get("return_departure_at"):
+        yield "return", trip["return_departure_at"]
+
+
+def _trip_line(trip):
+    return f"{MODES[trip['mode']]} · {trip['from']} → {trip['to']}\nОтправление: {trip['departure_at'].replace('T', ' ')[:16]}"
+
+
+def confirmed_trip_text(trip):
+    text = _trip_line(trip)
+    if trip.get("return_departure_at"):
+        text += "\nОбратно: " + trip["return_departure_at"].replace("T", " ")[:16]
+    if trip.get("service"):
+        text += "\nРейс: " + trip["service"]
+    if trip.get("car_number"):
+        text += "\nВагон: " + trip["car_number"]
+    if trip.get("seat_numbers"):
+        text += " · Места: " + ", ".join(trip["seat_numbers"])
+    if any(_instant(value) is None for _, value in _departures(trip)):
+        text += "\nДля отправления без часового пояса точное напоминание недоступно."
+    return text
+
+
+async def confirmed_trips(owner, *, sessions=None, limit=10):
+    if type(owner) is not int or owner <= 0:
+        return []
+    sessions = sessions or async_session_maker
+    async with sessions() as session:
+        return (await session.execute(select(PurchaseFollowup).where(
+            PurchaseFollowup.telegram_id == owner, PurchaseFollowup.state == "yes"
+        ).order_by(PurchaseFollowup.answered_at.desc(), PurchaseFollowup.id.desc()).limit(limit))).scalars().all()
+
+
+async def remove_confirmed_trip(owner, token, *, sessions=None):
+    if type(owner) is not int or owner <= 0 or not isinstance(token, str) or len(token) != 22:
+        return False
+    sessions = sessions or async_session_maker
+    async with sessions() as session:
+        row = (await session.execute(select(PurchaseFollowup).where(
+            PurchaseFollowup.telegram_id == owner, PurchaseFollowup.token == token,
+            PurchaseFollowup.state == "yes"
+        ).with_for_update())).scalar_one_or_none()
+        if row is None:
+            return False
+        await session.execute(delete(PurchaseReminder).where(PurchaseReminder.followup_id == row.id))
+        await session.delete(row)
+        await session.commit()
+        return True
+
+
+async def send_due_trip_reminders(bot, *, now=None, sessions=None, limit=100):
+    """Claim each reminder once, and never send a past-departure alert."""
+    sessions = sessions or async_session_maker
+    now = now or utcnow()
+    async with sessions() as session:
+        await session.execute(update(PurchaseReminder).where(
+            PurchaseReminder.state.in_(["pending", "sending"]),
+            PurchaseReminder.departure_at <= now
+        ).values(state="expired"))
+        rows = (await session.execute(select(PurchaseReminder.id, PurchaseFollowup.telegram_id,
+            PurchaseFollowup.trip, PurchaseReminder.direction, PurchaseReminder.hours
+        ).join(PurchaseFollowup, PurchaseReminder.followup_id == PurchaseFollowup.id).where(
+            PurchaseFollowup.state == "yes", PurchaseReminder.state == "pending",
+            PurchaseReminder.due_at <= now, PurchaseReminder.departure_at > now
+        ).order_by(PurchaseReminder.due_at).limit(limit))).all()
+        await session.commit()
+    sent = 0
+    for reminder_id, owner, trip, direction, hours in rows:
+        async with sessions() as session:
+            claimed = await session.execute(update(PurchaseReminder).where(
+                PurchaseReminder.id == reminder_id, PurchaseReminder.state == "pending",
+                PurchaseReminder.departure_at > now
+            ).values(state="sending"))
+            await session.commit()
+        if not claimed.rowcount:
+            continue
+        origin, destination = trip["from"], trip["to"]
+        departure = trip["departure_at"]
+        if direction == "return":
+            origin, destination = destination, origin
+            departure = trip["return_departure_at"]
+        state = "sent"
+        try:
+            await bot.send_message(owner, f"🔔 Напоминание о поездке\n"
+                f"{MODES[trip['mode']]} · {origin} → {destination}\n"
+                f"Отправление: {departure.replace('T', ' ')[:16]} (местное время)\n"
+                f"Проверьте билет, время и место отправления.\n"
+                f"Напоминание за {hours} ч.", parse_mode=None)
+            sent += 1
+        except Exception:
+            state = "failed"
+            logger.warning("Trip reminder delivery failed; details suppressed")
+        async with sessions() as session:
+            await session.execute(update(PurchaseReminder).where(
+                PurchaseReminder.id == reminder_id, PurchaseReminder.state == "sending"
+            ).values(state=state))
+            await session.commit()
+    return sent
