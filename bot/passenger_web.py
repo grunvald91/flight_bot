@@ -1327,6 +1327,10 @@ async def api_exchange(data: SessionExchange, response: Response, request: Reque
     )
     if not context:
         raise HTTPException(401, "Ссылка устарела, уже использована или принадлежит другому пользователю")
+    if context.get("purpose")=="booking":
+        from bot.services.purchase_followup import safe_schedule
+        payload=context.get("payload") or {}
+        await safe_schedule(identity.user_id,payload.get("product") or payload.get("product_type") or "avia",payload.get("offer_summary"))
     response.set_cookie(
         COOKIE_NAME,
         raw_session,
