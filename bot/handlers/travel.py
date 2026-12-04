@@ -344,11 +344,20 @@ async def _run_compare(
                 or ((meta.get("modes_summary") or {}).get(mode) or {}).get("count")],
         },
     })
-    await status.edit_text(
-        _format_compare(origin, destination, departure_date, variants, meta),
-        disable_web_page_preview=True,
-        reply_markup=_transport_keyboard(key, variants[:6], meta.get("modes_summary") or {}),
-    )
+    keyboard = _transport_keyboard(key, variants[:6], meta.get("modes_summary") or {})
+    rendered = False
+    if isinstance(status, Message):
+        from bot.services.ticket_presentation import replace_rich
+        try:
+            rendered = await replace_rich(status, _rich_compare(origin, destination, departure_date, variants, meta), keyboard)
+        except (ValueError, TypeError, AttributeError):
+            logger.warning("Native transport table unavailable")
+    if not rendered:
+        await status.edit_text(
+            _format_compare(origin, destination, departure_date, variants, meta),
+            disable_web_page_preview=True,
+            reply_markup=keyboard,
+        )
 
 
 async def _run_hotels(
@@ -591,6 +600,35 @@ def _format_compare(origin: str, destination: str, date_value: str, variants: li
         lines.append("\n⚠️ Часть источников Туту временно недоступна.")
     lines.append("\nЦена и наличие актуальны на момент поиска.")
     return "\n".join(lines)
+
+
+def _rich_compare(origin, destination, date_value, variants, meta):
+    from aiogram.types import InputRichMessage
+    from bot.services.results_controller import compact_table_block
+    summary = meta.get("modes_summary") or {}
+    rows = []
+    for mode in ("avia", "railway", "bus", "etrain"):
+        info = summary.get(mode) or {}
+        price = info.get("min_price") if info.get("count") else None
+        duration = info.get("min_duration_min") if info.get("count") else None
+        rows.append((TRANSPORT_LABELS[mode].split(" ", 1)[-1],
+                     _money(price) if price is not None else "—",
+                     _duration(duration) if duration is not None else "—"))
+    blocks = [
+        {"type":"heading","size":3,"text":f"{origin} → {destination}"},
+        {"type":"paragraph","text":f"{_fmt_date(date_value)} · 1 взрослый"},
+        compact_table_block(("Транспорт","Цена от","В пути от"), rows, right=(1,2)),
+        {"type":"paragraph","text":"Минимальная цена и время могут относиться к разным рейсам. — нет данных в выдаче."},
+    ]
+    if variants:
+        options = [(i, html.unescape(_transport_name(item)), _fmt_time(item.get("departure_at")),
+                    _money(_price(item))) for i, item in enumerate(variants[:6], 1)]
+        blocks.extend([{"type":"heading","size":4,"text":"Дешёвые варианты"},
+                       compact_table_block(("№","Транспорт","Выезд","Цена"), options, right=(3,))])
+    if meta.get("unavailable"):
+        blocks.append({"type":"paragraph","text":"Часть источников Туту временно недоступна."})
+    blocks.append({"type":"footer","text":"Проверьте цену и наличие перед оформлением."})
+    return InputRichMessage(blocks=blocks, skip_entity_detection=True)
 
 
 def _format_hotels(city: str, check_in: str, check_out: str, nights: int, hotels: list[dict]) -> str:

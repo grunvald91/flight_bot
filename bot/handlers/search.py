@@ -10,7 +10,7 @@ from aiogram.exceptions import TelegramBadRequest
 
 from aiogram import Router, F
 from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, DisabledButton, InputRichMessage
 from aiogram.fsm.context import FSMContext
 
 from bot.states.search import SearchStates
@@ -320,9 +320,11 @@ def _stop_label(row):
     return ("Без пересадок" if value == 0 else f"{value} пер." if value is not None else "Пересадки неизвестны")
 
 
-def _btn(text, callback=None, *, url=None, style=None):
+def _btn(text, callback=None, *, url=None, style=None, disabled=False):
     kwargs = {"text": text}
-    if url is not None:
+    if disabled:
+        kwargs["disabled"] = DisabledButton()
+    elif url is not None:
         kwargs["url"] = url
     else:
         kwargs["callback_data"] = callback
@@ -331,7 +333,7 @@ def _btn(text, callback=None, *, url=None, style=None):
     return InlineKeyboardButton(**kwargs)
 
 
-def _list_card(key, payload, mode="a", sort="p", page=0):
+def _list_card(key, payload, mode="a", sort="p", page=0, *, rich=False):
     meta = payload["meta"]
     tickets = payload["options"]
     today = date.today().isoformat()
@@ -376,13 +378,32 @@ def _list_card(key, payload, mode="a", sort="p", page=0):
         rows.append([_btn(str(pos), f"{prefix}:d:{index}:{mode}:{sort}:{page}")
             for pos, (index, _) in enumerate(page_rows, page * PAGE_SIZE + 1)])
     if pages > 1:
-        rows.append([_btn("‹", f"{prefix}:l:{mode}:{sort}:{page-1}" if page else f"{prefix}:noop"),
-                     _btn(f"{page+1}/{pages}", f"{prefix}:noop"),
-                     _btn("›", f"{prefix}:l:{mode}:{sort}:{page+1}" if page+1<pages else f"{prefix}:noop")])
+        rows.append([_btn("‹", f"{prefix}:l:{mode}:{sort}:{page-1}", disabled=not page),
+                     _btn(f"{page+1}/{pages}", disabled=True),
+                     _btn("›", f"{prefix}:l:{mode}:{sort}:{page+1}", disabled=page+1>=pages)])
     if nearby:
         rows.append([_btn(format_date_short(x["day"]), f"{prefix}:date:{x['day']}") for x in nearby])
     rows.append([_btn("🔄 Новый поиск", "menu:search")])
-    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+    markup = InlineKeyboardMarkup(inline_keyboard=rows)
+    if rich and page_rows:
+        from bot.services.results_controller import compact_table_block
+        table = []
+        for pos, (_, row) in enumerate(page_rows, page * PAGE_SIZE + 1):
+            departure = format_time(row["departure_at"]) or "—"
+            if not meta.get("departure_date"):
+                departure = f"{format_date_short(row['departure_at'])} {departure}"
+            count = _stops(row)
+            table.append((pos, departure, str(count) if count is not None else "—", _money(row["price"])))
+        blocks = [
+            {"type":"heading","size":3,"text":html.unescape(route)},
+            {"type":"paragraph","text":f"{day} · {len(visible)} вар. · Aviasales"},
+            compact_table_block(("№","Вылет","Пер.","Цена"), table, right=(3,)),
+        ]
+        if nearby:
+            blocks.append({"type":"paragraph","text":"Соседние даты: " + " · ".join(f"{format_date_short(x['day'])}: {_money(x['price'])}" for x in nearby)})
+        blocks.append({"type":"footer","text":"Выберите номер рейса. Цена ориентировочная; наличие проверяется у продавца."})
+        return InputRichMessage(blocks=blocks, skip_entity_detection=True), markup
+    return "\n".join(lines), markup
 
 
 def _detail_card(key, payload, index, mode, sort, page):
@@ -478,7 +499,17 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
             "departure_date":depart_date,"nearby":nearby},"options":tickets}
         _store_result(key,payload)
         text, markup = _list_card(key,payload)
-        await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
+        rendered = False
+        if isinstance(status, Message):
+            from bot.services.ticket_presentation import replace_rich
+            try:
+                native, _ = _list_card(key, payload, rich=True)
+                if isinstance(native, InputRichMessage):
+                    rendered = await replace_rich(status, native, markup)
+            except (ValueError, TypeError, AttributeError):
+                logger.warning("Native Aviasales table unavailable")
+        if not rendered:
+            await status.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
         if getattr(message.chat, "type", None) == "private" and message.chat.id == owner_id:
             try:
                 await save_air_route_search(owner_id, origin, destination, depart_date, len(tickets))
@@ -579,6 +610,14 @@ async def _fare_card_action(callback: CallbackQuery):
         return
     await callback.answer()
     try:
+        if action == "l" and isinstance(callback.message, Message):
+            from bot.services.ticket_presentation import replace_rich
+            try:
+                native, _ = _list_card(key, payload, mode, sort, int(raw_page), rich=True)
+                if isinstance(native, InputRichMessage) and await replace_rich(callback.message, native, markup):
+                    return
+            except (ValueError, TypeError, AttributeError):
+                logger.warning("Native Aviasales table unavailable")
         await callback.message.edit_text(text,reply_markup=markup,disable_web_page_preview=True)
     except TelegramBadRequest as exc:
         if "message is not modified" not in str(exc).lower():
