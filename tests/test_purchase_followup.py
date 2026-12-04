@@ -210,3 +210,38 @@ async def test_confirmed_trip_pagination(sessions):
     assert len(first) == 5 and len(second) == 2
     assert not {r.id for r in first} & {r.id for r in second}
     assert not await p.confirmed_trips(43, limit=5, offset=5, sessions=sessions)
+
+
+@pytest.mark.asyncio
+async def test_equivalent_offsets_do_not_duplicate_purchase(sessions):
+    assert await p.schedule_purchase_check(42, "avia", FLIGHT, now=NOW, sessions=sessions)
+    equivalent = {**FLIGHT, "departure_at": "2027-01-03T05:30:00Z",
+                  "segments": [{**FLIGHT["segments"][0], "departure_at": "2027-01-03T05:30:00Z"}]}
+    assert not await p.schedule_purchase_check(42, "avia", equivalent, now=NOW, sessions=sessions)
+
+
+@pytest.mark.asyncio
+async def test_expired_survey_rearms_before_cleanup(sessions):
+    assert await p.schedule_purchase_check(42, "avia", FLIGHT, now=NOW, sessions=sessions)
+    old = (await rows(sessions))[0]
+    assert await p.schedule_purchase_check(42, "avia", FLIGHT, now=old.expires_at, sessions=sessions)
+    new = (await rows(sessions))[0]
+    assert old.token != new.token and new.due_at == old.expires_at + p.DELAY
+
+
+@pytest.mark.asyncio
+async def test_last_minute_purchase_can_still_be_saved(sessions):
+    trip = {**FLIGHT, "departure_at": "2027-01-01T12:02:00Z", "segments": []}
+    assert await p.schedule_purchase_check(42, "etrain", trip, now=NOW, sessions=sessions)
+    row = (await rows(sessions))[0]
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+    assert await p.send_due_purchase_checks(bot, now=row.due_at, sessions=sessions) == 1
+    assert await p.answer_purchase_check(42, row.token, "yes", now=row.due_at, sessions=sessions)
+    assert len(await p.confirmed_trips(42, sessions=sessions)) == 1
+    assert await p.send_due_trip_reminders(bot, now=row.due_at, sessions=sessions) == 0
+
+
+def test_direct_trip_service_and_reverse_route_fallback():
+    trip = p.trip_from_offer("rail", {"departure_at": "2027-01-03T08:30:00+03:00", "train_number": "143Я"},
+                             {"origin": "Б", "destination": "А"})
+    assert trip["from"] == "Б" and trip["to"] == "А" and trip["service"] == "143Я"
