@@ -1,0 +1,271 @@
+"""One private question per purchase attempt, persisted independently of search caches."""
+import hashlib
+import json
+import logging
+import secrets
+from datetime import datetime, timedelta, timezone
+
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from sqlalchemy import select, update, delete
+from sqlalchemy.exc import IntegrityError
+
+from database.database import async_session_maker
+from database.models import PurchaseFollowup
+
+logger = logging.getLogger(__name__)
+MODES = {"avia": "Самолёт", "plane": "Самолёт", "rail": "Поезд",
+         "railway": "Поезд", "bus": "Автобус", "etrain": "Электричка"}
+ALIASES = {"plane": "avia", "railway": "rail"}
+DELAY = timedelta(minutes=5)
+ANSWER_TTL = timedelta(hours=24)
+REARM_DELAY = timedelta(minutes=30)
+
+
+def utcnow():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _label(value, limit=180):
+    if isinstance(value, dict):
+        value = value.get("name") or value.get("city_name") or value.get("city") or value.get("code")
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:limit]
+
+
+def _stamp(value):
+    # Keep local date/time and offsets exactly as provided; do not infer a timezone.
+    if not isinstance(value, str) or len(value) > 40:
+        return None
+    try:
+        datetime.fromisoformat(value)
+        return value
+    except ValueError:
+        return None
+
+
+def _instant(value):
+    stamp = datetime.fromisoformat(value)
+    return stamp.astimezone(timezone.utc).replace(tzinfo=None) if stamp.tzinfo else None
+
+
+def _still_future(value, now):
+    instant = _instant(value)
+    # With no known timezone only exclude dates that have certainly passed.
+    return instant > now if instant is not None else datetime.fromisoformat(value).date() >= (now-timedelta(hours=14)).date()
+
+
+def _segment(raw):
+    if not isinstance(raw, dict):
+        return None
+    dep = _stamp(raw.get("departure_at"))
+    origin, destination = _label(raw.get("from")), _label(raw.get("to"))
+    if not dep or not origin or not destination or "—" in (origin, destination):
+        return None
+    return {"from": origin, "to": destination, "departure_at": dep,
+            "arrival_at": _stamp(raw.get("arrival_at")),
+            "service": _label(raw.get("flight") or raw.get("voyage_no") or raw.get("train_number") or raw.get("flight_number") or raw.get("service"), 60),
+            "carrier": _label(raw.get("carrier") or raw.get("airline"), 100)}
+
+
+def normalize_trip(mode, summary):
+    """Allowlist only trip facts. Never persist URLs, refs, documents or contacts."""
+    if mode not in MODES or not isinstance(summary, dict):
+        return None
+    mode = ALIASES.get(mode, mode)
+    origin, destination = _label(summary.get("from")), _label(summary.get("to"))
+    departure = _stamp(summary.get("departure_at"))
+    if not origin or not destination or "—" in (origin, destination) or not departure:
+        return None
+    trip = {"mode": mode, "from": origin, "to": destination,
+            "departure_at": departure, "arrival_at": _stamp(summary.get("arrival_at")),
+            "return_departure_at": _stamp(summary.get("return_departure_at")),
+            "return_arrival_at": _stamp(summary.get("return_arrival_at")),
+            "service": _label(summary.get("service") or summary.get("train_number") or summary.get("flight_number"), 60),
+            "carrier": _label(summary.get("carrier"), 100)}
+    raw = summary.get("segments")
+    if isinstance(raw, list) and 0 < len(raw) <= 12:
+        segments = [_segment(s) for s in raw]
+        if all(segments):
+            trip["segments"] = segments
+    if mode == "rail":
+        trip["car_number"] = _label(str(summary.get("car_number") or ""), 12)
+        seats = summary.get("seat_numbers")
+        if not seats and summary.get("seat_number") is not None:
+            seats = [summary["seat_number"]]
+        if isinstance(seats, list) and len(seats) <= 9:
+            trip["seat_numbers"] = [str(x)[:12] for x in seats if type(x) in (str,int)]
+    return trip
+
+
+def trip_from_offer(mode, offer, meta=None):
+    """Adapt public search rows, including offers without a booking profile."""
+    if not isinstance(offer, dict):
+        return None
+    meta = meta or {}
+    legs = offer.get("legs")
+    segments = [s for leg in legs if isinstance(leg, dict) and isinstance(leg.get("segments"), list)
+                for s in leg["segments"] if isinstance(s, dict)] if isinstance(legs,list) else []
+    first, last = (segments[0], segments[-1]) if segments else ({}, {})
+    ref = offer.get("checkout_ref") or {}
+    ref = ref if isinstance(ref,dict) else {}
+    back = ref.get("return_departure_at")
+    if back:
+        split = [i for i,s in enumerate(segments) if s.get("departure_at") == back]
+        if len(split) != 1 or split[0] == 0:
+            return None
+        outbound_last = segments[split[0]-1]
+    else:
+        outbound_last = last
+    summary = {"from": first.get("from") or offer.get("from") or meta.get("origin_name") or meta.get("origin"),
+               "to": outbound_last.get("to") or offer.get("to") or meta.get("target_name") or meta.get("destination"),
+               "departure_at": first.get("departure_at") or offer.get("departure_at") or ref.get("departure_at"),
+               "arrival_at": outbound_last.get("arrival_at") or offer.get("arrival_at"),
+               "return_departure_at": back, "return_arrival_at": last.get("arrival_at") if back else None,
+               "service": first.get("voyage_no") or first.get("train_number") or offer.get("flight_number") or offer.get("number"),
+               "carrier": first.get("carrier") or offer.get("airline") or offer.get("carrier"),
+               "segments": segments}
+    return normalize_trip(mode, summary)
+
+
+def _trip_key(trip):
+    # Ignore rotating provider identifiers and price. Distinguish exact itineraries.
+    fields = ("from", "to", "departure_at", "service")
+    key = {k:trip.get(k) for k in ("mode","from","to","departure_at","return_departure_at")}
+    if trip.get("segments"):
+        key["segments"] = [{k:s.get(k) for k in fields} for s in trip["segments"]]
+    else:
+        key["service"] = trip.get("service")
+    return hashlib.sha256(json.dumps(key, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+async def schedule_purchase_check(owner, mode, summary, *, now=None, sessions=None):
+    """Schedule on an actual purchase action, not when a card is rendered."""
+    if type(owner) is not int or owner <= 0:
+        return False
+    trip = normalize_trip(mode, summary)
+    now = now or utcnow()
+    if not trip or not _still_future(trip["departure_at"], now):
+        return False
+    sessions = sessions or async_session_maker
+    key = _trip_key(trip)
+    token = secrets.token_urlsafe(16)
+    try:
+        async with sessions() as session:
+            session.add(PurchaseFollowup(telegram_id=owner, trip_key=key, token=token,
+                trip=trip, state="pending", created_at=now, due_at=now+DELAY,
+                expires_at=now+DELAY+ANSWER_TTL))
+            await session.commit()
+        return True
+    except IntegrityError:
+        # A second tap must not move the due time or create another message.
+        # A genuine later attempt after a negative/expired result can rearm.
+        async with sessions() as session:
+            result = await session.execute(update(PurchaseFollowup).where(
+                PurchaseFollowup.telegram_id==owner, PurchaseFollowup.trip_key==key,
+                PurchaseFollowup.state.in_(["no","expired","failed"]),
+                PurchaseFollowup.created_at<=now-REARM_DELAY,
+            ).values(token=token, trip=trip, state="pending", created_at=now,
+                due_at=now+DELAY, expires_at=now+DELAY+ANSWER_TTL, answered_at=None, message_id=None))
+            await session.commit()
+            return bool(result.rowcount)
+
+
+async def safe_schedule(owner, mode, summary):
+    # An unavailable follow-up store must never block buying a ticket.
+    try:
+        return await schedule_purchase_check(owner, mode, summary)
+    except Exception:
+        logger.warning("Purchase follow-up scheduling failed; details suppressed")
+        return False
+
+
+async def from_callback(callback, mode, summary):
+    msg = getattr(callback, "message", None)
+    owner = getattr(getattr(callback,"from_user",None),"id",None)
+    chat = getattr(msg,"chat",None)
+    if getattr(chat,"type",None) != "private" or getattr(chat,"id",None) != owner:
+        return False
+    return await safe_schedule(owner, mode, summary)
+
+
+def prompt_text(trip):
+    departure = trip["departure_at"].replace("T"," ")[:16]
+    scope = "весь маршрут" if trip.get("return_departure_at") or len(trip.get("segments") or [])>1 else "этот рейс"
+    return (f"Удалось купить билет на {scope}?\n\n"
+            f"{MODES[trip['mode']]} · {trip['from']} → {trip['to']}\n"
+            f"Отправление: {departure}\n"
+            + (f"Обратно: {trip['return_departure_at'].replace('T',' ')[:16]}\n" if trip.get("return_departure_at") else "")
+            + "\nЭто нужно, чтобы сохранить поездку и в дальнейшем отправлять напоминания о рейсе. "
+            "Выберите «Да» только если купили билет именно на указанный маршрут.")
+
+
+def prompt_keyboard(token):
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ Да, купил", callback_data=f"pcheck:{token}:yes"),
+        InlineKeyboardButton(text="❌ Нет, не купил", callback_data=f"pcheck:{token}:no"),
+    ]])
+
+
+async def send_due_purchase_checks(bot, *, now=None, sessions=None, limit=100):
+    """Claim atomically before sending; do not resend ambiguous Telegram deliveries."""
+    sessions = sessions or async_session_maker
+    now = now or utcnow()
+    async with sessions() as session:
+        await session.execute(update(PurchaseFollowup).where(
+            PurchaseFollowup.state.in_(["pending","sent","sending"]),
+            PurchaseFollowup.expires_at<=now,
+        ).values(state="expired"))
+        # Clean abandoned negative/expired records; keep user-confirmed trips for My Tickets.
+        await session.execute(delete(PurchaseFollowup).where(
+            PurchaseFollowup.state.in_(["no","expired","failed"]),
+            PurchaseFollowup.created_at<now-timedelta(days=7)))
+        rows = (await session.execute(select(PurchaseFollowup).where(
+            PurchaseFollowup.state=="pending", PurchaseFollowup.due_at<=now,
+            PurchaseFollowup.expires_at>now).order_by(PurchaseFollowup.due_at).limit(limit))).scalars().all()
+        await session.commit()
+    sent = 0
+    for row in rows:
+        async with sessions() as session:
+            claimed = await session.execute(update(PurchaseFollowup).where(
+                PurchaseFollowup.id==row.id, PurchaseFollowup.token==row.token,
+                PurchaseFollowup.state=="pending", PurchaseFollowup.expires_at>now,
+            ).values(state="sending"))
+            await session.commit()
+        if not claimed.rowcount:
+            continue
+        if not _still_future(row.trip["departure_at"], now):
+            state, message_id = "expired", None
+        else:
+            try:
+                message = await bot.send_message(row.telegram_id, prompt_text(row.trip),
+                    parse_mode=None, reply_markup=prompt_keyboard(row.token))
+                state, message_id = "sent", message.message_id
+                sent += 1
+            except Exception:
+                # A timeout may mean Telegram accepted the message. Do not retry blindly.
+                state, message_id = "failed", None
+                logger.warning("Purchase follow-up delivery failed; details suppressed")
+        async with sessions() as session:
+            await session.execute(update(PurchaseFollowup).where(
+                PurchaseFollowup.id==row.id, PurchaseFollowup.token==row.token,
+                PurchaseFollowup.state=="sending",
+            ).values(state=state, message_id=message_id))
+            await session.commit()
+    return sent
+
+
+async def answer_purchase_check(owner, token, answer, *, now=None, sessions=None):
+    """Only the intended recipient can answer; first answer wins."""
+    if type(owner) is not int or owner<=0 or answer not in ("yes","no") or not isinstance(token,str) or len(token)!=22:
+        return False
+    now = now or utcnow()
+    sessions = sessions or async_session_maker
+    async with sessions() as session:
+        result = await session.execute(update(PurchaseFollowup).where(
+            PurchaseFollowup.telegram_id==owner, PurchaseFollowup.token==token,
+            PurchaseFollowup.state.in_(["sending","sent","failed"]),
+            PurchaseFollowup.due_at<=now, PurchaseFollowup.expires_at>now,
+        ).values(state=answer, answered_at=now))
+        await session.commit()
+        return bool(result.rowcount)
