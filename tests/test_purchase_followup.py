@@ -167,3 +167,20 @@ def test_selected_suburban_offer_from_leg_stations():
                         "segments": [{"departure_at": "2027-01-03T08:30:00+03:00", "voyage_no": "6001"}]}]}
     trip = p.trip_from_offer("etrain", offer)
     assert trip["mode"] == "etrain" and trip["from"] == "А" and trip["to"] == "Б"
+
+
+@pytest.mark.asyncio
+async def test_removal_cancels_pending_reminders_and_stale_alert_is_skipped(sessions):
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+    for owner in (42, 43):
+        await p.schedule_purchase_check(owner, "avia", FLIGHT, now=NOW, sessions=sessions)
+    await p.send_due_purchase_checks(bot, now=NOW+p.DELAY, sessions=sessions)
+    for row in await rows(sessions):
+        assert await p.answer_purchase_check(row.telegram_id, row.token, "yes", now=row.due_at, sessions=sessions)
+        if row.telegram_id == 42:
+            assert await p.remove_confirmed_trip(42, row.token, sessions=sessions)
+    departure = datetime(2027, 1, 3, 5, 30)
+    assert await p.send_due_trip_reminders(bot, now=departure-timedelta(hours=6), sessions=sessions) == 1
+    assert bot.send_message.await_args.args[0] == 43
+    assert "за 6 ч" in bot.send_message.await_args.args[1]
+    assert await p.send_due_trip_reminders(bot, now=departure, sessions=sessions) == 0
