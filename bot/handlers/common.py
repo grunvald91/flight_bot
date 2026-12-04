@@ -577,7 +577,7 @@ async def _ensure_user(telegram_id: int, username: str | None, first_name: str |
 async def purchase_check_answer(callback: CallbackQuery):
     from bot.services.purchase_followup import answer_purchase_check
     parts=(callback.data or "").split(":")
-    if len(parts)!=3 or not callback.message or callback.message.chat.type!="private" or callback.message.chat.id!=callback.from_user.id:
+    if len(parts)!=3 or not _own_private_callback(callback):
         await callback.answer("Опрос недоступен.",show_alert=True)
         return
     try:
@@ -602,17 +602,47 @@ async def purchase_check_answer(callback: CallbackQuery):
             pass
 
 
-async def _my_tickets_content(owner):
+async def _my_tickets_content(owner, page=0):
     from bot.services.purchase_followup import confirmed_trips, confirmed_trip_text
-    trips = await confirmed_trips(owner, limit=5)
+    page_size = 5
+    trips = await confirmed_trips(owner, limit=page_size + 1, offset=page * page_size)
+    if not trips and page:
+        return await _my_tickets_content(owner, 0)
     if not trips:
         return "🎫 Мои билеты\n\nЗдесь будут поездки, покупку которых вы подтвердили.", None
-    lines = ["🎫 Мои билеты · последние 5", "Покупка подтверждена вами, не платёжной системой."]
+    lines = [f"🎫 Мои билеты · стр. {page + 1}", "Покупка подтверждена вами, не платёжной системой."]
     rows = []
-    for i, trip in enumerate(trips, 1):
+    for i, trip in enumerate(trips[:page_size], page * page_size + 1):
         lines.append(f"{i}. {confirmed_trip_text(trip.trip)}")
         rows.append([InlineKeyboardButton(text=f"Удалить поездку {i}", callback_data=f"pticket:{trip.token}")])
+    nav = []
+    if page:
+        nav.append(InlineKeyboardButton(text="‹ Назад", callback_data=f"ptpage:{page - 1}"))
+    if len(trips) > page_size:
+        nav.append(InlineKeyboardButton(text="Далее ›", callback_data=f"ptpage:{page + 1}"))
+    if nav:
+        rows.append(nav)
     return "\n\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.callback_query(F.data.startswith("ptpage:"))
+async def page_my_tickets(callback: CallbackQuery):
+    raw = (callback.data or "").split(":", 1)[-1]
+    if not _own_private_callback(callback) or not raw.isascii() or not raw.isdecimal() or len(raw) > 5:
+        await callback.answer("Недоступно.", show_alert=True)
+        return
+    markup = callback.message.reply_markup
+    if not markup or not any(button.callback_data == callback.data for row in markup.inline_keyboard for button in row):
+        await callback.answer("Список уже изменился.", show_alert=True)
+        return
+    try:
+        text, markup = await _my_tickets_content(callback.from_user.id, int(raw))
+        await callback.message.edit_text(text, reply_markup=markup, parse_mode=None)
+    except TelegramBadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            await callback.answer("Не удалось обновить список.", show_alert=True)
+            return
+    await callback.answer()
 
 
 @router.message(F.text == "🎫 Мои билеты")
