@@ -264,7 +264,7 @@ class DiscoveryArchive:
             "options": options,
             "meta": {"kind": "month", **{name: _scalar(meta.get(name)) for name in
                      ("owner_id", "chat_id", "origin", "destination",
-                      "origin_name", "target_name", "start", "days")}},
+                      "origin_name", "target_name", "start", "days", "all_checked", "direct_checked")}},
         }
         encoded = json.dumps(display, ensure_ascii=False, allow_nan=False)
         with closing(self._connect()) as conn:

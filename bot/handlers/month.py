@@ -114,11 +114,15 @@ async def month_destination(message: Message, state: FSMContext):
     if message.from_user and type(chat_id) is int and message.from_user.id == chat_id:
         try:
             # Independent direct inventory: do not infer it from cheapest connecting fares.
+            start = date.today()
             all_rows, direct_rows = await asyncio.gather(
-                _load_tickets(origin, destination, False),
-                _load_tickets(origin, destination, True),
+                _load_tickets(origin, destination, False, strict=True, start_date=start),
+                _load_tickets(origin, destination, True, strict=True, start_date=start),
+                return_exceptions=True,
             )
-            tickets = all_rows + direct_rows
+            all_checked = isinstance(all_rows,list)
+            direct_checked = isinstance(direct_rows,list)
+            tickets = (all_rows if all_checked else []) + (direct_rows if direct_checked else [])
             key = secrets.token_urlsafe(10)
             payload = {
                 "options": tickets,
@@ -126,13 +130,16 @@ async def month_destination(message: Message, state: FSMContext):
                          "chat_id": chat_id, "origin": origin, "destination": destination,
                          "origin_name": city_resolver.get_city_name(origin),
                          "target_name": _target_label(destination),
-                         "start": date.today().isoformat(), "days": WINDOW_DAYS},
+                         "start": start.isoformat(), "days": WINDOW_DAYS,
+                         "all_checked": all_checked, "direct_checked": direct_checked},
             }
             discovery_archive.put_month(key, payload)
-            await _display_calendar(progress, key, payload, direct_only, "rank", 0)
-            return
         except Exception:
-            logger.exception("Month calendar unavailable; retaining classic results")
+            logger.exception("Month snapshot could not be saved")
+            await progress.edit_text("Не удалось сохранить поиск. Попробуйте ещё раз.")
+            return
+        await _display_calendar(progress, key, payload, direct_only, "rank", 0)
+        return
     text, keyboard = await _render(origin, destination, direct_only=direct_only, page=0)
     try:
         await progress.edit_text(text, reply_markup=keyboard, disable_web_page_preview=True)
@@ -223,12 +230,13 @@ def _target_label(destination: str) -> str:
     return city_resolver.get_city_name(destination)
 
 
-async def _load_tickets(origin: str, destination: str, direct_only: bool) -> list[dict]:
+async def _load_tickets(origin: str, destination: str, direct_only: bool, *, strict=False, start_date=None) -> list[dict]:
+    extra = {"strict":True,"start_date":start_date} if strict else {}
     if _is_country(destination):
         return await search_cheapest_to_country(
-            origin, destination, days=WINDOW_DAYS, direct_only=direct_only,
+            origin, destination, days=WINDOW_DAYS, direct_only=direct_only, **extra,
         )
-    tickets = await aviasales_api.search_cheapest_in_window(origin, destination, days=WINDOW_DAYS, direct_only=direct_only)
+    tickets = await aviasales_api.search_cheapest_in_window(origin, destination, days=WINDOW_DAYS, direct_only=direct_only, **extra)
     if direct_only:
         tickets = [t for t in tickets if t.get("transfers") == 0]
     return tickets
@@ -345,6 +353,12 @@ def _calendar_page(payload, direct, mode, page):
     return fares, days[page*size:(page+1)*size], page, pages
 
 
+def _calendar_warning(meta,direct):
+    if meta.get("direct_checked") is False or (not direct and meta.get("all_checked") is False):
+        return "Часть запросов к Aviasales не выполнена. Данные могут быть неполными."
+    return ""
+
+
 def _calendar_view(key, payload, direct, mode, page):
     meta = payload["meta"]
     fares, days, page, pages = _calendar_page(payload,direct,mode,page)
@@ -368,6 +382,9 @@ def _calendar_view(key, payload, direct, mode, page):
     if not lines:
         lines.append("Нет найденных цен. Откройте календарь для проверки даты.")
     text=header+"\n\n"+"\n".join(lines)+"\n\n<i>Цены ориентировочные, за 1 взрослого. — нет данных, не отсутствие рейсов.</i>"
+    warning=_calendar_warning(meta,direct)
+    if warning:
+        text+="\n"+warning
     width=5
     rows=[buttons[i:i+width] for i in range(0,len(buttons),width)]
     if pages>1:
@@ -406,6 +423,9 @@ def _calendar_rich(payload,direct,mode,page):
     else:
         blocks.append({"type":"paragraph","text":"Нет найденных цен. Откройте календарь для проверки даты."})
     blocks.append({"type":"paragraph","text":"Цены ориентировочные, за 1 взрослого. — нет данных, не отсутствие рейсов."})
+    warning=_calendar_warning(meta,direct)
+    if warning:
+        blocks.append({"type":"paragraph","text":warning})
     return InputRichMessage(blocks=blocks,skip_entity_detection=True)
 
 
@@ -426,9 +446,12 @@ def _calendar_cities(key, direct, day, cities, page):
     pages = max(1, (len(codes) + size - 1) // size)
     page = max(0, min(page, pages-1))
     prefix = f"mc:{key}:{int(direct)}"
-    rows = [[InlineKeyboardButton(text=f"{city_resolver.get_city_name(city)} · {format_price(math.ceil(cities[city]))}",
-                                 callback_data=f"{prefix}:city:{day.isoformat()}:{city}")]
-            for city in codes[page*size:(page+1)*size]]
+    visible=codes[page*size:(page+1)*size]
+    buttons=[InlineKeyboardButton(text=str(page*size+i+1),callback_data=f"{prefix}:city:{day.isoformat()}:{city}")
+             for i,city in enumerate(visible)]
+    rows=[buttons[i:i+4] for i in range(0,len(buttons),4)]
+    lines=[f"{page*size+i+1}. {html.escape(city_resolver.get_city_name(city))} · <b>≈{format_price(math.ceil(cities[city]))}</b>"
+           for i,city in enumerate(visible)]
     nav = []
     if page:
         nav.append(InlineKeyboardButton(text="◀", callback_data=f"{prefix}:cities:{day.isoformat()}:{page-1}"))
@@ -436,8 +459,9 @@ def _calendar_cities(key, direct, day, cities, page):
         nav.append(InlineKeyboardButton(text="▶", callback_data=f"{prefix}:cities:{day.isoformat()}:{page+1}"))
     if nav:
         rows.append(nav)
-    rows.append([InlineKeyboardButton(text="‹ Календарь", callback_data=f"{prefix}:cal:0")])
-    return (f"<b>{day:%d.%m.%Y} · Выберите город</b>\nПредварительные цены за одного взрослого.",
+    rows.append([InlineKeyboardButton(text="‹ К датам", callback_data=f"{prefix}:rank:0"),
+                 InlineKeyboardButton(text="Календарь", callback_data=f"{prefix}:cal:0")])
+    return (f"<b>{day:%d.%m.%Y} · Выберите город</b>\n"+"\n".join(lines)+"\nЦены ориентировочные, за 1 взрослого.",
             InlineKeyboardMarkup(inline_keyboard=rows))
 
 
@@ -449,7 +473,11 @@ async def cb_month_calendar(callback: CallbackQuery, state: FSMContext):
         return
     _, key, raw_direct, action, arg, *extra = parts
     message = callback.message
-    payload = discovery_archive.get(key)
+    try:
+        payload = discovery_archive.get(key)
+    except Exception:
+        logger.exception("Could not load month snapshot")
+        payload=None
     meta = (payload or {}).get("meta") or {}
     if (not message or message.chat.type != "private" or meta.get("kind") != "month"
             or callback.from_user.id != meta.get("owner_id") or message.chat.id != meta.get("chat_id")):
@@ -488,7 +516,7 @@ async def cb_month_calendar(callback: CallbackQuery, state: FSMContext):
                     return
                 from bot.handlers.browse import _run_browse
                 await callback.answer()
-                await _run_browse(message,meta["origin"],day.isoformat(),owner_id=callback.from_user.id,country=meta["destination"])
+                await _run_browse(message,meta["origin"],day.isoformat(),owner_id=callback.from_user.id,country=meta["destination"],direct_only=direct)
                 return
             elif ((action == "day" and not extra and not _is_country(meta["destination"]))
                   or (action == "city" and len(extra) == 1 and extra[0] in cities and _is_country(meta["destination"]))):

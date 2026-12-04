@@ -30,7 +30,7 @@ class _FakeApi:
         self.tickets = tickets
         self.calls = []
 
-    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30, *, direct_only=False):
+    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30, *, direct_only=False, strict=False):
         self.calls.append((origin, destination, days))
         # как и настоящий метод: отсортировано от дешёвых к дорогим
         return sorted((dict(t) for t in self.tickets), key=lambda t: t["price"])
@@ -588,3 +588,12 @@ async def test_month_direct_request_uses_separate_provider_inventory():
     direct=await api.search_cheapest_in_window("MSQ","HRG",start_date=date(2026,4,1),days=15,direct_only=True)
     assert api.month_calls==[False,True]
     assert all_rows[0]["price"]==3000 and direct[0]["price"]==8500
+
+@pytest.mark.asyncio
+async def test_strict_month_rejects_failed_provider_instead_of_empty_prices():
+    class API(_FakeMonthPricesAPI):
+        async def search_prices_for_dates(self,*a,**kw):
+            assert kw["strict"] is True
+            raise RuntimeError("provider offline")
+    with pytest.raises(RuntimeError,match="Monthly price response unavailable"):
+        await API({}).search_cheapest_in_window("MSQ","HRG",start_date=date(2026,4,1),days=15,strict=True)

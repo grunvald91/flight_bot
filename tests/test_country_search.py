@@ -73,7 +73,7 @@ class _Api:
         self.month_calls.append((origin, month_, direct))
         return [{"destination": d} for d in self.month_rows]
 
-    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30, *, direct_only=False):
+    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30, *, direct_only=False, strict=False):
         self.window_calls.append(destination)
         if destination in self.fail_for:
             raise RuntimeError("boom")
@@ -344,3 +344,10 @@ def test_colloquial_country_names(monkeypatch, text, code):
     )
 
     assert countries.resolve_country(text) == code
+
+@pytest.mark.asyncio
+async def test_strict_country_rejects_incomplete_city_inventory(monkeypatch):
+    api=_Api(["IST","AYT"],{"IST":[_t(7000)]},fail_for=["AYT"])
+    monkeypatch.setattr(country_search,"aviasales_api",api)
+    with pytest.raises(RuntimeError,match="Country price search incomplete"):
+        await country_search.search_cheapest_to_country("AER","TR",strict=True)

@@ -531,6 +531,8 @@ class AviasalesAPI:
         direct: bool = False,
         limit: int = 1000,
         max_pages: int = 5,
+        *,
+        strict: bool = False,
     ) -> list[dict]:
         """Самый дешёвый билет по каждому направлению из города за календарный месяц (YYYY-MM)."""
         rows: list[dict] = []
@@ -549,12 +551,22 @@ class AviasalesAPI:
             }
             cache_key = f"month-destinations:{origin}:{month}:{int(direct)}:{limit}:{page}"
             data = await self._cached_request(cache_key, "/aviasales/v3/prices_for_dates", params)
-            if not isinstance(data, dict) or data.get("success") is not True:
+            if (not isinstance(data, dict) or data.get("success") is not True
+                    or not isinstance(data.get("data"),list)
+                    or str(data.get("currency","rub")).lower()!="rub"):
+                if strict:
+                    raise RuntimeError("Monthly destination response unavailable")
                 break
-            page_rows = [row for row in (data.get("data") or []) if isinstance(row, dict)]
+            page_rows = [row for row in data["data"] if isinstance(row, dict)]
+            if strict and (len(page_rows)!=len(data["data"]) or len(page_rows)>limit
+                           or (page_rows and any(row in rows for row in page_rows))):
+                raise RuntimeError("Incomplete monthly destination pages")
             rows.extend(page_rows)
             if len(page_rows) < limit:
                 break
+        else:
+            if strict:
+                raise RuntimeError("Monthly destination page limit reached")
         return rows
 
     async def search_cheapest_in_window(
@@ -565,6 +577,7 @@ class AviasalesAPI:
         days: int = 30,
         *,
         direct_only: bool = False,
+        strict: bool = False,
     ) -> list[dict]:
         """
         Все найденные билеты по направлению на ближайшие `days` дней (по умолчанию месяц),
@@ -589,7 +602,7 @@ class AviasalesAPI:
         tasks = [
             self.search_prices_for_dates(
                 origin=origin, destination=destination, depart_date=month,
-                one_way=True, direct=direct_only, limit=1000, unique=False, sorting="price",
+                one_way=True, direct=direct_only, limit=1000, unique=False, sorting="price", strict=strict,
             )
             for month in months
         ]
@@ -603,16 +616,24 @@ class AviasalesAPI:
         for month, res in zip(months, results):
             if isinstance(res, Exception):
                 logger.error("search_cheapest_in_window %s-%s %s failed: %s", origin, destination, month, res)
+                if strict:
+                    raise RuntimeError("Monthly price response unavailable") from res
                 continue
-            if not isinstance(res, list):
+            if not isinstance(res, list) or (strict and len(res)>=1000):
+                if strict:
+                    raise RuntimeError("Monthly price response incomplete")
                 continue
             for t in res:
+                if not isinstance(t,dict):
+                    if strict:
+                        raise RuntimeError("Invalid monthly fare row")
+                    continue
                 if "value" in t and "price" not in t:
                     t["price"] = t["value"]
                 if "number_of_changes" in t and "transfers" not in t:
                     t["transfers"] = t["number_of_changes"]
                 dep = t.get("departure_at") or t.get("depart_date") or ""
-                if not dep or not start_str <= dep[:10] < end_str:
+                if not isinstance(dep,str) or not start_str <= dep[:10] < end_str:
                     continue
                 t.setdefault("departure_at", dep)
                 t.setdefault("origin", origin)

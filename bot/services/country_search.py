@@ -21,16 +21,18 @@ def _months(start, days: int) -> list[str]:
     return months
 
 
-async def country_destinations(origin: str, country_code: str, months: list[str], direct_only: bool) -> list[str]:
+async def country_destinations(origin: str, country_code: str, months: list[str], direct_only: bool, *, strict=False) -> list[str]:
     """Города страны, в которые из `origin` в эти месяцы вообще есть билеты."""
     results = await asyncio.gather(
-        *[aviasales_api.search_destinations_in_month(origin, month, direct=direct_only) for month in months],
+        *[aviasales_api.search_destinations_in_month(origin, month, direct=direct_only, strict=strict) for month in months],
         return_exceptions=True,
     )
     found: list[str] = []
     for month, rows in zip(months, results):
         if isinstance(rows, Exception):
             logger.error("country destinations %s %s failed: %s", origin, month, rows)
+            if strict:
+                raise RuntimeError("Country discovery incomplete") from rows
             continue
         for row in rows:
             code = str(row.get("destination") or "").upper()
@@ -43,14 +45,14 @@ async def country_destinations(origin: str, country_code: str, months: list[str]
 
 
 async def search_cheapest_to_country(
-    origin: str, country_code: str, *, days: int = 30, direct_only: bool = False, start_date=None,
+    origin: str, country_code: str, *, days: int = 30, direct_only: bool = False, start_date=None, strict=False,
 ) -> list[dict]:
     """Все билеты из `origin` в города страны на ближайшие `days` дней, от дешёвых к дорогим.
 
     У каждого билета заполнено поле destination, чтобы показать город и собрать ссылку.
     """
     start = start_date or datetime.now().date()
-    destinations = await country_destinations(origin, country_code, _months(start, days), direct_only)
+    destinations = await country_destinations(origin, country_code, _months(start, days), direct_only, strict=strict)
     if not destinations:
         return []
 
@@ -60,17 +62,21 @@ async def search_cheapest_to_country(
         async with semaphore:
             try:
                 tickets = await aviasales_api.search_cheapest_in_window(
-                    origin, destination, start_date=start, days=days, direct_only=direct_only,
+                    origin, destination, start_date=start, days=days, direct_only=direct_only, strict=strict,
                 )
             except Exception:
                 logger.exception("country search %s-%s failed", origin, destination)
+                if strict:
+                    raise RuntimeError("Country price search incomplete")
                 return []
         for ticket in tickets:
             ticket["destination"] = destination
         return tickets
 
-    groups = await asyncio.gather(*[one(code) for code in destinations])
-    tickets = [t for group in groups for t in group]
+    groups = await asyncio.gather(*[one(code) for code in destinations],return_exceptions=True)
+    if strict and any(isinstance(group,Exception) for group in groups):
+        raise RuntimeError("Country price search incomplete")
+    tickets = [t for group in groups if isinstance(group,list) for t in group]
     if direct_only:
         tickets = [t for t in tickets if t.get("transfers") == 0]
     tickets.sort(key=lambda t: (t["price"], t.get("departure_at", ""), t["destination"]))

@@ -70,3 +70,24 @@ def test_sparse_month_shows_known_dates_first_and_all_dates_remain_selectable():
     assert all("₽" not in b.text for row in markup.inline_keyboard for b in row)
     native=month._calendar_rich(data,True,"rank",0).model_dump(exclude_none=True)
     assert native["blocks"][2]["type"]=="table"
+
+def test_calendar_failure_warning_survives_archive(tmp_path):
+    from bot.services.discovery_archive import DiscoveryArchive
+    data=payload()
+    data["meta"].update(all_checked=True,direct_checked=False)
+    archive=DiscoveryArchive(tmp_path/"month.sqlite3")
+    archive.put_month("calendar123",data)
+    restored=archive.get("calendar123")
+    text,_=month._calendar_view("calendar123",restored,True,"rank",0)
+    assert "Данные могут быть неполными" in text
+    rich=month._calendar_rich(restored,False,"rank",0).model_dump_json()
+    assert "Данные могут быть неполными" in rich
+
+
+def test_country_city_list_has_compact_numbered_buttons():
+    day=date.today()+timedelta(days=1)
+    cities={code:Decimal("1234") for code in ("AAA","BBB","CCC","DDD","EEE","FFF","GGG","HHH")}
+    text,markup=month._calendar_cities("calendar123",False,day,cities,0)
+    assert len(markup.inline_keyboard)==3
+    assert [b.text for b in markup.inline_keyboard[0]]==["1","2","3","4"]
+    assert "1 234" in text

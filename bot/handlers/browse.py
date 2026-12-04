@@ -189,6 +189,7 @@ def _stops_label(count: int | None) -> str:
 
 async def _run_browse(
     message: Message, origin: str, departure_date: str, *, owner_id: int, country: str | None = None,
+    direct_only: bool | None = None,
 ):
     progress = await message.answer(
         "⏳ Собираю все доступные страницы Aviasales. Список появится после завершения сбора."
@@ -224,7 +225,8 @@ async def _run_browse(
         await progress.edit_text("Не удалось сохранить результаты. Попробуйте ещё раз.")
         return
     # Переключатель «Без пересадок» стартует с последнего выбора пользователя.
-    direct_only = await load_direct_only(owner_id)
+    if direct_only is None:
+        direct_only = await load_direct_only(owner_id)
     await _display_page(progress, key, payload, 0, direct_only)
 
 def _total_pages(count: int) -> int:
@@ -260,7 +262,7 @@ def _format_page(payload: dict, page: int, direct_only: bool = False) -> str:
         count = f"<b>{len(view)}</b> из {len(payload['options'])}"
     lines = [f"<b>{html.escape(title)}</b>", f"{mode} · Вариантов: {count} · {page+1}/{_total_pages(len(view))}", ""]
     if not view:
-        lines.append("Прямых рейсов нет. Выключите фильтр.")
+        lines.append("Прямые цены не найдены. Выключите фильтр.")
     for rank, (_, option) in enumerate(page_options(view, page), start=page*PAGE_SIZE+1):
         place = f"{option['city']} ({option['country']})"
         stops = "" if direct_only else " · " + ("?" if option.get("transfers") is None else str(option["transfers"])+" пер.")
@@ -285,7 +287,7 @@ def _rich_page(payload, page, direct_only):
         headers = ("№","Куда","Цена ₽") if direct_only else ("№","Куда","Цена ₽","Пер.")
         blocks.append(compact_table_block(headers, rows, right=(2,)))
     else:
-        blocks.append({"type":"paragraph","text":"Прямых рейсов нет. Выключите фильтр."})
+        blocks.append({"type":"paragraph","text":"Прямые цены не найдены. Выключите фильтр."})
     blocks.append({"type":"paragraph","text":"Цены Aviasales ориентировочные. Выберите номер; виза и билеты — в деталях."})
     blocks.extend({"type":"paragraph","text":w} for w in _page_warnings(payload["meta"],direct_only))
     return InputRichMessage(blocks=blocks, skip_entity_detection=True)

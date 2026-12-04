@@ -442,3 +442,16 @@ async def test_old_html_environment_never_exposes_widget_warning(monkeypatch,pre
     await browse._run_browse(message,"MOW","2026-10-03",owner_id=42)
     assert "HTML" not in message.edits[0][0]
     assert "/widgettest" not in message.edits[0][0]
+
+@pytest.mark.asyncio
+async def test_calendar_filter_overrides_saved_choice(monkeypatch,prefs):
+    archive=_FakeArchive()
+    monkeypatch.setattr(browse,"discovery_archive",archive)
+    async def load(origin,departure_date):
+        return IndicativeResults(_mixed(),6,0)
+    monkeypatch.setattr(browse,"load_indicative_destinations",load)
+    prefs.data[42]=False
+    message=_FakeMessage()
+    await browse._run_browse(message,"MOW","2026-10-03",owner_id=42,direct_only=True)
+    assert _ranks(message.edits[0][0])==[1,2,3]
+    assert prefs.data[42] is False
