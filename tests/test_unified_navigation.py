@@ -19,7 +19,7 @@ def test_discovery_two_choices():
 def test_more_compact_and_retains_functions():
     kb = more_menu_keyboard()
     assert max(map(len,kb.keyboard)) == 2
-    assert set(labels(kb)) == {"👤 Пассажиры","🔔 Мои оповещения","⭐ Избранное","📜 История поиска",
+    assert set(labels(kb)) == {"👤 Пассажиры","🔔 Мои оповещения","🎫 Мои билеты","⭐ Избранное","📜 История поиска",
         "🏨 Найти отель","🧳 Рассчитать поездку","⚙️ Настройки","📖 Помощь","🏠 Главное меню","🤖 Подключить Dot в ChatGPT"}
 
 @pytest.mark.asyncio
