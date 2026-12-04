@@ -245,6 +245,9 @@ async def _checkout(cb,key,s):
     await _show(cb,s,_header(s)+f"Запрошены вагон {html.escape(str(car['car_number']))}, места {html.escape(', '.join(selected))}.\nПроверьте, что Туту сохранил выбор и тариф. Оплата и ввод пассажиров — на сайте.",
                 [[InlineKeyboardButton(text="Открыть оформление на Туту",url=url)],[btn("К выбору мест",f"rs:{key}:page:0")]])
     s["ground_meta"]["message_id"]=s["message_id"]
+    from bot.services.purchase_followup import from_callback
+    await from_callback(cb,"rail",{"from":s["origin"],"to":s["destination"],"departure_at":ref["departure_at"],
+        "arrival_at":s["details"].get("arrival_at"),"service":ref["train_number"],"car_number":str(car["car_number"]),"seat_numbers":selected})
 
 
 @router.callback_query(F.data.startswith("rs:"))
