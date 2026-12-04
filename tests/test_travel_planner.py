@@ -567,3 +567,9 @@ async def test_cancel_pending_saved_party_retains_date_warning(monkeypatch):
     assert (await state.get_data())["party_token"] is None
     await travel.start_party_search(message,state,"avia","AER","MOW",(day+timedelta(days=1)).isoformat(),42,edit=True)
     assert (await state.get_data())["party_date_changed"] is True
+
+
+def test_comparison_checkout_links_are_https_and_tutu_only():
+    assert travel._item_url({"checkout_url": "https://evil.example/", "search_results_url": "https://www.tutu.ru/search"}) == "https://www.tutu.ru/search"
+    for value in ("http://tutu.ru/", "https://tutu.ru.evil.example/", "https://evil.example/", "https://tutu.ru/\\@evil.example", "https://tutu.ru/ a"):
+        assert travel._item_url({"checkout_url": value}) is None
