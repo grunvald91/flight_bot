@@ -571,3 +571,28 @@ async def _ensure_user(telegram_id: int, username: str | None, first_name: str |
     except Exception as e:
         logger.error("Failed to ensure user: %s", e)
 
+
+
+@router.callback_query(F.data.startswith("pcheck:"))
+async def purchase_check_answer(callback: CallbackQuery):
+    from bot.services.purchase_followup import answer_purchase_check
+    parts=(callback.data or "").split(":")
+    if len(parts)!=3 or not callback.message or callback.message.chat.type!="private" or callback.message.chat.id!=callback.from_user.id:
+        await callback.answer("Опрос недоступен.",show_alert=True)
+        return
+    try:
+        ok=await answer_purchase_check(callback.from_user.id,parts[1],parts[2])
+    except Exception:
+        await callback.answer("Не удалось сохранить ответ. Попробуйте ещё раз.",show_alert=True)
+        return
+    if not ok:
+        await callback.answer("Ответ уже сохранён или опрос устарел.",show_alert=True)
+        return
+    await callback.answer("Ответ сохранён.")
+    text=("✅ Спасибо! Поездка отмечена как купленная по вашему подтверждению."
+          if parts[2]=="yes" else "Спасибо! Поездка не добавлена в список купленных.")
+    try:
+        await callback.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+    await callback.message.answer(text)
