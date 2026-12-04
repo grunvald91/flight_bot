@@ -89,7 +89,7 @@ jobs:
           ADMIN_IDS: ""
         run: |
           python -m compileall -q bot database tests
-          pytest -q tests/test_compact_search.py tests/test_channel_publisher.py tests/test_price_watch_flexible.py tests/test_management_buttons.py tests/test_aviasales_api.py
+          pytest -q tests/test_compact_search.py tests/test_channel_publisher.py tests/test_price_watch_flexible.py tests/test_management_buttons.py tests/test_aviasales_api.py tests/test_purchase_followup.py
 
   deploy:
     needs: test
