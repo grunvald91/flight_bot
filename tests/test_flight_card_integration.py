@@ -432,3 +432,13 @@ def test_preview_aspect_ratio_and_native_table():
     assert blocks[1]["cells"][1][2]["text"]=="12:00"
     kb=tutu._carousel_keyboard("testkey",[offer()],0,"price")
     assert all(b.disabled is not None for b in kb.inline_keyboard[1])
+
+def test_native_rich_details_keep_connections_and_fare():
+    from bot.services.flight_card_integration import flight_card_rich
+    rich=flight_card_rich(complex_offer(),CTX,detailed=True)
+    blocks=rich.model_dump(exclude_none=True)["blocks"]
+    details=[block for block in blocks if block["type"]=="details"]
+    assert len(details)==3 and all(block["is_open"] is True for block in details)
+    serialized=rich.model_dump_json()
+    assert "DP-SECOND" in serialized and "DP-BACK" in serialized and "1 ч 30 мин" in serialized
+    assert "NEVER_RENDER" not in serialized and "not-visible" not in serialized

@@ -40,15 +40,16 @@ def preview_fits(png):
     return width>0 and height>0 and height*4<=width*5
 
 
-async def replace_rich(message, rich, keyboard):
+async def replace_rich(message, rich, keyboard, *, edit=True):
     """Native structured message; no Widget/HTML bubble. Preserve original on failure."""
     try:
-        if message.photo:
+        if message.photo or not edit:
             new = await message.answer_rich_message(rich_message=rich,reply_markup=keyboard)
             if not getattr(new,"rich_message",None):
                 await retire(new)
                 return False
-            await retire(message)
+            if edit:
+                await retire(message)
         else:
             await message.edit_text(rich_message=rich,reply_markup=keyboard)
         return True
@@ -67,8 +68,14 @@ async def show_ticket(message, *, row, ctx, index, text, caption, keyboard,
     if isinstance(message, Message):
         try:
             if provider=="tutu" and ctx.mode=="plane":
-                from bot.services.flight_card_integration import flight_card_html
+                from bot.services.flight_card_integration import flight_card_html, flight_card_rich
+                if flight_mode=="detailed":
+                    if await replace_rich(message,flight_card_rich(row,ctx,detailed=True),keyboard,edit=edit):
+                        return message
                 png=await ticket_images.render_html(flight_card_html(row,ctx,mode=flight_mode))
+                if not preview_fits(png):
+                    if await replace_rich(message,flight_card_rich(row,ctx,detailed=flight_mode=="detailed"),keyboard,edit=edit):
+                        return message
             else:
                 card = to_card(row, ctx, index, fetched_at=datetime.now(timezone.utc), provider=provider)
                 png = await ticket_images.render(card)

@@ -189,3 +189,43 @@ def flight_card_html(row,ctx,mode=None):
     view=build_view(raw,mode=mode)
     return _ENV.get_template("flight_card.html.j2").render(view=view,icons=ICONS,unknown=UNKNOWN,
         warning=SELF_TRANSFER_WARNING,global_self_transfer=raw["global_self_transfer"] and not view.has_self_transfer)
+
+def flight_card_rich(row, ctx, *, detailed=False):
+    """Native Bot API blocks, no external scripts or widget HTML."""
+    from aiogram.types import InputRichMessage
+    raw=to_flight_card(row,ctx)
+    view=build_view(raw)
+    def paragraph(text):
+        return {"type":"paragraph", "text":text}
+    def point(p):
+        time=p.time or UNKNOWN
+        if p.offset:
+            time += f" ({p.offset:+d} дн.)"
+        return f"{time} · {p.city}" + (f" · {p.place_line}" if p.place_line else "")
+    blocks=[paragraph(f"{view.price} {view.currency} · {view.trip_label}"),
+            paragraph(f"{view.pax_total} · {view.price_scope}")]
+    for d in view.directions:
+        blocks.append(paragraph(f"{d.label} · {d.date_label} · в пути {d.duration}"))
+        blocks.append(paragraph(f"{point(d.first)} → {point(d.last)} · {d.stops_label}"))
+        parts=[]
+        for i, seg in enumerate(d.segments):
+            parts.append(paragraph(f"{seg.flight_label} · {seg.duration}"))
+            parts.append(paragraph(f"{point(seg.dep)} → {point(seg.arr)}"))
+            if i<len(d.connections):
+                c=d.connections[i]
+                parts.append(paragraph(f"Пересадка: {c.city} {c.iata} · {c.layover}"
+                    + (f" · смена аэропорта {c.airport_change}" if c.airport_change else "")
+                    + (" · самостоятельная пересадка" if c.self_transfer else "")))
+        if d.has_self_transfer:
+            blocks.append(paragraph(SELF_TRANSFER_WARNING))
+        blocks.append({"type":"details","summary":"Расписание сегментов","blocks":parts,"is_open":True if detailed else None})
+    if raw["global_self_transfer"] and not view.has_self_transfer:
+        blocks.append(paragraph(SELF_TRANSFER_WARNING+". Конкретный участок не указан поставщиком."))
+    terms=[paragraph(f"{name}: {cond.value}") for name,cond in
+           (("Ручная кладь",view.carry_on),("Багаж",view.baggage),("Возврат",view.refund),
+            ("Обмен",view.exchange),("Класс",view.cabin))]
+    for segment in view.segment_rows:
+        terms.append(paragraph(segment.title+" · "+" · ".join(f"{label}: {cond.value}" for label,cond in segment.items)))
+    blocks.append({"type":"details","summary":"Тариф и багаж","blocks":terms,"is_open":True if detailed else None})
+    blocks.append(paragraph(view.price_note+" Время указано местное."))
+    return InputRichMessage(blocks=blocks,skip_entity_detection=True)

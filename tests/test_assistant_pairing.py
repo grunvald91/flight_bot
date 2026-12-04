@@ -180,6 +180,8 @@ def test_dot_guide_button_is_in_more_and_explains_manual_confirmation(monkeypatc
     assert "нажми «Разрешить»" in guest_message
     assert all(b.copy_text is not None for row in forbidden_control.inline_keyboard for b in row)
     assert any("хранилище" in b.copy_text.text for row in forbidden_control.inline_keyboard for b in row)
+    assert len(forbidden_control.inline_keyboard[-1])==2
+    assert all(len(b.copy_text.text)<=256 for b in forbidden_control.inline_keyboard[-1])
     _, admin_control = _dot_guide(allowed=True, issue=True)
     assert admin_control.inline_keyboard[0][0].callback_data == "assistant:issue_guest"
 

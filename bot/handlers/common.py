@@ -71,9 +71,9 @@ async def _assistant_access(telegram_id: int) -> bool:
 
 
 def _dot_guide(*, allowed: bool, issue: bool = False, self_open: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
-    prompt = (f"Открой {PASSENGER_WEBAPP_URL}/assistant и нажми «Начать подключение». "
-              "Покажи мне ссылку на подтверждение и шестизначный код. Я подтвержу связь в Telegram. "
-              "Мой паспорт и коды в чате не запрашивай. Оформление и оплату без моего подтверждения не запускай.")
+    prompt = (f"Открой {PASSENGER_WEBAPP_URL}/assistant, начни подключение. "
+              "Покажи ссылку и шестизначный код; подтвержу в Telegram. "
+              "Не запрашивай паспорт и коды в чате. Не оформляй и не оплачивай без подтверждения.")
     if allowed:
         status = "Твой аккаунт допущен к подключению."
     elif self_open:
@@ -117,9 +117,11 @@ def _dot_guide(*, allowed: bool, issue: bool = False, self_open: bool = False) -
               "пока нельзя напрямую подключить к этому боту.\n\n"
               "<b>Запрос для создания собственного хранилища:</b>\n<pre>"
               + html.escape(own_prompt) + "</pre>")
-    buttons.append([InlineKeyboardButton(text="Копировать: своё", copy_text=CopyTextButton(text=own_prompt))])
+    copy_row = []
     if len(prompt) <= 256:
-        buttons.append([InlineKeyboardButton(text="Копировать: готовое", copy_text=CopyTextButton(text=prompt))])
+        copy_row.append(InlineKeyboardButton(text="Копировать готовое", copy_text=CopyTextButton(text=prompt)))
+    copy_row.append(InlineKeyboardButton(text="Копировать своё", copy_text=CopyTextButton(text=own_prompt)))
+    buttons.append(copy_row)
     return guide, InlineKeyboardMarkup(inline_keyboard=buttons)
 
 

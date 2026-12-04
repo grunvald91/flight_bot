@@ -71,6 +71,9 @@ def main():
                 page.evaluate("document.fonts.ready")
                 issues=page.evaluate(AUDIT)
                 assert not issues,(name,issues)
+                if name=="direct":
+                    frame=page.locator(".frame").bounding_box()
+                    assert frame and frame["height"]*4<=frame["width"]*5,(name,frame)
                 print("PASS layout:",name)
         finally:
             browser.close()
