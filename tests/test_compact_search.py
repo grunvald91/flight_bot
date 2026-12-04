@@ -98,13 +98,29 @@ def test_old_flights_are_removed_and_adjacent_dates_expire():
     assert not any(":date:" in (b.callback_data or "") for row in kb.inline_keyboard for b in row)
 
 
-def test_archive_keeps_provider_link_for_selected_flight(tmp_path):
+@pytest.mark.asyncio
+async def test_archive_keeps_provider_link_for_selected_flight(tmp_path,monkeypatch):
     payload=sample(1)
     payload["options"][0]["link"]="/search/AER0312MOW1?flight=DP123"
     archive=DiscoveryArchive(tmp_path/"fares.sqlite3")
     archive.put_fares("abcdefghij",payload)
     text,kb=search._detail_card("abcdefghij",archive.get("abcdefghij"),0,"a","p",0)
-    assert "flight=DP123" in kb.inline_keyboard[0][0].url
+    assert kb.inline_keyboard[0][0].callback_data=="fare:abcdefghij:buy:0"
+    monkeypatch.setattr(search,"_load_result",lambda key:archive.get(key))
+    from bot.services import purchase_followup
+    schedule=AsyncMock()
+    monkeypatch.setattr(purchase_followup,"safe_schedule",schedule)
+    message=SimpleNamespace(chat=SimpleNamespace(id=42,type="private"),reply_markup=kb,answer=AsyncMock())
+    cb=SimpleNamespace(data=kb.inline_keyboard[0][0].callback_data,from_user=SimpleNamespace(id=42),message=message,answer=AsyncMock())
+    await search.fare_card_action(cb)
+    link=message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url
+    assert "flight=DP123" in link
+    schedule.assert_awaited_once()
+    assert schedule.await_args.args[0:2]==(42,"avia")
+    assert schedule.await_args.args[2]["from"]=="Сочи"
+    cb.from_user.id=43
+    await search.fare_card_action(cb)
+    schedule.assert_awaited_once()
     payload["options"][0]["link"]="//malicious.example"
     text,kb=search._detail_card("abcdefghij",payload,0,"a","p",0)
     assert kb.inline_keyboard[0][0].url.startswith("https://www.aviasales.ru/")
