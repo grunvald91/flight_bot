@@ -1257,11 +1257,15 @@ async def assistant_owner_confirm(data: AssistantOwnerConfirm, request: Request)
     if session["checkout_state"] != "READY":
         raise HTTPException(409, "Оформление уже начато или завершено")
     current = await _reprice_assistant_offer(session["payload"])
-    if current["offer_summary"] != session["payload"]["offer_summary"]:
-        raise HTTPException(409, {"code": "PRICE_CHANGED", "message": "Цена изменилась. Сверьте её заново."})
     updated = await _assistant_owner_session(request, data.quote_id)
     if updated["payload"] != session["payload"] or updated["checkout_state"] != "READY":
         raise HTTPException(409, "Данные сверки изменились")
+    if current["offer_summary"] != session["payload"]["offer_summary"]:
+        summary = current["offer_summary"]
+        raise HTTPException(409, {
+            "code": "PRICE_CHANGED", "message": "Цена изменилась. Сверьте её заново.",
+            "price": {"amount": summary["price_amount"], "currency": summary["price_currency"]},
+        })
     await _confirm_saved_booking(
         BookingConfirmation(profile_id=data.profile_id, confirmation_token=data.confirmation_token,
                             confirmed=True, reviewed_full=True),

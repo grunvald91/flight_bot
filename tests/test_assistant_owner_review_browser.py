@@ -15,7 +15,8 @@ DOCUMENT = "0000111122"
 
 
 @pytest.mark.parametrize("rail,width,height", [(True, 360, 800), (False, 1280, 900)])
-def test_private_owner_review(monkeypatch, rail, width, height):
+@pytest.mark.parametrize("final_state", ["paid", "expired", "not_sent", "unknown"])
+def test_private_owner_review(monkeypatch, rail, width, height, final_state):
     monkeypatch.setattr(web, "_enabled_pairing_bot", lambda: "test_bot")
     offer = {
         "from": "Москва", "to": "Смоленск" if rail else "Казань",
@@ -41,6 +42,14 @@ def test_private_owner_review(monkeypatch, rail, width, height):
     }
     confirm = []
     errors = []
+    pending = []
+    finished = {
+        "paid": ("SUCCEEDED", {"pay_url":PAY_URL, "expires_at":"2090-12-04T10:30:00+03:00"}),
+        "expired": ("SUCCEEDED", {"expires_at":"2000-12-04T10:30:00+03:00"}),
+        "not_sent": ("FAILED_DEFINITE", {}),
+        "unknown": ("UNKNOWN", {}),
+    }[final_state]
+    updated = {**offer, "price_amount":"2372.25"}
 
     async def load_assets():
         paths = ("/assistant/review", "/assets/assistant-owner-review.css", "/assets/assistant-owner-review.js")
@@ -64,19 +73,26 @@ def test_private_owner_review(monkeypatch, rail, width, height):
             elif path == "/api/assistant/owner/quote":
                 assert request.post_data_json == {"quote_id": TOKEN}
                 route.fulfill(json={
-                    "state": "SUCCEEDED" if len(confirm) == 2 else "DRAFT",
-                    "offer": offer, "profile_version": 1, "profiles": [traveler],
-                    **({"pay_url": PAY_URL} if len(confirm) == 2 else {}),
+                    "state": finished[0] if len(confirm) == 2 else "DRAFT",
+                    "offer": updated if confirm else offer, "profile_version": 1, "profiles": [traveler],
+                    **(finished[1] if len(confirm) == 2 else {}),
                 })
             elif path == "/api/assistant/owner/prepare":
                 assert request.post_data_json["expected_version"] == 1
-                route.fulfill(json={"review": form, "confirmation_token": TOKEN, "offer_summary": offer})
+                route.fulfill(json={"review": form, "confirmation_token": TOKEN, "offer_summary": updated if confirm else offer})
             elif path == "/api/assistant/owner/confirm":
+                pending.append(page.locator("#owner-screen").get_attribute("data-state"))
                 confirm.append(request.post_data_json)
                 if len(confirm) == 1:
-                    route.fulfill(status=409, json={"detail": {"code": "PRICE_CHANGED"}})
+                    route.fulfill(status=409, json={"detail": {"code": "PRICE_CHANGED",
+                        "price":{"amount":updated["price_amount"],"currency":"RUB"}}})
+                elif final_state in {"paid","expired"}:
+                    route.fulfill(json={"ok": True, "state": "ready" if final_state == "paid" else "unavailable",
+                                        **finished[1]})
+                elif final_state == "not_sent":
+                    route.fulfill(status=503, json={"detail":{"code":"BOOKING_NOT_SENT"}})
                 else:
-                    route.fulfill(json={"ok": True, "state": "ready", "pay_url": PAY_URL})
+                    route.fulfill(status=502, json={"detail":"Unknown provider result"})
             elif path in {"/assistant/review", "/assets/assistant-owner-review.css",
                            "/assets/assistant-owner-review.js"}:
                 response = assets[path]
@@ -90,12 +106,12 @@ def test_private_owner_review(monkeypatch, rail, width, height):
         url = f"{HOST}/assistant/review#quote={TOKEN}"
         page.goto(url)
         expect = playwright.expect
-        expect(page.get_by_role("heading", name=f'Москва → {offer["to"]}')).to_be_visible()
+        expect(page.locator("#owner-trip")).to_contain_text(f'Москва → {offer["to"]}')
         assert page.url == f"{HOST}/assistant/review"
         assert page.locator("body").evaluate("(e) => getComputedStyle(e).fontFamily").startswith("system-ui")
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         expect(page.get_by_text("01:45", exact=True)).to_be_visible()
-        expect(page.get_by_text("4 декабря 2090 · UTC+03:00").first).to_be_visible()
+        expect(page.locator(".stop-date").first).to_contain_text("UTC+03")
         expect(page.locator("#owner-price")).to_contain_text("112,98")
         expect(page.locator("body")).not_to_contain_text(DOCUMENT)
         expect(page.locator("#owner-pay")).to_be_hidden()
@@ -107,8 +123,17 @@ def test_private_owner_review(monkeypatch, rail, width, height):
             expect(page.get_by_text("Класс Y", exact=True)).to_be_visible()
             expect(page.locator("#owner-bedding")).to_be_hidden()
 
+        expect(page.get_by_role("combobox")).not_to_contain_text(traveler["name"])
+        expect(page.get_by_role("checkbox")).to_be_disabled()
+        page.get_by_role("button", name="Показать данные").click()
+        expect(page.locator("#owner-fields")).to_contain_text(DOCUMENT)
+        page.get_by_role("checkbox").check()
+        page.get_by_role("button", name="Скрыть данные").click()
+        expect(page.locator("#owner-fields")).not_to_contain_text(DOCUMENT)
+        expect(page.get_by_role("checkbox")).not_to_be_checked()
+        expect(page.get_by_role("button", name="Подтвердить и получить ссылку")).to_be_disabled()
         for step in range(2):
-            page.get_by_role("button", name="Показать данные").click()
+            page.get_by_role("button", name="Сверить заново" if step else "Показать данные").click()
             expect(page.locator("#owner-private-title")).to_be_focused()
             expect(page.locator("#owner-fields")).to_contain_text(DOCUMENT)
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
@@ -118,20 +143,42 @@ def test_private_owner_review(monkeypatch, rail, width, height):
             expect(submit).to_be_enabled()
             submit.click()
             if step == 0:
-                expect(page.get_by_role("status")).to_contain_text("Цена изменилась")
+                expect(page.get_by_role("heading", name="Цена изменилась")).to_be_focused()
+                expect(page.get_by_role("status")).to_contain_text("Бронь не отправлена")
+                expect(page.locator("#owner-price")).to_contain_text("372,25")
+                expect(page.locator("#owner-price-old")).to_contain_text("112,98")
                 expect(page.locator("body")).not_to_contain_text(DOCUMENT)
                 expect(page.locator("#owner-pay")).to_be_hidden()
-        expect(page.get_by_role("heading", name="Бронь готова к оплате")).to_be_focused()
-        expect(page.get_by_role("link", name="Оплатить на Туту")).to_have_attribute("href", PAY_URL)
+        if final_state == "paid":
+            expect(page.get_by_role("heading", name="Бронь создана")).to_be_focused()
+            expect(page.get_by_role("link", name="Оплатить на Туту")).to_have_attribute("href", PAY_URL)
+            expect(page.locator("#owner-payment-expiry")).to_contain_text("10:30")
+        else:
+            expect(page.get_by_role("heading", name="Оплата недоступна")).to_be_focused()
+            expected = {"expired":"Ссылка истекла","not_sent":"Бронь точно не отправлена","unknown":"Итог неизвестен"}
+            expect(page.get_by_role("status")).to_contain_text(expected[final_state])
+            expect(page.locator("#owner-pay")).to_be_hidden()
+            if final_state != "not_sent":
+                status_check = page.get_by_role("button", name="Проверить статус")
+                status_check.click()
+                expect(status_check).to_be_enabled()
+                expect(page.get_by_role("status")).to_contain_text(expected[final_state])
+                assert len(confirm)==2
         expect(page.locator("body")).not_to_contain_text(DOCUMENT)
         assert page.url == f"{HOST}/assistant/review"
+        assert pending == ["pending", "pending"]
         assert confirm == [{
             "quote_id": TOKEN, "profile_id": "test-profile", "confirmation_token": TOKEN,
             "confirmed": True, "reviewed_full": True,
         }] * 2
 
         page.goto(url)
-        expect(page.get_by_role("link", name="Оплатить на Туту")).to_have_attribute("href", PAY_URL)
+        if final_state == "paid":
+            expect(page.get_by_role("link", name="Оплатить на Туту")).to_have_attribute("href", PAY_URL)
+        else:
+            expect(page.get_by_role("heading", name="Оплата недоступна")).to_be_visible()
+            expect(page.locator("#owner-pay")).to_be_hidden()
         expect(page.locator("body")).not_to_contain_text(DOCUMENT)
+        assert len(confirm) == 2
         assert not errors
         browser.close()
