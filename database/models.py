@@ -297,3 +297,19 @@ class PurchaseFollowup(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+class PurchaseReminder(Base):
+    """Durable, owner-confirmed trip departure reminder."""
+    __tablename__ = "purchase_reminders"
+    __table_args__ = (
+        UniqueConstraint("followup_id", "direction", "hours", name="uq_purchase_reminder"),
+        Index("ix_purchase_reminder_due", "state", "due_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    followup_id: Mapped[int] = mapped_column(ForeignKey("purchase_followups.id", ondelete="CASCADE"), nullable=False)
+    direction: Mapped[str] = mapped_column(String(10), nullable=False)
+    hours: Mapped[int] = mapped_column(Integer, nullable=False)
+    departure_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    due_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending")
