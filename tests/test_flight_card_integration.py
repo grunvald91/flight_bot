@@ -91,7 +91,7 @@ def test_unknown_transfer_boundary_and_unverified_party():
     assert not build_view(raw).has_self_transfer
     html=flight_card_html(row,CTX)
     assert "Конкретный участок не указан поставщиком" in html
-    assert build_view(raw).directions[0].connections[0].layover_known is False
+    assert build_view(raw).directions[0].connections[0].layover == "1 ч 30 мин"
     row["checkout_ref"]["passengers_child"]=0
     with pytest.raises(ValueError):
         to_flight_card(row,CTX)
@@ -390,3 +390,98 @@ async def test_return_search_to_card_and_restored_checkout_keep_same_offer(monke
     assert restored["ctx"].party==(1,1,1)
     assert checkout.await_args.args[0]["checkout_ref"]==saved["offers"][0]["checkout_ref"]
     assert checkout.await_args.args[0]["booking_summary"]["return_departure_at"]==RETURN+"T10:00:00+03:00"
+
+def test_connection_duration_includes_overnight_wait_and_defaults_to_compact():
+    row=offer()
+    group=row["legs"][0]["segments"]
+    group[0]["to"]="Казань, KZN"
+    group.append(segment("Казань, KZN","Сочи, AER",
+                         "2027-01-11T09:00:00+03:00","2027-01-11T11:00:00+03:00","DP-NEXT"))
+    row["legs"][0]["duration_min"]=240
+    view=build_view(to_flight_card(row,CTX))
+    assert view.mode=="compact"
+    assert view.directions[0].duration=="25 ч"
+    assert view.directions[0].connections[0].layover=="21 ч"
+
+
+def test_departure_sort_and_three_short_sort_buttons():
+    from bot.handlers import tutu
+    first=offer()
+    later=deepcopy(first)
+    later["legs"][0]["segments"][0]["departure_at"]=DAY+"T18:00:00+03:00"
+    later["price"]["amount"]=1000
+    assert tutu._sort_offers([later,first],"time")==[first,later]
+    markup=tutu._carousel_keyboard("testkey",[first,later],0,"time")
+    row=next(row for row in markup.inline_keyboard if any((b.callback_data or "").startswith("tutusort:") for b in row))
+    assert [b.text for b in row]==["Цена","Время","Пересадки"]
+    assert row[1].style=="primary"
+
+def test_preview_aspect_ratio_and_native_table():
+    import struct
+    from bot.services.ticket_presentation import preview_fits
+    from bot.handlers import tutu
+    def header(w,h):
+        return b"\x89PNG\r\n\x1a\n" + struct.pack(">I",13) + b"IHDR" + struct.pack(">II",w,h)
+    assert preview_fits(header(1200,1500))
+    assert not preview_fits(header(1200,1501))
+    assert not preview_fits(b"not png")
+    rich=tutu._tutu_rich_list({"offers":[offer()],"meta":{"departure_date":DAY}},"time",0)
+    blocks=rich.model_dump(exclude_none=True)["blocks"]
+    assert blocks[1]["type"]=="table" and blocks[1]["is_compact"] is True
+    assert blocks[1]["cells"][1][1]["text"]=="10:00"
+    assert blocks[1]["cells"][1][2]["text"]=="12:00"
+    kb=tutu._carousel_keyboard("testkey",[offer()],0,"price")
+    assert all(b.disabled is not None for b in kb.inline_keyboard[1])
+
+def test_native_rich_details_keep_connections_and_fare():
+    from bot.services.flight_card_integration import flight_card_rich
+    rich=flight_card_rich(complex_offer(),CTX,detailed=True)
+    blocks=rich.model_dump(exclude_none=True)["blocks"]
+    details=[block for block in blocks if block["type"]=="details"]
+    assert len(details)==3 and all(block["is_open"] is True for block in details)
+    serialized=rich.model_dump_json()
+    assert "DP-SECOND" in serialized and "DP-BACK" in serialized and "1 ч 30 мин" in serialized
+    assert "NEVER_RENDER" not in serialized and "not-visible" not in serialized
+
+@pytest.mark.asyncio
+async def test_rich_edit_does_not_inherit_html_and_requires_confirmed_response():
+    from unittest.mock import AsyncMock
+    from bot.services.ticket_presentation import replace_rich
+    from bot.services.flight_card_integration import flight_card_rich
+    rich=flight_card_rich(offer(),CTX)
+    msg=SimpleNamespace(photo=None,edit_text=AsyncMock(return_value=SimpleNamespace(rich_message=None)))
+    assert not await replace_rich(msg,rich,None)
+    assert msg.edit_text.await_args.kwargs["parse_mode"] is None
+    msg.edit_text.return_value=SimpleNamespace(rich_message=rich)
+    assert await replace_rich(msg,rich,None)
+
+
+def test_native_table_preserves_exact_price_and_roundtrip_scope():
+    from bot.handlers import tutu
+    rich=tutu._tutu_rich_list({"offers":[round_trip()],"meta":{"departure_date":DAY,"return_date":RETURN}},"time",0)
+    blocks=rich.model_dump(exclude_none=True)["blocks"]
+    assert blocks[1]["cells"][1][4]["text"]=="3\u00a0689,97"
+    assert "обратно" in blocks[0]["text"]
+    assert any("за весь маршрут" in b.get("text","") for b in blocks if b["type"]=="paragraph")
+    from bot.utils.formatters import format_time
+    assert format_time(123)==""
+
+@pytest.mark.asyncio
+async def test_photo_to_rich_returns_new_message_only_after_confirmation():
+    from unittest.mock import AsyncMock
+    from bot.services.ticket_presentation import replace_rich
+    from bot.services.flight_card_integration import flight_card_rich
+    rich=flight_card_rich(offer(),CTX,context_note="Соседние даты — ориентировочные цены Aviasales.")
+    new=SimpleNamespace(message_id=7,rich_message=rich)
+    old=SimpleNamespace(message_id=3,photo=[object()],answer_rich_message=AsyncMock(return_value=new),delete=AsyncMock())
+    assert await replace_rich(old,rich,None) is new
+    old.delete.assert_awaited_once()
+    assert "Соседние даты" in rich.model_dump_json()
+
+
+def test_fallback_datetime_is_safe_and_table_does_not_round_price():
+    from bot.handlers import tutu
+    assert tutu._format_datetime("<b>invalid</b>")=="—"
+    assert tutu._format_datetime(123)=="—"
+    text,_=tutu._tutu_list_card("testkey",{"offers":[offer()],"meta":{"departure_date":DAY}},"time",0)
+    assert "3\u00a0689,97 ₽" in text

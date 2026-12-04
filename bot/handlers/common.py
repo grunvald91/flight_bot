@@ -5,7 +5,7 @@ import time
 
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile
+from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile, CopyTextButton
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 
@@ -71,9 +71,9 @@ async def _assistant_access(telegram_id: int) -> bool:
 
 
 def _dot_guide(*, allowed: bool, issue: bool = False, self_open: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
-    prompt = (f"Открой {PASSENGER_WEBAPP_URL}/assistant и нажми «Начать подключение». "
-              "Покажи мне ссылку на подтверждение и шестизначный код. Я подтвержу связь в Telegram. "
-              "Мой паспорт и коды в чате не запрашивай. Оформление и оплату без моего подтверждения не запускай.")
+    prompt = (f"Открой {PASSENGER_WEBAPP_URL}/assistant, начни подключение. "
+              "Покажи ссылку и шестизначный код; подтвержу в Telegram. "
+              "Не запрашивай паспорт и коды в чате. Не оформляй и не оплачивай без подтверждения.")
     if allowed:
         status = "Твой аккаунт допущен к подключению."
     elif self_open:
@@ -103,10 +103,29 @@ def _dot_guide(*, allowed: bool, issue: bool = False, self_open: bool = False) -
         buttons.append([InlineKeyboardButton(text="Как хранятся данные", url=notice)])
     if issue:
         buttons.append([InlineKeyboardButton(text="Создать приглашение", callback_data="assistant:issue_guest")])
-    return guide, InlineKeyboardMarkup(inline_keyboard=buttons) if buttons else None
+    own_prompt = ("Создай моё защищённое хранилище пассажиров на моём сервере с HTTPS, "
+                  "шифрованием и входом владельца. Подключи Dot с ограниченными правами. "
+                  "Документы не передавай в чат; заказ только после подтверждения. "
+                  "Проверь интеграцию на тестовых данных.")
+    guide += ("\n\n<b>Своё хранилище вместо готового</b>\n"
+              "Можно развернуть отдельный сервис на своём VPS, домашнем сервере или защищённом хостинге. "
+              "Для облачного браузера Dot нужен доступный HTTPS-адрес с действительным сертификатом. "
+              "Платный домен не обязателен: подойдёт выделенный HTTPS-поддомен хостинга. "
+              "Потребуются закрытая база данных, шифрование, ключи вне базы, резервные копии, "
+              "вход владельца и возможность отозвать доступ. Паспортные данные не отправляйте в чат или GitHub. "
+              "Сервис должен отдельно реализовать безопасное оформление билетов; произвольное хранилище "
+              "пока нельзя напрямую подключить к этому боту.\n\n"
+              "<b>Запрос для создания собственного хранилища:</b>\n<pre>"
+              + html.escape(own_prompt) + "</pre>")
+    copy_row = []
+    if len(prompt) <= 256:
+        copy_row.append(InlineKeyboardButton(text="Копировать готовое", copy_text=CopyTextButton(text=prompt)))
+    copy_row.append(InlineKeyboardButton(text="Копировать своё", copy_text=CopyTextButton(text=own_prompt)))
+    buttons.append(copy_row)
+    return guide, InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-@router.message(F.text == DOT_CONNECT_BUTTON)
+@router.message(F.text.in_({DOT_CONNECT_BUTTON, "🤖 Подключить Dot в ChatGPT"}))
 @router.message(Command("assistant_guide"))
 async def show_dot_guide(message: Message):
     from bot.handlers.admin import ADMIN_IDS

@@ -573,3 +573,13 @@ def test_comparison_checkout_links_are_https_and_tutu_only():
     assert travel._item_url({"checkout_url": "https://evil.example/", "search_results_url": "https://www.tutu.ru/search"}) == "https://www.tutu.ru/search"
     for value in ("http://tutu.ru/", "https://tutu.ru.evil.example/", "https://evil.example/", "https://tutu.ru/\\@evil.example", "https://tutu.ru/ a"):
         assert travel._item_url({"checkout_url": value}) is None
+
+def test_native_transport_comparison_keeps_all_modes_and_independent_minima():
+    meta={"modes_summary":{"avia":{"count":2,"min_price":500,"min_duration_min":60}}}
+    rich=travel._rich_compare("Москва","Тверь","2026-12-10",[],meta)
+    blocks=rich.model_dump(exclude_none=True)["blocks"]
+    table=next(b for b in blocks if b["type"]=="table")
+    assert table["is_compact"] is True and len(table["cells"])==5
+    assert table["cells"][1][1]["text"]!="—"
+    assert table["cells"][2][1]["text"]=="—"
+    assert "разным рейсам" in str(blocks)

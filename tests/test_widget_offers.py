@@ -97,6 +97,8 @@ def test_archive_keeps_country_code_and_type(tmp_path):
 
 @pytest.mark.asyncio
 async def test_send_to_private_owner_only_and_fallback(monkeypatch):
+    from bot.widgets import browse
+    monkeypatch.setattr(browse,"SECURITY_PAUSE",False)
     monkeypatch.setenv("FLIGHT_BOT_HTML_BUBBLES", "1")
     calls = []
 

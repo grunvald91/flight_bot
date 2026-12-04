@@ -158,10 +158,18 @@ def to_flight_card(row, ctx):
             if arr<=dep or (previous is not None and dep<previous):
                 raise ValueError("Invalid flight chronology")
             previous=arr
-        duration=next((_number(leg.get("duration_min"),10080) for leg in legs
-                       if leg["segments"][0].get("departure_at")==group[0].get("departure_at")
-                       and leg["segments"][-1].get("arrival_at")==group[-1].get("arrival_at")),None)
-        directions.append({"duration_min":duration,"segments":[_segment(s,conditions,ref.get("service_class") if len(raw_segments)==1 else None) for s in group]})
+        # Absolute elapsed time includes connections and handles timezone changes.
+        # Provider duration may represent only flight time.
+        duration=(datetime.fromisoformat(group[-1]["arrival_at"])-datetime.fromisoformat(group[0]["departure_at"])).total_seconds()/60
+        rendered=[_segment(s,conditions,ref.get("service_class") if len(raw_segments)==1 else None) for s in group]
+        for i, segment in enumerate(group):
+            dep=datetime.fromisoformat(segment["departure_at"])
+            arr=datetime.fromisoformat(segment["arrival_at"])
+            rendered[i]["duration_min"]=(arr-dep).total_seconds()/60
+            if i+1<len(group):
+                next_dep=datetime.fromisoformat(group[i+1]["departure_at"])
+                rendered[i]["connection"]["layover_min"]=(next_dep-arr).total_seconds()/60
+        directions.append({"duration_min":duration,"segments":rendered})
     first=datetime.fromisoformat(raw_segments[0]["departure_at"])
     if ctx.departure_day and first.date()!=ctx.departure_day:
         raise ValueError("Departure date mismatch")
@@ -181,3 +189,47 @@ def flight_card_html(row,ctx,mode=None):
     view=build_view(raw,mode=mode)
     return _ENV.get_template("flight_card.html.j2").render(view=view,icons=ICONS,unknown=UNKNOWN,
         warning=SELF_TRANSFER_WARNING,global_self_transfer=raw["global_self_transfer"] and not view.has_self_transfer)
+
+def flight_card_rich(row, ctx, *, detailed=False, context_note=""):
+    """Native Bot API blocks, no external scripts or widget HTML."""
+    from aiogram.types import InputRichMessage
+    raw=to_flight_card(row,ctx)
+    view=build_view(raw)
+    def paragraph(text):
+        return {"type":"paragraph", "text":text}
+    def point(p):
+        time=p.time or UNKNOWN
+        if p.offset:
+            time += f" ({p.offset:+d} дн.)"
+        return (f"{time} · {p.city}" + (f" · {p.place_line}" if p.place_line else "")
+                + (f" · {p.airport}" if p.show_airport else ""))
+    blocks=[paragraph(f"{view.price} {view.currency} · {view.trip_label}"),
+            paragraph(f"{view.pax_total} · {view.price_scope}") ]
+    for d in view.directions:
+        blocks.append(paragraph(f"{d.label} · {d.date_label} · в пути {d.duration}"))
+        blocks.append(paragraph(f"{point(d.first)} → {point(d.last)} · {d.stops_label}"))
+        parts=[]
+        for i, seg in enumerate(d.segments):
+            parts.append(paragraph(f"{seg.flight_label} · {seg.duration}"))
+            parts.append(paragraph(f"{point(seg.dep)} → {point(seg.arr)}"))
+            if i<len(d.connections):
+                c=d.connections[i]
+                parts.append(paragraph(f"Пересадка: {c.city} {c.iata} · {c.layover}"
+                    + (f" · смена аэропорта {c.airport_change}" if c.airport_change else "")
+                    + (" · самостоятельная пересадка" if c.self_transfer else "")))
+        if d.has_self_transfer:
+            blocks.append(paragraph(SELF_TRANSFER_WARNING))
+        blocks.append({"type":"details","summary":"Расписание сегментов","blocks":parts,"is_open":True if detailed else None})
+    if raw["global_self_transfer"] and not view.has_self_transfer:
+        blocks.append(paragraph(SELF_TRANSFER_WARNING+". Конкретный участок не указан поставщиком."))
+    terms=[paragraph(f"{name}: {cond.value}") for name,cond in
+           (("Ручная кладь",view.carry_on),("Багаж",view.baggage),("Возврат",view.refund),
+            ("Обмен",view.exchange),("Класс",view.cabin))]
+    terms.append(paragraph("Пассажиры: "+view.pax_composition))
+    for segment in view.segment_rows:
+        terms.append(paragraph(segment.title+" · "+" · ".join(f"{label}: {cond.value}" for label,cond in segment.items)))
+    blocks.append({"type":"details","summary":"Тариф и багаж","blocks":terms,"is_open":True if detailed else None})
+    blocks.append(paragraph(view.price_note+" Время указано местное."))
+    if context_note:
+        blocks.append(paragraph(context_note))
+    return InputRichMessage(blocks=blocks,skip_entity_detection=True)

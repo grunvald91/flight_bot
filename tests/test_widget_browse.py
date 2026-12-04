@@ -88,6 +88,7 @@ async def test_disabled_widget_never_sends(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_send_has_initial_data_and_privacy_scope(monkeypatch):
+    monkeypatch.setattr(widgets, "SECURITY_PAUSE", False)
     monkeypatch.setenv("FLIGHT_BOT_HTML_BUBBLES", "1")
     requests = []
     async def fake_api(bot, method, params):
@@ -299,6 +300,7 @@ def test_widget_delivery_is_confirmed_by_api_message_widget():
 
 @pytest.mark.asyncio
 async def test_api_ok_without_widget_falls_back_to_legacy(monkeypatch):
+    monkeypatch.setattr(widgets, "SECURITY_PAUSE", False)
     monkeypatch.setenv("FLIGHT_BOT_HTML_BUBBLES", "1")
 
     async def missing_widget(bot, method, params):
@@ -332,3 +334,10 @@ def test_all_native_bubbles_have_lightweight_motion_and_accessible_opt_out():
         assert "prefers-reduced-motion:reduce" in markup, name
         assert "box-shadow:" not in markup, name
         assert "backdrop-filter:" not in markup, name
+
+@pytest.mark.asyncio
+async def test_security_pause_overrides_old_environment(monkeypatch):
+    monkeypatch.setenv("FLIGHT_BOT_HTML_BUBBLES","1")
+    monkeypatch.setattr(widgets,"SECURITY_PAUSE",True)
+    assert widgets.enabled() is False
+    assert await widgets.send_browse_widget(SimpleNamespace(token="unused"),42,"key",example(),False) is False

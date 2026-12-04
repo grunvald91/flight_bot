@@ -26,3 +26,19 @@ def result_page(indexed, page: int, size: int):
     pages = max(1, (total + size - 1) // size)
     page = max(0, min(page, pages - 1))
     return ResultPage(tuple(indexed[page*size:(page+1)*size]), page, pages, total)
+
+def compact_table_block(headers, rows, *, right=()):
+    """Native Bot API table block, with plain text cells and required alignments."""
+    def cell(value, column, header=False):
+        result = {"text": str(value), "align": "right" if column in right else "center",
+                  "valign": "middle"}
+        if header:
+            result["is_header"] = True
+        return result
+    headers = tuple(headers)
+    cells = [[cell(value, column, True) for column, value in enumerate(headers)]]
+    for row in rows:
+        if len(row) != len(headers):
+            raise ValueError("Invalid table row width")
+        cells.append([cell(value, column) for column, value in enumerate(row)])
+    return {"type": "table", "cells": cells, "is_compact": True, "is_striped": True}
