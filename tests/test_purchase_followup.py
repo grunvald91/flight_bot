@@ -125,3 +125,45 @@ async def test_two_workers_claim_only_one_delivery(sessions):
     sent=await asyncio.gather(*(p.send_due_purchase_checks(bot,now=NOW+p.DELAY,sessions=sessions) for _ in range(2)))
     assert sum(sent)==1
     bot.send_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_confirmed_ticket_and_two_reminders(sessions):
+    await p.schedule_purchase_check(42, "avia", FLIGHT, now=NOW, sessions=sessions)
+    row = (await rows(sessions))[0]
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+    await p.send_due_purchase_checks(bot, now=row.due_at, sessions=sessions)
+    assert await p.answer_purchase_check(42, row.token, "yes", now=row.due_at, sessions=sessions)
+    assert len(await p.confirmed_trips(42, sessions=sessions)) == 1
+    assert not await p.confirmed_trips(43, sessions=sessions)
+    assert not await p.remove_confirmed_trip(43, row.token, sessions=sessions)
+    departure = datetime(2027, 1, 3, 5, 30)
+    first = departure - timedelta(hours=24)
+    assert await p.send_due_trip_reminders(bot, now=first-timedelta(seconds=1), sessions=sessions) == 0
+    assert await p.send_due_trip_reminders(bot, now=first, sessions=sessions) == 1
+    assert await p.send_due_trip_reminders(bot, now=first, sessions=sessions) == 0
+    second = departure - timedelta(hours=6)
+    assert await p.send_due_trip_reminders(bot, now=second, sessions=sessions) == 1
+    assert bot.send_message.await_count == 3
+    assert await p.remove_confirmed_trip(42, row.token, sessions=sessions)
+    assert not await p.confirmed_trips(42, sessions=sessions)
+
+
+@pytest.mark.asyncio
+async def test_no_reminders_for_negative_or_missing_timezone(sessions):
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+    for owner, trip, answer in ((42, FLIGHT, "no"), (43, {**FLIGHT, "departure_at": "2027-01-03T08:30:00"}, "yes")):
+        await p.schedule_purchase_check(owner, "avia", trip, now=NOW, sessions=sessions)
+        row = (await rows(sessions))[-1]
+        await p.send_due_purchase_checks(bot, now=row.due_at, sessions=sessions)
+        assert await p.answer_purchase_check(owner, row.token, answer, now=row.due_at, sessions=sessions)
+    assert await p.send_due_trip_reminders(bot, now=datetime(2027, 1, 2, 8), sessions=sessions) == 0
+    assert not await p.confirmed_trips(42, sessions=sessions)
+    assert "часового пояса" in p.confirmed_trip_text((await p.confirmed_trips(43, sessions=sessions))[0].trip)
+
+
+def test_selected_suburban_offer_from_leg_stations():
+    offer = {"legs": [{"from": {"station_name": "А"}, "to": {"station_name": "Б"},
+                        "segments": [{"departure_at": "2027-01-03T08:30:00+03:00", "voyage_no": "6001"}]}]}
+    trip = p.trip_from_offer("etrain", offer)
+    assert trip["mode"] == "etrain" and trip["from"] == "А" and trip["to"] == "Б"
