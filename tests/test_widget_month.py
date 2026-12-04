@@ -109,6 +109,8 @@ async def test_month_queries_allow_private_owner_and_reject_invalid(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_widget_sent_only_to_private_chat_and_real_widget_reply(monkeypatch):
+    from bot.widgets import browse
+    monkeypatch.setattr(browse,"SECURITY_PAUSE",False)
     monkeypatch.setenv("FLIGHT_BOT_HTML_BUBBLES", "1")
     calls = []
 

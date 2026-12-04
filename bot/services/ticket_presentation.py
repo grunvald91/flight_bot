@@ -51,7 +51,11 @@ async def replace_rich(message, rich, keyboard, *, edit=True):
             if edit:
                 await retire(message)
         else:
-            await message.edit_text(rich_message=rich,reply_markup=keyboard)
+            # The bot's default parse mode is HTML; rich blocks have their own
+            # formatting and must not inherit that default.
+            edited = await message.edit_text(rich_message=rich,reply_markup=keyboard,parse_mode=None)
+            if not getattr(edited,"rich_message",None):
+                return False
         return True
     except TelegramBadRequest as exc:
         if "message is not modified" in str(exc).lower():
@@ -73,8 +77,8 @@ async def show_ticket(message, *, row, ctx, index, text, caption, keyboard,
                     if await replace_rich(message,flight_card_rich(row,ctx,detailed=True),keyboard,edit=edit):
                         return message
                 png=await ticket_images.render_html(flight_card_html(row,ctx,mode=flight_mode))
-                if not preview_fits(png):
-                    if await replace_rich(message,flight_card_rich(row,ctx,detailed=flight_mode=="detailed"),keyboard,edit=edit):
+                if not preview_fits(png) and flight_mode!="detailed":
+                    if await replace_rich(message,flight_card_rich(row,ctx),keyboard,edit=edit):
                         return message
             else:
                 card = to_card(row, ctx, index, fetched_at=datetime.now(timezone.utc), provider=provider)

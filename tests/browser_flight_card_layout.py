@@ -57,7 +57,16 @@ def main():
     unknown=deepcopy(multi)
     unknown["legs"][0]["segments"][0].pop("connection")
     unknown["legs"][0]["segments"][1].pop("conditions")
-    cases=[("direct",direct,None),("roundtrip",fixtures["round_trip"](),None),
+    overnight=fixtures["offer"]()
+    segments=overnight["legs"][0]["segments"]
+    day=fixtures["DAY"]
+    segments[0].update({"from":"Минск — Национальный аэропорт Минск (MSQ)","to":"Москва — Внуково (VKO), терм. A",
+                        "departure_at":day+"T18:20:00+03:00","arrival_at":day+"T19:55:00+03:00",
+                        "voyage_no":"DP-968","duration_min":95})
+    segments.append(fixtures["segment"]("Москва — Внуково (VKO), терм. A","Анталья, AYT",
+                    "2027-01-11T11:20:00+03:00","2027-01-11T16:30:00+03:00","DP-839"))
+    overnight["legs"][0]["duration_min"]=405
+    cases=[("direct",direct,None),("overnight",overnight,None),("roundtrip",fixtures["round_trip"](),None),
            ("multi-compact",multi,"compact"),("multi-detail",multi,"detailed"),
            ("wide-price",wide,"compact"),("long-detail",wide,"detailed"),
            ("previous-day",negative,"compact"),("unknown-fare",unknown,"compact")]
@@ -71,7 +80,9 @@ def main():
                 page.evaluate("document.fonts.ready")
                 issues=page.evaluate(AUDIT)
                 assert not issues,(name,issues)
-                if name=="direct":
+                if name in ("direct","overnight"):
+                    if name=="overnight":
+                        assert "15 ч 25 мин" in page.locator(".frame").inner_text()
                     frame=page.locator(".frame").bounding_box()
                     assert frame and frame["height"]*4<=frame["width"]*5,(name,frame)
                 print("PASS layout:",name)

@@ -1010,10 +1010,11 @@ def _tutu_list_card(key, payload, sort_mode, page):
 
 
 def _tutu_rich_list(payload, sort_mode, page):
-    from bot.services.results_controller import result_page
+    from bot.services.results_controller import result_page, compact_table_block
+    from bot.services.flight_card_view import fmt_price
     from bot.utils.formatters import format_time
     view = result_page(list(enumerate(_sort_offers(payload.get("offers") or [], sort_mode))), page, 8)
-    cells = [[{"text": label, "is_header": True, "align":"center", "valign":"middle"} for label in ("№", "Вылет", "Прилёт", "Пер.", "Цена ₽")]]
+    rows = []
     for index, offer in view.items:
         legs = offer.get("legs") or []
         segments = [seg for leg in legs if isinstance(leg, dict)
@@ -1036,22 +1037,45 @@ def _tutu_rich_list(payload, sort_mode, page):
                 pass
         count = _transfer_count(offer)
         stops = str(count) if count < 10**9 else "—"
-        price = f"{math.ceil(float(offer['price']['amount'])):,}".replace(",", " ")
-        cells.append([{"text": str(value), "align":"right" if column==4 else "center", "valign":"middle"} for column,value in enumerate((index+1, dep_label, arr_label, stops, price))])
+        price = fmt_price(offer["price"]["amount"])
+        rows.append((index+1, dep_label, arr_label, stops, price))
     meta = payload.get("meta") or {}
     title = f"Все рейсы · {meta.get('departure_date') or ''} · {view.total} вар."
     party = meta.get("party")
     if party:
         title += f" · {sum(party.values())} пасс."
-    return InputRichMessage(blocks=[
-        {"type":"paragraph", "text":title},
-        {"type":"table", "cells":cells, "is_compact":True, "is_striped":True},
-        {"type":"paragraph", "text":"Выберите номер рейса. Цена на момент поиска; проверьте перед оплатой."},
-    ], skip_entity_detection=True)
+    if meta.get("return_date"):
+        title += f" · обратно {meta['return_date']}"
+    blocks=[{"type":"paragraph", "text":title},
+            compact_table_block(("№", "Вылет", "Прилёт", "Пер.", "Цена ₽"), rows, right=(4,))]
+    if not rows:
+        blocks=[blocks[0], {"type":"paragraph", "text":"Варианты не найдены."}]
+    if meta.get("return_date"):
+        blocks.append({"type":"paragraph", "text":"Время указано для перелёта туда, пересадки и цена — за весь маршрут."})
+    if _nearby_rows(meta):
+        blocks.append({"type":"paragraph", "text":"Соседние даты: ориентировочные цены Aviasales за 1 взрослого; — нет данных."})
+    blocks.append({"type":"paragraph", "text":"Выберите номер рейса. Время местное. Проверьте цену перед оплатой."})
+    return InputRichMessage(blocks=blocks, skip_entity_detection=True)
 
 
 @router.callback_query(F.data.startswith("tutulist:"))
 async def cb_tutu_list(callback: CallbackQuery):
+    message=callback.message
+    if not message:
+        await callback.answer("Карточка недоступна.",show_alert=True)
+        return
+    lock=(message.chat.id,getattr(message,"message_id",None))
+    if lock in _active_carousel_updates:
+        await callback.answer("Карточка обновляется.")
+        return
+    _active_carousel_updates.add(lock)
+    try:
+        await _cb_tutu_list_locked(callback)
+    finally:
+        _active_carousel_updates.discard(lock)
+
+
+async def _cb_tutu_list_locked(callback: CallbackQuery):
     parts = (callback.data or "").split(":")
     if len(parts)!=4 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",parts[1]) or parts[2] not in ("price","stops","time") or not re.fullmatch(r"[0-9]{1,4}",parts[3]):
         await callback.answer("Некорректная страница.", show_alert=True)

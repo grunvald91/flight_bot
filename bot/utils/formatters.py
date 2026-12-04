@@ -40,7 +40,7 @@ def format_date_full(date_str: str | None) -> str:
 
 def format_time(date_str: str | None) -> str:
     """2026-03-15T08:30:00 -> '08:30'"""
-    if not date_str:
+    if not isinstance(date_str, str) or not date_str:
         return ""
     try:
         if "T" in date_str:

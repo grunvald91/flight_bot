@@ -442,3 +442,26 @@ def test_native_rich_details_keep_connections_and_fare():
     serialized=rich.model_dump_json()
     assert "DP-SECOND" in serialized and "DP-BACK" in serialized and "1 ч 30 мин" in serialized
     assert "NEVER_RENDER" not in serialized and "not-visible" not in serialized
+
+@pytest.mark.asyncio
+async def test_rich_edit_does_not_inherit_html_and_requires_confirmed_response():
+    from unittest.mock import AsyncMock
+    from bot.services.ticket_presentation import replace_rich
+    from bot.services.flight_card_integration import flight_card_rich
+    rich=flight_card_rich(offer(),CTX)
+    msg=SimpleNamespace(photo=None,edit_text=AsyncMock(return_value=SimpleNamespace(rich_message=None)))
+    assert not await replace_rich(msg,rich,None)
+    assert msg.edit_text.await_args.kwargs["parse_mode"] is None
+    msg.edit_text.return_value=SimpleNamespace(rich_message=rich)
+    assert await replace_rich(msg,rich,None)
+
+
+def test_native_table_preserves_exact_price_and_roundtrip_scope():
+    from bot.handlers import tutu
+    rich=tutu._tutu_rich_list({"offers":[round_trip()],"meta":{"departure_date":DAY,"return_date":RETURN}},"time",0)
+    blocks=rich.model_dump(exclude_none=True)["blocks"]
+    assert blocks[1]["cells"][1][4]["text"]=="3\u00a0689,97"
+    assert "обратно" in blocks[0]["text"]
+    assert any("за весь маршрут" in b.get("text","") for b in blocks if b["type"]=="paragraph")
+    from bot.utils.formatters import format_time
+    assert format_time(123)==""

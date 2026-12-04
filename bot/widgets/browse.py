@@ -29,8 +29,13 @@ MAX_PAGE = 999
 _TEMPLATE = Path(__file__).with_name("browse.html")
 
 
+# Temporary security pause: do not activate from an old deployment environment.
+# Re-enable only as a separate reviewed release.
+SECURITY_PAUSE = True
+
+
 def enabled() -> bool:
-    return os.getenv("FLIGHT_BOT_HTML_BUBBLES", "0") == "1"
+    return not SECURITY_PAUSE and os.getenv("FLIGHT_BOT_HTML_BUBBLES", "0") == "1"
 
 
 def _encode(obj: dict) -> str:

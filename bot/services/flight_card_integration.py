@@ -201,9 +201,10 @@ def flight_card_rich(row, ctx, *, detailed=False):
         time=p.time or UNKNOWN
         if p.offset:
             time += f" ({p.offset:+d} дн.)"
-        return f"{time} · {p.city}" + (f" · {p.place_line}" if p.place_line else "")
+        return (f"{time} · {p.city}" + (f" · {p.place_line}" if p.place_line else "")
+                + (f" · {p.airport}" if p.show_airport else ""))
     blocks=[paragraph(f"{view.price} {view.currency} · {view.trip_label}"),
-            paragraph(f"{view.pax_total} · {view.price_scope}")]
+            paragraph(f"{view.pax_total} · {view.price_scope}") ]
     for d in view.directions:
         blocks.append(paragraph(f"{d.label} · {d.date_label} · в пути {d.duration}"))
         blocks.append(paragraph(f"{point(d.first)} → {point(d.last)} · {d.stops_label}"))
@@ -224,6 +225,7 @@ def flight_card_rich(row, ctx, *, detailed=False):
     terms=[paragraph(f"{name}: {cond.value}") for name,cond in
            (("Ручная кладь",view.carry_on),("Багаж",view.baggage),("Возврат",view.refund),
             ("Обмен",view.exchange),("Класс",view.cabin))]
+    terms.append(paragraph("Пассажиры: "+view.pax_composition))
     for segment in view.segment_rows:
         terms.append(paragraph(segment.title+" · "+" · ".join(f"{label}: {cond.value}" for label,cond in segment.items)))
     blocks.append({"type":"details","summary":"Тариф и багаж","blocks":terms,"is_open":True if detailed else None})
