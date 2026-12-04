@@ -231,6 +231,7 @@ DOT_CONNECT_BUTTON = "🤖 Подключить Dot в ChatGPT"
 def more_menu_keyboard(user_id: int | None = None) -> ReplyKeyboardMarkup:
     rows = [
         ["👤 Пассажиры", "🔔 Мои оповещения"],
+        ["🎫 Мои билеты"],
         ["⭐ Избранное", "📜 История поиска"],
         ["🏨 Найти отель", "🧳 Рассчитать поездку"],
         ["⚙️ Настройки", "📖 Помощь"],
