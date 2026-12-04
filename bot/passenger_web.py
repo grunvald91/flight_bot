@@ -1275,10 +1275,6 @@ async def assistant_owner_confirm(data: AssistantOwnerConfirm, request: Request)
     # persisted result, after rechecking the same owner/browser binding.
     receipt = await _assistant_owner_session(request, data.quote_id, allow_receipt=True)
     payment = _assistant_payment(receipt)
-    if "pay_url" in payment:
-        from bot.services.purchase_followup import safe_schedule
-        payload=receipt["payload"]
-        await safe_schedule(receipt["telegram_id"],payload.get("product") or payload.get("product_type") or "avia",payload.get("offer_summary"))
     return {
         "ok": True, "state": "ready" if "pay_url" in payment else "unavailable", **payment,
     }
@@ -1331,10 +1327,6 @@ async def api_exchange(data: SessionExchange, response: Response, request: Reque
     )
     if not context:
         raise HTTPException(401, "Ссылка устарела, уже использована или принадлежит другому пользователю")
-    if context.get("purpose")=="booking":
-        from bot.services.purchase_followup import safe_schedule
-        payload=context.get("payload") or {}
-        await safe_schedule(identity.user_id,payload.get("product") or payload.get("product_type") or "avia",payload.get("offer_summary"))
     response.set_cookie(
         COOKIE_NAME,
         raw_session,
@@ -1711,7 +1703,6 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
             safe_result, owner_id=session["telegram_id"], purpose="checkout-result"
         )
         await finish_booking(session["launch_id"], "SUCCEEDED", encrypted)
-        return safe_result
     except CheckoutNotSent:
         await finish_booking(session["launch_id"], "FAILED_DEFINITE")
         logger.warning("Booking not sent; launch_id=%s", session["launch_id"])
@@ -1723,6 +1714,16 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
             502,
             "Не удалось однозначно определить результат Туту. Повтор заблокирован, чтобы не создать дубль. Проверьте email и обратитесь в поддержку.",
         ) from None
+    # Provider success is already durable. A follow-up failure must never
+    # change the checkout outcome or trigger another registration.
+    from bot.services.purchase_followup import safe_schedule
+    payload = session["payload"]
+    await safe_schedule(
+        session["telegram_id"],
+        payload.get("product") or payload.get("product_type") or "avia",
+        snapshot.get("summary"),
+    )
+    return safe_result
 
 
 if __name__ == "__main__":
