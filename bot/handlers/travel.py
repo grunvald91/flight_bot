@@ -1222,6 +1222,9 @@ async def _ground_site_link(callback,data,item):
     party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
     note=" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы." if data["meta"]["mode"]=="bus" and party.get("children",0)>0 else ""
     await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места и итоговую цену. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
+    if data["meta"]["mode"]!="etrain":
+        from bot.services.purchase_followup import from_callback, trip_from_offer
+        await from_callback(callback,data["meta"]["mode"],trip_from_offer(data["meta"]["mode"],item,data["meta"]))
 
 
 @router.callback_query(F.data.startswith("groundsite:"))
