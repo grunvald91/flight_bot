@@ -5,6 +5,7 @@
 хранится в callback_data, поэтому кнопки работают и после перезапуска бота. Последний выбор
 переключателя запоминается за пользователем (bot/services/search_prefs.py) и общий с «Дешёвые за границу».
 """
+import asyncio
 import html
 import logging
 import math
@@ -16,7 +17,7 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, DisabledButton, InlineKeyboardButton, InlineKeyboardMarkup, InputRichMessage, Message
 
 from bot.keyboards.common_kb import search_input_keyboard, watch_price_button
 from bot.services.aviasales_api import aviasales_api
@@ -25,6 +26,8 @@ from bot.services.countries import country_label, resolve_country
 from bot.services.country_search import search_cheapest_to_country
 from bot.services.discovery_archive import discovery_archive
 from bot.services.price_calendar import daily_fares, ranked_days
+from bot.services.results_controller import compact_table_block
+from bot.services.ticket_presentation import replace_rich, replace_text
 from bot.services.search_prefs import load_direct_only, save_direct_only
 from bot.states.search import MonthSearchStates
 from bot.utils.formatters import format_date_short, format_price, format_time, format_transfers
@@ -110,7 +113,12 @@ async def month_destination(message: Message, state: FSMContext):
     chat_id = getattr(getattr(message, "chat", None), "id", None)
     if message.from_user and type(chat_id) is int and message.from_user.id == chat_id:
         try:
-            tickets = await _load_tickets(origin, destination, False)
+            # Independent direct inventory: do not infer it from cheapest connecting fares.
+            all_rows, direct_rows = await asyncio.gather(
+                _load_tickets(origin, destination, False),
+                _load_tickets(origin, destination, True),
+            )
+            tickets = all_rows + direct_rows
             key = secrets.token_urlsafe(10)
             payload = {
                 "options": tickets,
@@ -121,8 +129,7 @@ async def month_destination(message: Message, state: FSMContext):
                          "start": date.today().isoformat(), "days": WINDOW_DAYS},
             }
             discovery_archive.put_month(key, payload)
-            text, keyboard = _calendar_view(key, payload, direct_only, "cal", 0)
-            await progress.edit_text(text, reply_markup=keyboard, disable_web_page_preview=True)
+            await _display_calendar(progress, key, payload, direct_only, "rank", 0)
             return
         except Exception:
             logger.exception("Month calendar unavailable; retaining classic results")
@@ -221,7 +228,7 @@ async def _load_tickets(origin: str, destination: str, direct_only: bool) -> lis
         return await search_cheapest_to_country(
             origin, destination, days=WINDOW_DAYS, direct_only=direct_only,
         )
-    tickets = await aviasales_api.search_cheapest_in_window(origin, destination, days=WINDOW_DAYS)
+    tickets = await aviasales_api.search_cheapest_in_window(origin, destination, days=WINDOW_DAYS, direct_only=direct_only)
     if direct_only:
         tickets = [t for t in tickets if t.get("transfers") == 0]
     return tickets
@@ -329,48 +336,88 @@ def _calendar_data(payload, direct):
             for day, cities in fares.items() if day >= date.today()}
 
 
-def _calendar_view(key, payload, direct, mode, page):
-    meta = payload["meta"]
+def _calendar_page(payload, direct, mode, page):
     fares = _calendar_data(payload, direct)
     days = list(fares) if mode == "cal" else ranked_days(fares)
     size = 15 if mode == "cal" else 10
-    pages = max(1, (len(days) + size - 1) // size)
-    page = max(0, min(page, pages - 1))
+    pages = max(1, (len(days)+size-1)//size)
+    page = max(0,min(page,pages-1))
+    return fares, days[page*size:(page+1)*size], page, pages
+
+
+def _calendar_view(key, payload, direct, mode, page):
+    meta = payload["meta"]
+    fares, days, page, pages = _calendar_page(payload,direct,mode,page)
     prefix = f"mc:{key}:{int(direct)}"
-    best = ranked_days(fares)
-    header = (f"<b>📅 {html.escape(meta['origin_name'])} → {html.escape(meta['target_name'])}</b>\n"
-              "Цены ориентировочные, за одного взрослого.\n"
-              "— нет данных о цене, не означает отсутствие рейсов.")
-    if best:
-        day = best[0]
-        header += f"\n\n<b>От {format_price(math.ceil(min(fares[day].values())))} · {day:%d.%m}</b>"
-    else:
-        header += "\n\nНет найденных цен для этого фильтра."
+    title = f"{meta['origin_name']} → {meta['target_name']}"
+    header = f"<b>{html.escape(title)}</b>\n"
+    header += ("Только прямые" if direct else "Все рейсы") + f" · {'По датам' if mode=='cal' else 'По цене'} · {len(ranked_days(fares))}/{len(fares)} дат с ценой"
+    lines = []
     buttons = []
-    for day in days[page*size:(page+1)*size]:
+    for day in days:
         cities = fares[day]
-        price = format_price(math.ceil(min(cities.values()))) if cities else "—"
-        action = f"{prefix}:day:{day.isoformat()}" if cities or not _is_country(meta["destination"]) else "mo:noop"
-        buttons.append(InlineKeyboardButton(text=f"{day:%d.%m} · {price}", callback_data=action))
-    width = 3 if mode == "cal" else 1
-    rows = [buttons[i:i+width] for i in range(0, len(buttons), width)]
-    nav = []
-    if page:
-        nav.append(InlineKeyboardButton(text="◀", callback_data=f"{prefix}:{mode}:{page-1}"))
-    nav.append(InlineKeyboardButton(text=f"{page+1}/{pages}", callback_data="mo:noop"))
-    if page+1 < pages:
-        nav.append(InlineKeyboardButton(text="▶", callback_data=f"{prefix}:{mode}:{page+1}"))
-    rows.append(nav)
+        if cities:
+            cheapest=min(cities,key=lambda city:(cities[city],city))
+            price=format_price(math.ceil(cities[cheapest])).replace("руб.","₽")
+            city = " · "+html.escape(city_resolver.get_city_name(cheapest)) if _is_country(meta["destination"]) else ""
+            lines.append(f"{day:%d.%m} · <b>≈{price}</b>{city}")
+        elif mode=="cal":
+            lines.append(f"{day:%d.%m} · —")
+        action = f"{prefix}:day:{day.isoformat()}"
+        buttons.append(InlineKeyboardButton(text=f"{day:%d.%m}",style="success" if cities else None,callback_data=action))
+    if not lines:
+        lines.append("Нет найденных цен. Откройте календарь для проверки даты.")
+    text=header+"\n\n"+"\n".join(lines)+"\n\n<i>Цены ориентировочные, за 1 взрослого. — нет данных, не отсутствие рейсов.</i>"
+    width=5
+    rows=[buttons[i:i+width] for i in range(0,len(buttons),width)]
+    if pages>1:
+        rows.append([
+            InlineKeyboardButton(text="‹",**({"callback_data":f"{prefix}:{mode}:{page-1}"} if page else {"disabled":DisabledButton()})),
+            InlineKeyboardButton(text=f"{page+1}/{pages}",disabled=DisabledButton()),
+            InlineKeyboardButton(text="›",**({"callback_data":f"{prefix}:{mode}:{page+1}"} if page+1<pages else {"disabled":DisabledButton()})),
+        ])
     rows.append([
-        InlineKeyboardButton(text="По цене" if mode == "cal" else "Календарь",
-                             callback_data=f"{prefix}:{'rank' if mode == 'cal' else 'cal'}:0"),
-        InlineKeyboardButton(text="Прямые ✓" if direct else "Без пересадок",
-                             callback_data=f"{prefix}:toggle:{mode}"),
+        InlineKeyboardButton(text="По цене" if mode=="cal" else "Календарь",callback_data=f"{prefix}:{'rank' if mode=='cal' else 'cal'}:0"),
+        InlineKeyboardButton(text="Прямые" if direct else "Без пересадок",style="primary" if direct else None,callback_data=f"{prefix}:toggle:{mode}"),
     ])
+    more=[InlineKeyboardButton(text="Другой маршрут",callback_data="menu:month")]
     if not _is_country(meta["destination"]):
-        rows.append([watch_price_button(meta["origin"], meta["destination"], label="🔔 Следить за ценой · 30 дней")])
-    rows.append([InlineKeyboardButton(text="Другое направление", callback_data="menu:month")])
-    return header, InlineKeyboardMarkup(inline_keyboard=rows)
+        more.insert(0,watch_price_button(meta["origin"],meta["destination"],label="🔔 Следить"))
+    rows.append(more)
+    return text,InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _calendar_rich(payload,direct,mode,page):
+    meta=payload["meta"]
+    fares, days, page, pages=_calendar_page(payload,direct,mode,page)
+    blocks=[{"type":"paragraph","text":f"{meta['origin_name']} → {meta['target_name']}"},
+            {"type":"paragraph","text":f"{'Только прямые' if direct else 'Все рейсы'} · {len(ranked_days(fares))}/{len(fares)} дат с ценой · {page+1}/{pages}"}]
+    rows=[]
+    for day in days:
+        cities=fares[day]
+        city=min(cities,key=lambda code:(cities[code],code)) if cities else None
+        row=[day.strftime("%d.%m"),"≈"+format_price(math.ceil(cities[city])).replace("руб.","").strip() if city else "—"]
+        if _is_country(meta["destination"]):
+            row.insert(1,city_resolver.get_city_name(city) if city else "—")
+        rows.append(row)
+    if rows:
+        country=_is_country(meta["destination"])
+        blocks.append(compact_table_block(("Дата","Город","Цена ₽") if country else ("Дата","Цена ₽"),rows,right=(2 if country else 1,)))
+    else:
+        blocks.append({"type":"paragraph","text":"Нет найденных цен. Откройте календарь для проверки даты."})
+    blocks.append({"type":"paragraph","text":"Цены ориентировочные, за 1 взрослого. — нет данных, не отсутствие рейсов."})
+    return InputRichMessage(blocks=blocks,skip_entity_detection=True)
+
+
+async def _display_calendar(message,key,payload,direct,mode,page):
+    text,keyboard=_calendar_view(key,payload,direct,mode,page)
+    if isinstance(message,Message):
+        try:
+            if await replace_rich(message,_calendar_rich(payload,direct,mode,page),keyboard):
+                return
+        except (ValueError,TypeError,KeyError,AttributeError):
+            logger.warning("Native calendar unavailable")
+    await replace_text(message,text,reply_markup=keyboard,disable_web_page_preview=True)
 
 
 def _calendar_cities(key, direct, day, cities, page):
@@ -415,11 +462,15 @@ async def cb_month_calendar(callback: CallbackQuery, state: FSMContext):
     direct = raw_direct == "1"
     try:
         if action in ("cal", "rank") and not extra and _PAGE_RE.fullmatch(arg):
-            text, keyboard = _calendar_view(key, payload, direct, action, int(arg))
+            await callback.answer()
+            await _display_calendar(message,key,payload,direct,action,int(arg))
+            return
         elif action == "toggle" and not extra and arg in ("cal", "rank"):
             direct = not direct
-            text, keyboard = _calendar_view(key, payload, direct, arg, 0)
             await save_direct_only(callback.from_user, direct)
+            await callback.answer()
+            await _display_calendar(message,key,payload,direct,arg,0)
+            return
         elif action in ("day", "city", "cities"):
             day = date.fromisoformat(arg)
             fares = _calendar_data(payload, direct)
@@ -430,6 +481,15 @@ async def cb_month_calendar(callback: CallbackQuery, state: FSMContext):
                 text, keyboard = _calendar_cities(key, direct, day, cities, int(extra[0]))
             elif action == "day" and not extra and _is_country(meta["destination"]) and cities:
                 text, keyboard = _calendar_cities(key, direct, day, cities, 0)
+            elif action == "day" and not extra and _is_country(meta["destination"]):
+                # No cached fare: allow an exact-date search for foreign destinations.
+                if city_resolver.get_country_code(meta["origin"]) == meta["destination"]:
+                    await callback.answer("Нет цены на эту дату. Укажите город в новом поиске.",show_alert=True)
+                    return
+                from bot.handlers.browse import _run_browse
+                await callback.answer()
+                await _run_browse(message,meta["origin"],day.isoformat(),owner_id=callback.from_user.id,country=meta["destination"])
+                return
             elif ((action == "day" and not extra and not _is_country(meta["destination"]))
                   or (action == "city" and len(extra) == 1 and extra[0] in cities and _is_country(meta["destination"]))):
                 city = extra[0] if action == "city" else meta["destination"]
@@ -448,7 +508,7 @@ async def cb_month_calendar(callback: CallbackQuery, state: FSMContext):
         return
     await callback.answer()
     try:
-        await message.edit_text(text, reply_markup=keyboard, disable_web_page_preview=True)
+        await replace_text(message,text,reply_markup=keyboard,disable_web_page_preview=True)
     except TelegramBadRequest as exc:
         if "message is not modified" not in str(exc):
             raise

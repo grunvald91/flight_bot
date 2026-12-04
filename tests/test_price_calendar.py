@@ -36,9 +36,9 @@ def test_calendar_and_ranked_view_use_same_snapshot():
     text, kb = month._calendar_view("calendar123",data,False,"cal",0)
     assert "ориентировочные" in text
     assert "1 234" in text
-    assert sum(b.callback_data.startswith("mc:calendar123:0:day:") for row in kb.inline_keyboard for b in row) == 15
+    assert sum((b.callback_data or "").startswith("mc:calendar123:0:day:") for row in kb.inline_keyboard for b in row) == 15
     _, rank = month._calendar_view("calendar123",data,False,"rank",0)
-    assert sum(b.callback_data.startswith("mc:calendar123:0:day:") for row in rank.inline_keyboard for b in row) == 1
+    assert sum((b.callback_data or "").startswith("mc:calendar123:0:day:") for row in rank.inline_keyboard for b in row) == 1
 
 @pytest.mark.asyncio
 async def test_selected_date_opens_party_flow_without_search(monkeypatch):
@@ -57,3 +57,16 @@ async def test_selected_date_opens_party_flow_without_search(monkeypatch):
     start.reset_mock()
     await month.cb_month_calendar(cb,state)
     start.assert_not_awaited()
+
+def test_sparse_month_shows_known_dates_first_and_all_dates_remain_selectable():
+    data=payload()
+    text,markup=month._calendar_view("calendar123",data,True,"rank",0)
+    assert "1/30 дат с ценой" in text and "1 234" in text
+    assert len(markup.inline_keyboard)==3
+    assert len(markup.inline_keyboard[0])==1
+    text,markup=month._calendar_view("calendar123",data,True,"cal",0)
+    assert len(markup.inline_keyboard)<=6
+    assert len(markup.inline_keyboard[0])==5
+    assert all("₽" not in b.text for row in markup.inline_keyboard for b in row)
+    native=month._calendar_rich(data,True,"rank",0).model_dump(exclude_none=True)
+    assert native["blocks"][2]["type"]=="table"

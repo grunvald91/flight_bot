@@ -60,7 +60,7 @@ async def search_cheapest_to_country(
         async with semaphore:
             try:
                 tickets = await aviasales_api.search_cheapest_in_window(
-                    origin, destination, start_date=start, days=days,
+                    origin, destination, start_date=start, days=days, direct_only=direct_only,
                 )
             except Exception:
                 logger.exception("country search %s-%s failed", origin, destination)

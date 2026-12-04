@@ -563,6 +563,8 @@ class AviasalesAPI:
         destination: str,
         start_date=None,
         days: int = 30,
+        *,
+        direct_only: bool = False,
     ) -> list[dict]:
         """
         Все найденные билеты по направлению на ближайшие `days` дней (по умолчанию месяц),
@@ -587,7 +589,7 @@ class AviasalesAPI:
         tasks = [
             self.search_prices_for_dates(
                 origin=origin, destination=destination, depart_date=month,
-                one_way=True, direct=False, limit=1000, unique=False, sorting="price",
+                one_way=True, direct=direct_only, limit=1000, unique=False, sorting="price",
             )
             for month in months
         ]
@@ -617,6 +619,8 @@ class AviasalesAPI:
                 t.setdefault("destination", destination)
                 # Unknown change count must not be advertised as nonstop.
                 t.setdefault("transfers", None)
+                if direct_only and (type(t["transfers"]) is not int or t["transfers"] != 0):
+                    continue
                 if not t.get("price"):
                     continue
                 key = (t["price"], dep[:16], t.get("airline", ""), t["transfers"])

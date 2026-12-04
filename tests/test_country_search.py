@@ -73,7 +73,7 @@ class _Api:
         self.month_calls.append((origin, month_, direct))
         return [{"destination": d} for d in self.month_rows]
 
-    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30):
+    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30, *, direct_only=False):
         self.window_calls.append(destination)
         if destination in self.fail_for:
             raise RuntimeError("boom")
@@ -307,7 +307,7 @@ async def test_browse_with_a_country_lists_only_that_country(monkeypatch):
     archive, message = await _run(monkeypatch, "TR")
 
     text, _ = message.edits[0]
-    assert "⚡ Турция" in text
+    assert "Турция" in text and "Сочи" in text
     assert "Анталья" in text and "Стамбул" in text and "Ереван" not in text
     saved = next(iter(archive.saved.values()))
     assert [o["destination"] for o in saved["options"]] == ["AYT", "IST"]
@@ -319,7 +319,7 @@ async def test_browse_without_a_country_lists_everything(monkeypatch):
     _, message = await _run(monkeypatch, None)
 
     text, _ = message.edits[0]
-    assert "Зарубежные направления" in text and "Ереван" in text
+    assert "За границу" in text and "Ереван" in text
 
 
 @pytest.mark.asyncio

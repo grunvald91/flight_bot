@@ -64,7 +64,7 @@ def test_deep_discovery_keyboard_has_entry_button():
     assert any(button.callback_data == "entry:TR" for button in buttons)
 
 
-def test_fast_browse_list_shows_entry_button_for_each_destination():
+def test_fast_browse_details_show_entry_button_for_each_destination():
     payload = {
         "options": [
             {
@@ -97,8 +97,10 @@ def test_fast_browse_list_shows_entry_button_for_each_destination():
         if button.callback_data
     ]
 
-    assert "entry:TR" in callbacks
-    assert "entry:AM" in callbacks
+    assert not any(c.startswith("entry:") for c in callbacks)
+    for i,code in enumerate(("TR","AM")):
+        detail=browse._selected_keyboard("abc",i,payload["options"][i],"2026-10-03")
+        assert any(b.callback_data==f"entry:{code}" for row in detail.inline_keyboard for b in row)
     assert "brsel:abc:0:0" in callbacks
     assert "brsel:abc:1:0" in callbacks
 
@@ -181,8 +183,10 @@ def test_fast_browse_archive_keeps_entry_buttons_after_paging(tmp_path):
         for button in row
         if button.callback_data
     ]
-    assert "entry:TR" in callbacks
-    assert "entry:KZ" in callbacks
+    assert not any(c.startswith("entry:") for c in callbacks)
+    for i,code in enumerate(("TR","KZ")):
+        detail=browse._selected_keyboard("paging-test",i,restored["options"][i],"2026-10-03")
+        assert any(b.callback_data==f"entry:{code}" for row in detail.inline_keyboard for b in row)
 
 
 def test_entry_card_date_is_human_readable():

@@ -46,6 +46,7 @@ on:
       - "bot/services/unified_search.py"
       - "bot/services/search_orchestrator.py"
       - "bot/services/price_calendar.py"
+      - "bot/services/country_search.py"
       - "bot/services/results_controller.py"
       - "bot/services/ticket_card.py"
       - "bot/services/flight_card_integration.py"

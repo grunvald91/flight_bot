@@ -1349,8 +1349,8 @@ async def start_party_search(message,state,mode,origin,destination,day,owner,*,e
     await state.set_state(PartySearchStates.choosing_party)
     text,markup=_party_card(await state.get_data())
     if edit:
-        await message.edit_text(text,reply_markup=markup)
-        card=message
+        from bot.services.ticket_presentation import replace_text
+        card=await replace_text(message,text,reply_markup=markup)
     else: card=await message.answer(text,reply_markup=markup)
     await state.update_data(party_message_id=getattr(card,"message_id",None))
 
