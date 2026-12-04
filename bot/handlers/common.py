@@ -589,7 +589,7 @@ async def purchase_check_answer(callback: CallbackQuery):
         await callback.answer("Ответ уже сохранён или опрос устарел.",show_alert=True)
         return
     await callback.answer("Ответ сохранён.")
-    text=("✅ Спасибо! Поездка отмечена как купленная по вашему подтверждению."
+    text=("✅ Спасибо! Поездка сохранена в «Ещё» → «Мои билеты». Напоминания будут отправлены за 24 и 6 часов, если время и часовой пояс известны."
           if parts[2]=="yes" else "Спасибо! Поездка не добавлена в список купленных.")
     try:
         original=callback.message.text or ""
@@ -600,3 +600,41 @@ async def purchase_check_answer(callback: CallbackQuery):
             await callback.message.edit_reply_markup(reply_markup=None)
         except Exception:
             pass
+
+
+async def _my_tickets_content(owner):
+    from bot.services.purchase_followup import confirmed_trips, confirmed_trip_text
+    trips = await confirmed_trips(owner)
+    if not trips:
+        return "🎫 Мои билеты\n\nЗдесь будут поездки, покупку которых вы подтвердили.", None
+    lines = ["🎫 Мои билеты · последние 10", "Покупка подтверждена вами, не платёжной системой."]
+    rows = []
+    for i, trip in enumerate(trips, 1):
+        lines.append(f"{i}. {confirmed_trip_text(trip.trip)}")
+        rows.append([InlineKeyboardButton(text=f"Удалить поездку {i}", callback_data=f"pticket:{trip.token}")])
+    return "\n\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@router.message(F.text == "🎫 Мои билеты")
+async def persistent_my_tickets(message: Message, state: FSMContext):
+    owner = _private_telegram_id(message)
+    if owner is None:
+        return
+    await state.clear()
+    text, markup = await _my_tickets_content(owner)
+    await message.answer(text, reply_markup=markup, parse_mode=None)
+
+
+@router.callback_query(F.data.startswith("pticket:"))
+async def remove_my_ticket(callback: CallbackQuery):
+    from bot.services.purchase_followup import remove_confirmed_trip
+    if not _own_private_callback(callback):
+        await callback.answer("Недоступно.", show_alert=True)
+        return
+    token = (callback.data or "").split(":", 1)[-1]
+    if not await remove_confirmed_trip(callback.from_user.id, token):
+        await callback.answer("Поездка уже удалена или недоступна.", show_alert=True)
+        return
+    await callback.answer("Поездка и её напоминания удалены.")
+    text, markup = await _my_tickets_content(callback.from_user.id)
+    await callback.message.edit_text(text, reply_markup=markup, parse_mode=None)
