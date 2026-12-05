@@ -73,7 +73,7 @@ class _Api:
         self.month_calls.append((origin, month_, direct))
         return [{"destination": d} for d in self.month_rows]
 
-    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30):
+    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30, *, direct_only=False, strict=False):
         self.window_calls.append(destination)
         if destination in self.fail_for:
             raise RuntimeError("boom")
@@ -307,7 +307,7 @@ async def test_browse_with_a_country_lists_only_that_country(monkeypatch):
     archive, message = await _run(monkeypatch, "TR")
 
     text, _ = message.edits[0]
-    assert "⚡ Турция" in text
+    assert "Турция" in text and "Сочи" in text
     assert "Анталья" in text and "Стамбул" in text and "Ереван" not in text
     saved = next(iter(archive.saved.values()))
     assert [o["destination"] for o in saved["options"]] == ["AYT", "IST"]
@@ -319,7 +319,7 @@ async def test_browse_without_a_country_lists_everything(monkeypatch):
     _, message = await _run(monkeypatch, None)
 
     text, _ = message.edits[0]
-    assert "Зарубежные направления" in text and "Ереван" in text
+    assert "За границу" in text and "Ереван" in text
 
 
 @pytest.mark.asyncio
@@ -344,3 +344,19 @@ def test_colloquial_country_names(monkeypatch, text, code):
     )
 
     assert countries.resolve_country(text) == code
+
+@pytest.mark.asyncio
+async def test_strict_country_rejects_incomplete_city_inventory(monkeypatch):
+    api=_Api(["IST","AYT"],{"IST":[_t(7000)]},fail_for=["AYT"])
+    monkeypatch.setattr(country_search,"aviasales_api",api)
+    with pytest.raises(RuntimeError,match="Country price search incomplete"):
+        await country_search.search_cheapest_to_country("AER","TR",strict=True)
+
+@pytest.mark.asyncio
+async def test_partial_country_keeps_successful_city_prices(monkeypatch):
+    from bot.services.aviasales_api import IncompleteMonthResult
+    api=_Api(["IST","AYT"],{"IST":[_t(7000)]},fail_for=["AYT"])
+    monkeypatch.setattr(country_search,"aviasales_api",api)
+    with pytest.raises(IncompleteMonthResult) as caught:
+        await country_search.search_cheapest_to_country("AER","TR",strict=True)
+    assert [(row["destination"],row["price"]) for row in caught.value.rows]==[("IST",7000)]

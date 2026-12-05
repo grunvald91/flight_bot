@@ -452,7 +452,7 @@ def _load_result(key):
 
 
 async def _do_search(message: Message, origin: str, destination: str, depart_date: str | None,
-                     *, owner_id=None, replace=False, prefer_tutu=False, party=None):
+                     *, owner_id=None, replace=False, prefer_tutu=False, party=None, direct_only=False):
     """One result message, regardless of how many fares were found."""
     owner_id = owner_id or message.from_user.id
     if not _IATA.fullmatch(origin) or not _IATA.fullmatch(destination) or origin == destination:
@@ -471,8 +471,9 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
         from bot.handlers.tutu import _run_tutu_search
         try:
             if await _run_tutu_search(message, origin, destination, depart_date,
-                                      owner_id=owner_id, compare_url=not group,
-                                      progress_message=status, **({"party":party} if party is not None else {})):
+                                      owner_id=owner_id, compare_url=not group and not direct_only,
+                                      progress_message=status, **({"party":party} if party is not None else {}),
+                                      **({"direct_only":True} if direct_only else {})):
                 return
         except Exception:
             logger.warning("Tutu primary search failed")
@@ -490,7 +491,7 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
             day,ticket=item
             if _day(day)==day and day >= date.today().isoformat() and day != depart_date and isinstance(ticket,dict) and _fare(ticket):
                 nearby.append({"day":day,"price":_fare(ticket)})
-        nearby = sorted({x["day"]:x for x in sorted(nearby,key=lambda x:-x["price"])}.values(),key=lambda x:x["day"])[:2]
+        nearby = [] if direct_only else sorted({x["day"]:x for x in sorted(nearby,key=lambda x:-x["price"])}.values(),key=lambda x:x["day"])[:2]
         tickets = _normalize(rows,origin,destination,depart_date)
         key = token_urlsafe(9)
         payload = {"meta":{"kind":"fare","owner_id":owner_id,"chat_id":message.chat.id,
@@ -498,12 +499,13 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
             "origin":origin,"destination":destination,"origin_name":origin_name,"target_name":dest_name,
             "departure_date":depart_date,"nearby":nearby},"options":tickets}
         _store_result(key,payload)
-        text, markup = _list_card(key,payload)
+        initial_mode="d" if direct_only else "a"
+        text, markup = _list_card(key,payload,mode=initial_mode)
         rendered = False
         if isinstance(status, Message):
             from bot.services.ticket_presentation import replace_rich
             try:
-                native, _ = _list_card(key, payload, rich=True)
+                native, _ = _list_card(key, payload, mode=initial_mode, rich=True)
                 if isinstance(native, InputRichMessage):
                     rendered = await replace_rich(status, native, markup)
             except (ValueError, TypeError, AttributeError):

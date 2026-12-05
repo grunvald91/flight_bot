@@ -30,7 +30,7 @@ class _FakeApi:
         self.tickets = tickets
         self.calls = []
 
-    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30):
+    async def search_cheapest_in_window(self, origin, destination, start_date=None, days=30, *, direct_only=False, strict=False):
         self.calls.append((origin, destination, days))
         # как и настоящий метод: отсортировано от дешёвых к дорогим
         return sorted((dict(t) for t in self.tickets), key=lambda t: t["price"])
@@ -576,3 +576,39 @@ async def test_displayed_month_window_has_thirty_calendar_days(monkeypatch):
     result, _ = await month._render("AER", "LED", direct_only=False, page=0)
     end = datetime.now().date() + timedelta(days=29)
     assert month.format_date_short(end.isoformat()) in result
+
+@pytest.mark.asyncio
+async def test_month_direct_request_uses_separate_provider_inventory():
+    class API(_FakeMonthPricesAPI):
+        async def search_prices_for_dates(self,origin,destination,depart_date=None,**kwargs):
+            self.month_calls.append(kwargs["direct"])
+            return [_raw(8500,"2026-04-10T10:00:00+03:00",0)] if kwargs["direct"] else [_raw(3000,"2026-04-10T11:00:00+03:00",1)]
+    api=API({})
+    all_rows=await api.search_cheapest_in_window("MSQ","HRG",start_date=date(2026,4,1),days=15)
+    direct=await api.search_cheapest_in_window("MSQ","HRG",start_date=date(2026,4,1),days=15,direct_only=True)
+    assert api.month_calls==[False,True]
+    assert all_rows[0]["price"]==3000 and direct[0]["price"]==8500
+
+@pytest.mark.asyncio
+async def test_strict_month_rejects_failed_provider_instead_of_empty_prices():
+    class API(_FakeMonthPricesAPI):
+        async def search_prices_for_dates(self,*a,**kw):
+            assert kw["strict"] is True
+            raise RuntimeError("provider offline")
+    with pytest.raises(RuntimeError,match="Monthly price response unavailable"):
+        await API({}).search_cheapest_in_window("MSQ","HRG",start_date=date(2026,4,1),days=15,strict=True)
+
+@pytest.mark.asyncio
+async def test_partial_month_keeps_valid_prices_and_rejects_bad_rows():
+    from bot.services.aviasales_api import IncompleteMonthResult
+    class API(_FakeMonthPricesAPI):
+        async def search_prices_for_dates(self,origin,destination,depart_date=None,**kw):
+            if depart_date=="2026-05":
+                raise RuntimeError("provider offline")
+            return [_raw("8500","2026-04-29T10:00:00+03:00"),
+                    _raw(float("nan"),"2026-04-30T10:00:00+03:00"),
+                    _raw(True,"2026-04-30T10:00:00+03:00"),
+                    {**_raw(1,"2026-04-30T10:00:00+03:00"),"destination":"CAI"}]
+    with pytest.raises(IncompleteMonthResult) as caught:
+        await API({}).search_cheapest_in_window("MSQ","HRG",start_date=date(2026,4,25),days=15,strict=True)
+    assert [row["price"] for row in caught.value.rows]==[8500]

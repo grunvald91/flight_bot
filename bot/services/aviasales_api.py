@@ -1,4 +1,5 @@
 import logging
+import math
 import re
 from urllib.parse import parse_qsl, quote_plus, urlsplit
 from datetime import datetime, timedelta
@@ -11,6 +12,13 @@ from database.models import PriceCache
 from sqlalchemy import select, delete
 
 logger = logging.getLogger(__name__)
+
+
+class IncompleteMonthResult(RuntimeError):
+    """Incomplete source response, with independently validated partial results."""
+    def __init__(self, message, rows):
+        super().__init__(message)
+        self.rows = list(rows)
 
 
 class AviasalesAPI:
@@ -531,6 +539,8 @@ class AviasalesAPI:
         direct: bool = False,
         limit: int = 1000,
         max_pages: int = 5,
+        *,
+        strict: bool = False,
     ) -> list[dict]:
         """Самый дешёвый билет по каждому направлению из города за календарный месяц (YYYY-MM)."""
         rows: list[dict] = []
@@ -549,12 +559,22 @@ class AviasalesAPI:
             }
             cache_key = f"month-destinations:{origin}:{month}:{int(direct)}:{limit}:{page}"
             data = await self._cached_request(cache_key, "/aviasales/v3/prices_for_dates", params)
-            if not isinstance(data, dict) or data.get("success") is not True:
+            if (not isinstance(data, dict) or data.get("success") is not True
+                    or not isinstance(data.get("data"),list)
+                    or str(data.get("currency","rub")).lower()!="rub"):
+                if strict:
+                    raise IncompleteMonthResult("Monthly destination response unavailable", rows)
                 break
-            page_rows = [row for row in (data.get("data") or []) if isinstance(row, dict)]
+            page_rows = [row for row in data["data"] if isinstance(row, dict)]
+            if strict and (len(page_rows)!=len(data["data"]) or len(page_rows)>limit
+                           or (page_rows and any(row in rows for row in page_rows))):
+                raise IncompleteMonthResult("Incomplete monthly destination pages", rows)
             rows.extend(page_rows)
             if len(page_rows) < limit:
                 break
+        else:
+            if strict:
+                raise IncompleteMonthResult("Monthly destination page limit reached", rows)
         return rows
 
     async def search_cheapest_in_window(
@@ -563,6 +583,9 @@ class AviasalesAPI:
         destination: str,
         start_date=None,
         days: int = 30,
+        *,
+        direct_only: bool = False,
+        strict: bool = False,
     ) -> list[dict]:
         """
         Все найденные билеты по направлению на ближайшие `days` дней (по умолчанию месяц),
@@ -587,7 +610,7 @@ class AviasalesAPI:
         tasks = [
             self.search_prices_for_dates(
                 origin=origin, destination=destination, depart_date=month,
-                one_way=True, direct=False, limit=1000, unique=False, sorting="price",
+                one_way=True, direct=direct_only, limit=1000, unique=False, sorting="price", strict=strict,
             )
             for month in months
         ]
@@ -598,34 +621,62 @@ class AviasalesAPI:
 
         seen = set()
         tickets = []
+        failure = None
         for month, res in zip(months, results):
             if isinstance(res, Exception):
                 logger.error("search_cheapest_in_window %s-%s %s failed: %s", origin, destination, month, res)
+                if strict:
+                    failure = failure or "Monthly price response unavailable"
                 continue
             if not isinstance(res, list):
+                if strict:
+                    failure = failure or "Monthly price response incomplete"
                 continue
+            if strict and len(res)>=1000:
+                failure = failure or "Monthly price response incomplete"
             for t in res:
+                if not isinstance(t,dict):
+                    if strict:
+                        failure = failure or "Invalid monthly fare row"
+                    continue
+                t = dict(t)
                 if "value" in t and "price" not in t:
                     t["price"] = t["value"]
                 if "number_of_changes" in t and "transfers" not in t:
                     t["transfers"] = t["number_of_changes"]
                 dep = t.get("departure_at") or t.get("depart_date") or ""
-                if not dep or not start_str <= dep[:10] < end_str:
+                if not isinstance(dep,str) or not start_str <= dep[:10] < end_str:
                     continue
-                t.setdefault("departure_at", dep)
-                t.setdefault("origin", origin)
-                t.setdefault("destination", destination)
+                try:
+                    datetime.fromisoformat(dep[:10])
+                except ValueError:
+                    continue
+                if (t.get("origin") not in (None,"",origin) or t.get("destination") not in (None,"",destination)
+                        or t.get("return_at") or t.get("return_date") or str(t.get("currency") or "RUB").upper()!="RUB"):
+                    continue
+                t["departure_at"],t["origin"],t["destination"]=dep,origin,destination
                 # Unknown change count must not be advertised as nonstop.
-                t.setdefault("transfers", None)
-                if not t.get("price"):
+                count=t.get("transfers")
+                t["transfers"]=count if type(count) is int and count>=0 else None
+                if direct_only and t["transfers"] != 0:
                     continue
-                key = (t["price"], dep[:16], t.get("airline", ""), t["transfers"])
+                try:
+                    raw=t.get("price")
+                    amount=float(raw)
+                    if isinstance(raw,bool) or not math.isfinite(amount) or not 0<amount<=10_000_000:
+                        continue
+                except (ValueError,TypeError,OverflowError):
+                    continue
+                t["price"]=int(amount) if amount.is_integer() else amount
+                key = (t["price"], dep[:16], str(t.get("airline") or ""),str(t.get("flight_number") or ""),t["transfers"])
                 if key in seen:
                     continue
                 seen.add(key)
                 tickets.append(t)
 
         tickets.sort(key=lambda t: (t["price"], t["departure_at"]))
+        if failure:
+            raise IncompleteMonthResult(failure,tickets)
         return tickets
 
     async def get_nearby_cheapest(self, origin: str, destination: str, depart_date: str, days: int = 1) -> list[tuple[str, dict]]:

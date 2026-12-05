@@ -36,9 +36,9 @@ def test_calendar_and_ranked_view_use_same_snapshot():
     text, kb = month._calendar_view("calendar123",data,False,"cal",0)
     assert "ориентировочные" in text
     assert "1 234" in text
-    assert sum(b.callback_data.startswith("mc:calendar123:0:day:") for row in kb.inline_keyboard for b in row) == 15
+    assert sum((b.callback_data or "").startswith("mc:calendar123:0:day:") for row in kb.inline_keyboard for b in row) == 15
     _, rank = month._calendar_view("calendar123",data,False,"rank",0)
-    assert sum(b.callback_data.startswith("mc:calendar123:0:day:") for row in rank.inline_keyboard for b in row) == 1
+    assert sum((b.callback_data or "").startswith("mc:calendar123:0:day:") for row in rank.inline_keyboard for b in row) == 1
 
 @pytest.mark.asyncio
 async def test_selected_date_opens_party_flow_without_search(monkeypatch):
@@ -57,3 +57,51 @@ async def test_selected_date_opens_party_flow_without_search(monkeypatch):
     start.reset_mock()
     await month.cb_month_calendar(cb,state)
     start.assert_not_awaited()
+
+def test_sparse_month_shows_known_dates_first_and_all_dates_remain_selectable():
+    data=payload()
+    text,markup=month._calendar_view("calendar123",data,True,"rank",0)
+    assert "1/30 дат с ценой" in text and "1 234" in text
+    assert len(markup.inline_keyboard)==3
+    assert len(markup.inline_keyboard[0])==1
+    text,markup=month._calendar_view("calendar123",data,True,"cal",0)
+    assert len(markup.inline_keyboard)<=6
+    assert len(markup.inline_keyboard[0])==5
+    assert all("₽" not in b.text for row in markup.inline_keyboard for b in row)
+    native=month._calendar_rich(data,True,"rank",0).model_dump(exclude_none=True)
+    assert native["blocks"][2]["type"]=="table"
+
+def test_calendar_failure_warning_survives_archive(tmp_path):
+    from bot.services.discovery_archive import DiscoveryArchive
+    data=payload()
+    data["meta"].update(all_checked=True,direct_checked=False)
+    archive=DiscoveryArchive(tmp_path/"month.sqlite3")
+    archive.put_month("calendar123",data)
+    restored=archive.get("calendar123")
+    text,_=month._calendar_view("calendar123",restored,True,"rank",0)
+    assert "Данные могут быть неполными" in text
+    rich=month._calendar_rich(restored,False,"rank",0).model_dump_json()
+    assert "Данные могут быть неполными" in rich
+
+
+def test_country_city_list_has_compact_numbered_buttons():
+    day=date.today()+timedelta(days=1)
+    cities={code:Decimal("1234") for code in ("AAA","BBB","CCC","DDD","EEE","FFF","GGG","HHH")}
+    text,markup=month._calendar_cities("calendar123",False,day,cities,0)
+    assert len(markup.inline_keyboard)==3
+    assert [b.text for b in markup.inline_keyboard[0]]==["1","2","3","4"]
+    assert "1 234" in text
+
+@pytest.mark.asyncio
+async def test_direct_calendar_passes_filter_to_party_search(monkeypatch):
+    data=payload()
+    day=data["meta"]["start"]
+    _,kb=month._calendar_view("calendar123",data,True,"rank",0)
+    msg=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),reply_markup=kb)
+    cb=SimpleNamespace(data=f"mc:calendar123:1:day:{day}",message=msg,from_user=SimpleNamespace(id=42),answer=AsyncMock())
+    state=SimpleNamespace(clear=AsyncMock())
+    monkeypatch.setattr(month.discovery_archive,"get",lambda key:data)
+    start=AsyncMock()
+    monkeypatch.setattr(travel,"start_party_search",start)
+    await month.cb_month_calendar(cb,state)
+    start.assert_awaited_once_with(msg,state,"avia","AER","MOW",day,42,edit=True,direct_only=True)
