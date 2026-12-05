@@ -236,7 +236,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     heading = (
         f"<b>Туту: {html.escape(str(resolved_from))} → {html.escape(str(resolved_to))}</b>\n"
         f"Найдено вариантов: {total}. {direct_line}\n"
-        ("Только прямые рейсы. " if direct_only else "Сначала прямые; сортировку по цене можно выбрать под карточкой. ")
+        f"{'Только прямые рейсы. ' if direct_only else 'Сначала прямые; сортировку по цене можно выбрать под карточкой. '}"
         f"Цена в карточке — за всю группу. Взрослых: {party['adults']}, детей: {party['children']}, младенцев: {party['infants']}."
         f"{coverage_note}"
     )
