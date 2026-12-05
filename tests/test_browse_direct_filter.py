@@ -456,3 +456,18 @@ async def test_calendar_filter_overrides_saved_choice(monkeypatch,prefs):
     await browse._run_browse(message,"MOW","2026-10-03",owner_id=42,direct_only=True)
     assert _ranks(message.edits[0][0])==[1,2,3]
     assert prefs.data[42] is False
+
+@pytest.mark.asyncio
+async def test_selected_direct_destination_preserves_filter_in_tutu(monkeypatch,prefs):
+    from unittest.mock import AsyncMock
+    _use_archive(monkeypatch,_mixed())
+    cb=_FakeCallback("brtutu:abc:0:1")
+    run=AsyncMock()
+    monkeypatch.setattr(browse,"_run_tutu_search",run)
+    await browse.browse_tutu(cb)
+    assert run.await_args.kwargs["direct_only"] is True
+    kb=browse._selected_keyboard("abc",0,_mixed()[0],"2026-10-03",direct_only=True)
+    assert "brtutu:abc:0:1" in _callbacks(kb)
+    run.reset_mock()
+    await browse.browse_tutu(_FakeCallback("brtutu:abc:1:1"))
+    run.assert_not_awaited()

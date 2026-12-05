@@ -1332,11 +1332,13 @@ def _party_card(data):
     if data.get("party_token"): note+="\nОткройте защищённую форму, отметьте людей, затем нажмите «Применить выбор»."
     if data.get("party_applied") and mode=="bus": note+="\nУкажите количество детских тарифов вручную: уменьшите число взрослых и добавьте детей, если перевозчик допускает такой тариф."
     if data.get("party_date_changed"): note+="\nДата изменилась: проверьте возрастные категории или выберите сохранённых пассажиров заново."
+    if mode=="avia" and data.get("party_direct_only"):
+        note+="\nНа выбранную дату — только прямые рейсы."
     text=f"<b>{html.escape(data['party_origin'])} → {html.escape(data['party_destination'])}</b>\n📅 {_fmt_date(data['party_day'])}\n\n<b>Кто поедет?</b>\n{note}"
     return text,InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def start_party_search(message,state,mode,origin,destination,day,owner,*,edit=False,source="search"):
+async def start_party_search(message,state,mode,origin,destination,day,owner,*,edit=False,source="search",direct_only=False):
     if mode not in {*GROUND_MODES,"avia"} or not _ground_day(day):
         await message.answer("Дата поездки недоступна. Выберите новую дату.")
         return
@@ -1345,7 +1347,7 @@ async def start_party_search(message,state,mode,origin,destination,day,owner,*,e
     counts=old.get("party_counts") if same_route and _party_valid(mode,old.get("party_counts")) else {"adults":1,"children":0,"infants":0}
     changed_date=bool(same_route and mode=="avia" and (old.get("party_date_changed") or (old.get("party_applied") and old.get("party_day")!=day)))
     await state.update_data(party_mode=mode,party_origin=origin,party_destination=destination,party_day=day,party_owner=owner,party_source=source,
-                            party_counts=counts,party_nonce=token_urlsafe(7),party_token=None,party_applied=bool(same_route and old.get("party_applied") and not changed_date),party_date_changed=changed_date)
+                            party_counts=counts,party_nonce=token_urlsafe(7),party_token=None,party_applied=bool(same_route and old.get("party_applied") and not changed_date),party_date_changed=changed_date,party_direct_only=bool(mode=="avia" and direct_only))
     await state.set_state(PartySearchStates.choosing_party)
     text,markup=_party_card(await state.get_data())
     if edit:
@@ -1429,7 +1431,8 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
         elif mode=="avia":
             from bot.handlers.search import _do_search
             await _do_search(callback.message,data["party_origin"],data["party_destination"],data["party_day"],
-                             owner_id=callback.from_user.id,replace=True,prefer_tutu=True,party=party)
+                             owner_id=callback.from_user.id,replace=True,prefer_tutu=True,party=party,
+                             **({"direct_only":True} if data.get("party_direct_only") else {}))
         else:
             await run_ground(callback.message,mode,data["party_origin"],data["party_destination"],data["party_day"],callback.from_user.id,edit=True,party=party)
         return

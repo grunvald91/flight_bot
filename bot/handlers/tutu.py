@@ -127,7 +127,7 @@ async def tutu_date(message: Message, state: FSMContext):
 
 async def _run_tutu_search(message: Message, origin: str, destination: str, departure_date: str,
                            owner_id: int | None = None, compare_url: bool = False,
-                           progress_message: Message | None = None, party: dict | None = None, return_date: str | None = None) -> bool:
+                           progress_message: Message | None = None, party: dict | None = None, return_date: str | None = None, direct_only: bool = False) -> bool:
     async def publish(text, **kwargs):
         if progress_message is not None:
             return await progress_message.edit_text(text, **kwargs)
@@ -155,7 +155,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
 
     party = party or {"adults":1,"children":0,"infants":0}
     group=sum(party.values())>1
-    compare_url=compare_url and not group and not return_date
+    compare_url=compare_url and not group and not return_date and not direct_only
     offers = _sort_offers(payload.get("offers") or [], "price")
     # A priced party must match the request, even if it is only one passenger.
     from bot.services.tutu_mcp import avia_party_counts
@@ -169,7 +169,8 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             return avia_party_counts(ref)==(party["adults"],party["children"],party["infants"])
         except (ValueError,TypeError):
             return False
-    offers=[offer for offer in offers if matches(offer) and _matches_requested_dates(offer,departure_date,return_date)]
+    offers=[offer for offer in offers if matches(offer) and _matches_requested_dates(offer,departure_date,return_date)
+            and (not direct_only or _transfer_count(offer)==0)]
     meta = payload.get("meta") or {}
     if not offers:
         note = meta.get("airport_note") or meta.get("upstream_note")
@@ -179,7 +180,8 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         if progress_message is not None:
             return False
         await message.answer(
-            "На Туту не найдено билетов в продаже на эту дату." + suffix
+            ("В полученной выдаче Туту нет подтверждённых прямых вариантов на эту дату." if direct_only
+             else "На Туту не найдено билетов в продаже на эту дату.") + suffix
         )
         return False
 
@@ -203,7 +205,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     scope = {"owner_id": owner_id if owner_id is not None else
              getattr(getattr(message, "from_user", None), "id", None),
              "chat_id": getattr(getattr(message, "chat", None), "id", None)}
-    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "return_date":return_date, "compare_fares": compare_url, "party":party, **scope}
+    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "return_date":return_date, "compare_fares": compare_url, "party":party, "direct_only":direct_only, **scope}
     if getattr(message.chat, "type", None) == "private" and scope["owner_id"] == scope["chat_id"]:
         from bot.services.city_resolver import city_resolver
         codes = [value if isinstance(value, str) and re.fullmatch(r"[A-Z]{3}", value)
@@ -226,7 +228,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             "offers": offers,
             "booking_summaries": [offer.get("booking_summary") or _booking_summary(offer) for offer in offers],
             "meta": {"origin": origin, "destination": destination, "compare_fares": compare_url, "departure_date": departure_date,
-                     "kind": "tutu", "party":party, "return_date":return_date, "nearby":payload["meta"].get("nearby", []), **scope},
+                     "kind": "tutu", "party":party, "return_date":return_date, "direct_only":direct_only, "nearby":payload["meta"].get("nearby", []), **scope},
         })
     except Exception:
         archive_saved = False
@@ -234,7 +236,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     heading = (
         f"<b>Туту: {html.escape(str(resolved_from))} → {html.escape(str(resolved_to))}</b>\n"
         f"Найдено вариантов: {total}. {direct_line}\n"
-        "Сначала прямые; сортировку по цене можно выбрать под карточкой. "
+        ("Только прямые рейсы. " if direct_only else "Сначала прямые; сортировку по цене можно выбрать под карточкой. ")
         f"Цена в карточке — за всю группу. Взрослых: {party['adults']}, детей: {party['children']}, младенцев: {party['infants']}."
         f"{coverage_note}"
     )
@@ -980,7 +982,7 @@ def _tutu_list_card(key, payload, sort_mode, page):
     offers = _sort_offers(payload.get("offers") or [], sort_mode)
     view = result_page(list(enumerate(offers)), page, 8)
     meta = payload.get("meta") or {}
-    text = _date_context_text(meta) + f"<b>Все рейсы · {view.total}</b>\n"
+    text = _date_context_text(meta) + f"<b>{'Прямые рейсы' if meta.get('direct_only') else 'Все рейсы'} · {view.total}</b>\n"
     if meta.get("party"):
         party = meta["party"]
         text += f"Цена за группу: {sum(party.values())} пасс.\n"
@@ -1046,7 +1048,7 @@ def _tutu_rich_list(payload, sort_mode, page):
         price = fmt_price(offer["price"]["amount"])
         rows.append((index+1, dep_label, arr_label, stops, price))
     meta = payload.get("meta") or {}
-    title = f"Все рейсы · {meta.get('departure_date') or ''} · {view.total} вар."
+    title = f"{'Прямые рейсы' if meta.get('direct_only') else 'Все рейсы'} · {meta.get('departure_date') or ''} · {view.total} вар."
     party = meta.get("party")
     if party:
         title += f" · {sum(party.values())} пасс."

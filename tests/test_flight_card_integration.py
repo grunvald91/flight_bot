@@ -485,3 +485,17 @@ def test_fallback_datetime_is_safe_and_table_does_not_round_price():
     assert tutu._format_datetime(123)=="—"
     text,_=tutu._tutu_list_card("testkey",{"offers":[offer()],"meta":{"departure_date":DAY}},"time",0)
     assert "3\u00a0689,97 ₽" in text
+
+@pytest.mark.asyncio
+async def test_tutu_direct_search_never_shows_connecting_offer(monkeypatch):
+    from unittest.mock import AsyncMock
+    from bot.handlers import tutu
+    from bot.services import search_orchestrator
+    row=offer()
+    row["legs"][0]["segments"].append(segment("Сочи, AER","Казань, KZN",DAY+"T13:00:00+03:00",DAY+"T14:00:00+03:00","DP-NEXT"))
+    provider=AsyncMock(return_value={"offers":[row],"meta":{"complete":True}})
+    monkeypatch.setattr(search_orchestrator,"live_tickets",provider)
+    message=SimpleNamespace(chat=SimpleNamespace(id=42,type="private"),from_user=SimpleNamespace(id=42),edit_text=AsyncMock())
+    assert not await tutu._run_tutu_search(message,"MOW","AER",DAY,owner_id=42,progress_message=message,
+                                          party={"adults":1,"children":1,"infants":1},direct_only=True)
+    provider.assert_awaited_once()

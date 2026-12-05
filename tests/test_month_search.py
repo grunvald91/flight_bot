@@ -597,3 +597,18 @@ async def test_strict_month_rejects_failed_provider_instead_of_empty_prices():
             raise RuntimeError("provider offline")
     with pytest.raises(RuntimeError,match="Monthly price response unavailable"):
         await API({}).search_cheapest_in_window("MSQ","HRG",start_date=date(2026,4,1),days=15,strict=True)
+
+@pytest.mark.asyncio
+async def test_partial_month_keeps_valid_prices_and_rejects_bad_rows():
+    from bot.services.aviasales_api import IncompleteMonthResult
+    class API(_FakeMonthPricesAPI):
+        async def search_prices_for_dates(self,origin,destination,depart_date=None,**kw):
+            if depart_date=="2026-05":
+                raise RuntimeError("provider offline")
+            return [_raw("8500","2026-04-29T10:00:00+03:00"),
+                    _raw(float("nan"),"2026-04-30T10:00:00+03:00"),
+                    _raw(True,"2026-04-30T10:00:00+03:00"),
+                    {**_raw(1,"2026-04-30T10:00:00+03:00"),"destination":"CAI"}]
+    with pytest.raises(IncompleteMonthResult) as caught:
+        await API({}).search_cheapest_in_window("MSQ","HRG",start_date=date(2026,4,25),days=15,strict=True)
+    assert [row["price"] for row in caught.value.rows]==[8500]

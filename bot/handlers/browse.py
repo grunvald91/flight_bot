@@ -400,9 +400,10 @@ def _selected_keyboard(
     back_page: int | None = None, direct_only: bool | None = None,
 ) -> InlineKeyboardMarkup:
     url = aviasales_api.build_search_link(option["origin"], option["destination"], departure_date)
+    suffix = "" if direct_only is None else f":{int(direct_only)}"
     rows = [
-        [InlineKeyboardButton(text="🟣 Туту", callback_data=f"brtutu:{key}:{index}"),
-         InlineKeyboardButton(text="✈️ Aviasales ↗", url=url)],
+        [InlineKeyboardButton(text="🟣 Туту", callback_data=f"brtutu:{key}:{index}{suffix}"),
+         InlineKeyboardButton(text="Все на Aviasales ↗" if direct_only else "✈️ Aviasales ↗", url=url)],
     ]
     rows.append([watch_price_button(option["origin"], option["destination"], departure_date[:10],label="🔔 Следить")])
     country_code = str(option.get("country_code") or "").upper()
@@ -489,10 +490,13 @@ async def browse_tutu(callback: CallbackQuery):
     selected = await _selected(callback)
     if selected is None:
         return
-    _, _, payload, option, _ = selected
+    _, _, payload, option, flag = selected
+    if flag is True and direct_view(option) is None:
+        await callback.answer("Прямой вариант недоступен. Вернитесь к списку.",show_alert=True)
+        return
     await callback.answer("Проверяю направление через Туту…")
     origin_name = city_resolver.get_city_name(option["origin"])
     await _run_tutu_search(
         callback.message, origin_name, option["city"], payload["meta"]["departure_date"],
-        owner_id=callback.from_user.id,
+        owner_id=callback.from_user.id, **({"direct_only":True} if flag is True else {}),
     )

@@ -351,3 +351,12 @@ async def test_strict_country_rejects_incomplete_city_inventory(monkeypatch):
     monkeypatch.setattr(country_search,"aviasales_api",api)
     with pytest.raises(RuntimeError,match="Country price search incomplete"):
         await country_search.search_cheapest_to_country("AER","TR",strict=True)
+
+@pytest.mark.asyncio
+async def test_partial_country_keeps_successful_city_prices(monkeypatch):
+    from bot.services.aviasales_api import IncompleteMonthResult
+    api=_Api(["IST","AYT"],{"IST":[_t(7000)]},fail_for=["AYT"])
+    monkeypatch.setattr(country_search,"aviasales_api",api)
+    with pytest.raises(IncompleteMonthResult) as caught:
+        await country_search.search_cheapest_to_country("AER","TR",strict=True)
+    assert [(row["destination"],row["price"]) for row in caught.value.rows]==[("IST",7000)]

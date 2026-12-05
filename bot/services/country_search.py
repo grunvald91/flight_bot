@@ -3,7 +3,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from bot.services.aviasales_api import aviasales_api
+from bot.services.aviasales_api import aviasales_api, IncompleteMonthResult
 from bot.services.city_resolver import city_resolver
 
 logger = logging.getLogger(__name__)
@@ -28,12 +28,12 @@ async def country_destinations(origin: str, country_code: str, months: list[str]
         return_exceptions=True,
     )
     found: list[str] = []
+    incomplete=False
     for month, rows in zip(months, results):
         if isinstance(rows, Exception):
             logger.error("country destinations %s %s failed: %s", origin, month, rows)
-            if strict:
-                raise RuntimeError("Country discovery incomplete") from rows
-            continue
+            incomplete=True
+            rows=rows.rows if isinstance(rows,IncompleteMonthResult) else []
         for row in rows:
             code = str(row.get("destination") or "").upper()
             if (
@@ -41,6 +41,8 @@ async def country_destinations(origin: str, country_code: str, months: list[str]
                 and city_resolver.get_country_code(code) == country_code
             ):
                 found.append(code)
+    if strict and incomplete:
+        raise IncompleteMonthResult("Country discovery incomplete",found)
     return found
 
 
@@ -52,8 +54,15 @@ async def search_cheapest_to_country(
     У каждого билета заполнено поле destination, чтобы показать город и собрать ссылку.
     """
     start = start_date or datetime.now().date()
-    destinations = await country_destinations(origin, country_code, _months(start, days), direct_only, strict=strict)
+    incomplete=False
+    try:
+        destinations = await country_destinations(origin, country_code, _months(start, days), direct_only, strict=strict)
+    except IncompleteMonthResult as exc:
+        incomplete=True
+        destinations=exc.rows
     if not destinations:
+        if incomplete:
+            raise IncompleteMonthResult("Country discovery incomplete",[])
         return []
 
     semaphore = asyncio.Semaphore(CONCURRENCY)
@@ -64,20 +73,23 @@ async def search_cheapest_to_country(
                 tickets = await aviasales_api.search_cheapest_in_window(
                     origin, destination, start_date=start, days=days, direct_only=direct_only, strict=strict,
                 )
-            except Exception:
+            except Exception as exc:
                 logger.exception("country search %s-%s failed", origin, destination)
                 if strict:
-                    raise RuntimeError("Country price search incomplete")
+                    raise IncompleteMonthResult("Country price search incomplete",[
+                        {**row,"destination":destination} for row in exc.rows
+                        if isinstance(row,dict) and row.get("destination") in (None,"",destination)
+                    ] if isinstance(exc,IncompleteMonthResult) else [])
                 return []
-        for ticket in tickets:
-            ticket["destination"] = destination
-        return tickets
+        return [{**ticket,"destination":destination} for ticket in tickets
+                if isinstance(ticket,dict) and ticket.get("destination") in (None,"",destination)]
 
     groups = await asyncio.gather(*[one(code) for code in destinations],return_exceptions=True)
-    if strict and any(isinstance(group,Exception) for group in groups):
-        raise RuntimeError("Country price search incomplete")
-    tickets = [t for group in groups if isinstance(group,list) for t in group]
+    incomplete=incomplete or any(isinstance(group,BaseException) for group in groups)
+    tickets = [t for group in groups for t in (group if isinstance(group,list) else group.rows if isinstance(group,IncompleteMonthResult) else [])]
     if direct_only:
-        tickets = [t for t in tickets if t.get("transfers") == 0]
+        tickets = [t for t in tickets if type(t.get("transfers")) is int and t["transfers"] == 0]
     tickets.sort(key=lambda t: (t["price"], t.get("departure_at", ""), t["destination"]))
+    if strict and incomplete:
+        raise IncompleteMonthResult("Country price search incomplete",tickets)
     return tickets

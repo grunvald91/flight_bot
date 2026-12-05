@@ -20,7 +20,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, DisabledButton, InlineKeyboardButton, InlineKeyboardMarkup, InputRichMessage, Message
 
 from bot.keyboards.common_kb import search_input_keyboard, watch_price_button
-from bot.services.aviasales_api import aviasales_api
+from bot.services.aviasales_api import aviasales_api, IncompleteMonthResult
 from bot.services.city_resolver import city_resolver
 from bot.services.countries import country_label, resolve_country
 from bot.services.country_search import search_cheapest_to_country
@@ -122,7 +122,8 @@ async def month_destination(message: Message, state: FSMContext):
             )
             all_checked = isinstance(all_rows,list)
             direct_checked = isinstance(direct_rows,list)
-            tickets = (all_rows if all_checked else []) + (direct_rows if direct_checked else [])
+            tickets = [row for result in (all_rows,direct_rows)
+                       for row in (result if isinstance(result,list) else result.rows if isinstance(result,IncompleteMonthResult) else [])]
             key = secrets.token_urlsafe(10)
             payload = {
                 "options": tickets,
@@ -525,7 +526,7 @@ async def cb_month_calendar(callback: CallbackQuery, state: FSMContext):
                 await callback.answer()
                 await state.clear()
                 await start_party_search(message, state, "avia", meta["origin"], city, day.isoformat(),
-                                         callback.from_user.id, edit=True)
+                                         callback.from_user.id, edit=True, **({"direct_only":True} if direct else {}))
                 return
             else:
                 raise ValueError("Invalid city selection")

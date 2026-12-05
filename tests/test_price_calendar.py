@@ -91,3 +91,17 @@ def test_country_city_list_has_compact_numbered_buttons():
     assert len(markup.inline_keyboard)==3
     assert [b.text for b in markup.inline_keyboard[0]]==["1","2","3","4"]
     assert "1 234" in text
+
+@pytest.mark.asyncio
+async def test_direct_calendar_passes_filter_to_party_search(monkeypatch):
+    data=payload()
+    day=data["meta"]["start"]
+    _,kb=month._calendar_view("calendar123",data,True,"rank",0)
+    msg=SimpleNamespace(chat=SimpleNamespace(type="private",id=42),reply_markup=kb)
+    cb=SimpleNamespace(data=f"mc:calendar123:1:day:{day}",message=msg,from_user=SimpleNamespace(id=42),answer=AsyncMock())
+    state=SimpleNamespace(clear=AsyncMock())
+    monkeypatch.setattr(month.discovery_archive,"get",lambda key:data)
+    start=AsyncMock()
+    monkeypatch.setattr(travel,"start_party_search",start)
+    await month.cb_month_calendar(cb,state)
+    start.assert_awaited_once_with(msg,state,"avia","AER","MOW",day,42,edit=True,direct_only=True)
