@@ -1,0 +1,96 @@
+name: Passenger vault custody audit (read only)
+on:
+  push:
+    branches: [audit/passenger-vault-20261207]
+    paths: ['.github/workflows/passenger-vault-custody-audit.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Synthetic crypto tests
+        run: |
+          python -m pip install 'cryptography>=43' pytest pytest-asyncio
+          python -m pytest -q tests/test_profile_crypto_v3.py
+      - name: Read-only production credential metadata
+        uses: appleboy/ssh-action@v1
+        with:
+          host: 188.120.254.223
+          username: root
+          password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
+          command_timeout: 2m
+          script: |
+            set -eu
+            python3 - <<'PY'
+            import os
+            import stat
+            import subprocess
+            from pathlib import Path
+
+            def cmd(*args):
+                return subprocess.check_output(args, stderr=subprocess.DEVNULL, text=True).strip()
+
+            def report(name, value):
+                print(name + "=" + str(value).lower(), flush=True)
+
+            try:
+                units = []
+                for row in cmd("systemctl", "list-units", "--type=service", "--state=running",
+                               "--no-legend", "--plain").splitlines():
+                    unit = row.split()[0]
+                    if "bot.passenger_web" in cmd("systemctl", "show", unit, "-p", "ExecStart", "--value"):
+                        units.append(unit)
+                report("unique_passenger_web_unit", len(units) == 1)
+                if len(units) != 1:
+                    raise SystemExit(2)
+                unit = units[0]
+                pid = int(cmd("systemctl", "show", unit, "-p", "MainPID", "--value"))
+                if pid <= 0:
+                    raise SystemExit(2)
+                # Read only environment metadata; never print any values or key material.
+                entries = Path(f"/proc/{pid}/environ").read_bytes().split(b"\x00")
+                env = dict(item.split(b"=", 1) for item in entries if b"=" in item)
+                key_names = (b"PROFILE_ENCRYPTION_KEY", b"PROFILE_ENCRYPTION_KEYS",
+                             b"PROFILE_ENCRYPTION_ACTIVE_KEK")
+                report("legacy_key_environment_present", any(k in env for k in key_names))
+                report("strict_policy_in_initial_environment",
+                       env.get(b"PROFILE_REQUIRE_SYSTEMD_CREDENTIAL") == b"1")
+                report("bot_token_in_initial_environment", b"BOT_TOKEN" in env)
+                report("credential_directory_present", bool(env.get(b"CREDENTIALS_DIRECTORY")))
+                directory = env.get(b"CREDENTIALS_DIRECTORY")
+                file = Path(os.fsdecode(directory)) / "profile_kek" if directory else None
+                present = bool(file and file.is_file())
+                report("runtime_profile_credential_present", present)
+                if present:
+                    info = file.stat()
+                    report("runtime_credential_no_group_or_world_access", not bool(info.st_mode & 0o077))
+                    report("runtime_credential_regular_file", stat.S_ISREG(info.st_mode))
+                for prop, label in (("LoadCredential", "plain_credential_directive_present"),
+                                    ("LoadCredentialEncrypted", "encrypted_credential_directive_present")):
+                    configured = cmd("systemctl", "show", unit, "-p", prop, "--value")
+                    report(label, "profile_kek" in configured)
+                uid = Path(f"/proc/{pid}").stat().st_uid
+                report("service_runs_as_root", uid == 0)
+                # Check common dotenv locations for key names, without printing lines or values.
+                dotenv_found = False
+                for candidate in (Path("/opt/flight_bot/.env"), Path("/opt/flight_bot/bot/.env")):
+                    if candidate.is_file():
+                        for line in candidate.read_bytes().splitlines():
+                            name = line.strip().removeprefix(b"export ").split(b"=", 1)[0].strip()
+                            if name in key_names:
+                                dotenv_found = True
+                report("legacy_key_in_checked_dotenv_files", dotenv_found)
+                report("actual_database_backup_separation_verified", False)
+                report("read_only_audit_completed", True)
+            except Exception:
+                print("audit_error=metadata_check_failed", flush=True)
+                raise SystemExit(2) from None
+            PY
