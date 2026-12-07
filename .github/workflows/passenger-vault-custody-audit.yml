@@ -1,4 +1,4 @@
-name: Passenger vault custody audit and encrypted staging
+name: Passenger vault encrypted credential cutover
 on:
   push:
     branches: [audit/passenger-vault-20261207]
@@ -11,31 +11,37 @@ concurrency:
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
-      - name: Inspect production key source and stage encrypted credential without changing service
+      - name: Test local recovery and switch only the credential source with rollback
         uses: appleboy/ssh-action@v1
         with:
           host: 188.120.254.223
           username: root
           password: ${{ secrets.FLIGHT_BOT_SSH_PASSWORD }}
-          command_timeout: 3m
+          command_timeout: 5m
           script: |
             set -eu
             umask 077
-            python3 - <<'PY'
-            import hashlib
+            cd /opt/flight_bot
+            /opt/flight_bot/venv/bin/python - <<'PY'
+            import base64
             import hmac
+            import json
             import os
             import re
             import stat
             import subprocess
-            import tempfile
+            import sys
+            import time
+            import urllib.request
             from pathlib import Path
+            from bot.services.passenger_crypto import ProfileCrypto
+            from cryptography.exceptions import InvalidTag
 
-            def call(*args, input=None, timeout=30):
-                return subprocess.run(args, input=input, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, check=True, timeout=timeout).stdout
+            def call(*args, timeout=30):
+                return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      check=True, timeout=timeout).stdout
 
             def show(unit, prop):
                 return call("systemctl", "show", unit, "-p", prop, "--value").decode().strip()
@@ -43,7 +49,48 @@ jobs:
             def report(name, value):
                 print(name + "=" + str(value).lower(), flush=True)
 
-            phase = "identify_service"
+            def runtime(unit):
+                pid = int(show(unit, "MainPID"))
+                if pid <= 0:
+                    raise RuntimeError("unit inactive")
+                env = dict(x.split(b"=", 1) for x in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0") if b"=" in x)
+                if any(k in env for k in (b"PROFILE_ENCRYPTION_KEY", b"PROFILE_ENCRYPTION_KEYS", b"PROFILE_ENCRYPTION_ACTIVE_KEK")):
+                    raise RuntimeError("legacy key environment")
+                path = Path(os.fsdecode(env[b"CREDENTIALS_DIRECTORY"])) / "profile_kek"
+                return pid, path.read_bytes()
+
+            def protected(path):
+                st = path.lstat()
+                return stat.S_ISREG(st.st_mode) and st.st_uid == 0 and stat.S_IMODE(st.st_mode) == 0o600
+
+            def health(unit):
+                try:
+                    call("systemctl", "is-active", "--quiet", unit)
+                    call("systemctl", "is-active", "--quiet", "flight-bot")
+                    with urllib.request.urlopen("http://127.0.0.1:8790/health", timeout=3) as r:
+                        return r.status == 200
+                except Exception:
+                    return False
+
+            def wait_health(unit):
+                for _ in range(15):
+                    if health(unit):
+                        return True
+                    time.sleep(2)
+                return False
+
+            def from_bytes(raw):
+                s = raw.decode("ascii").strip()
+                if s.startswith("{"):
+                    ring = json.loads(s)
+                    keys = {k: base64.b64decode(v, altchars=b"-_", validate=True) for k,v in ring["keys"].items()}
+                    return ProfileCrypto(keys[ring["active"]], kek_id=ring["active"], old_keys=keys)
+                return ProfileCrypto(base64.b64decode(s, altchars=b"-_", validate=True))
+
+            phase = "preflight"
+            changed = False
+            restarted = False
+            dropin = None
             try:
                 units = []
                 for row in call("systemctl", "list-units", "--type=service", "--state=running",
@@ -52,96 +99,106 @@ jobs:
                     if "bot.passenger_web" in show(unit, "ExecStart"):
                         units.append(unit)
                 if len(units) != 1:
-                    raise RuntimeError("not unique")
+                    raise RuntimeError("ambiguous service")
                 unit = units[0]
-                pid = int(show(unit, "MainPID"))
-                if pid <= 0:
-                    raise RuntimeError("not running")
-                proc = Path("/proc") / str(pid)
-                status = (proc / "status").read_text()
-                euid = int(re.search(r"^Uid:\s+\d+\s+(\d+)", status, re.M).group(1))
-                egid = int(re.search(r"^Gid:\s+\d+\s+(\d+)", status, re.M).group(1))
-                env = dict(x.split(b"=", 1) for x in (proc / "environ").read_bytes().split(b"\0") if b"=" in x)
-                runtime = Path(os.fsdecode(env[b"CREDENTIALS_DIRECTORY"])) / "profile_kek"
-                info = runtime.stat()
-                report("runtime_mode", format(stat.S_IMODE(info.st_mode), "04o"))
-                report("runtime_owner_matches_service", info.st_uid == euid)
-                report("runtime_group_matches_service", info.st_gid == egid)
-                report("runtime_world_access", bool(info.st_mode & 0o007))
-                report("runtime_group_access", bool(info.st_mode & 0o070))
-                report("service_nonroot", euid != 0)
-                report("dynamic_user_enabled", show(unit, "DynamicUser") == "yes")
-                report("strict_policy_enabled", env.get(b"PROFILE_REQUIRE_SYSTEMD_CREDENTIAL") == b"1")
-                phase = "inspect_source"
-                # Never print the unit text, environment, paths from unit directives or secret bytes.
+                if not re.fullmatch(r"[a-zA-Z0-9_.@-]+\.service", unit):
+                    raise RuntimeError("unsafe unit")
+                pid, original = runtime(unit)
+                if not health(unit):
+                    raise RuntimeError("baseline health")
                 config = call("systemctl", "cat", unit).decode()
-                source = None
-                matches = []
-                for line in config.splitlines():
-                    m = re.match(r"^\s*(LoadCredentialEncrypted|LoadCredential|SetCredentialEncrypted|SetCredential)\s*=\s*profile_kek(?::(.*))?\s*$", line)
-                    if m:
-                        matches.append((m.group(1), m.group(2)))
-                report("profile_credential_directives_found", len(matches))
-                report("encrypted_directive_present", any("Encrypted" in kind for kind, _ in matches))
-                report("literal_plaintext_directive_present", any(kind == "SetCredential" for kind, _ in matches))
-                if len(matches) == 1 and matches[0][0] == "LoadCredential":
-                    path = matches[0][1]
-                    if path and path.startswith("/") and not any(c in path for c in '%"\\'):
-                        source = Path(path)
-                report("plain_source_identified", source is not None)
-                secret = runtime.read_bytes()
-                if not 0 < len(secret) <= 8192:
-                    raise RuntimeError("invalid length")
-                if source is not None and source.is_file():
-                    st = source.stat()
-                    report("plain_source_mode", format(stat.S_IMODE(st.st_mode), "04o"))
-                    report("plain_source_root_owned", st.st_uid == 0)
-                    report("plain_source_no_group_or_world_access", not bool(st.st_mode & 0o077))
-                    report("plain_source_matches_runtime", hmac.compare_digest(source.read_bytes(), secret))
-                    report("plain_source_outside_application", not source.resolve().is_relative_to(Path("/opt/flight_bot")))
-                phase = "stage_encrypted"
-                # Host-bound encrypted candidate only; the original key, service and DB remain untouched.
-                directory = Path("/etc/flight-bot-vault-stage")
-                directory.mkdir(mode=0o700, exist_ok=True)
-                d = directory.lstat()
-                if not stat.S_ISDIR(d.st_mode) or d.st_uid != 0 or stat.S_IMODE(d.st_mode) != 0o700:
-                    raise RuntimeError("unsafe staging directory")
-                target = directory / "profile_kek.cred"
-                if not target.exists():
-                    with tempfile.TemporaryDirectory(dir=directory) as tmp:
-                        candidate = Path(tmp) / "candidate.cred"
-                        call("systemd-creds", "encrypt", "--with-key=host", "--name=profile_kek",
-                             "-", str(candidate), input=secret)
-                        candidate.chmod(0o600)
-                        recovered = call("systemd-creds", "decrypt", "--name=profile_kek", str(candidate), "-")
-                        if not hmac.compare_digest(secret, recovered):
-                            raise RuntimeError("credential mismatch")
-                        os.link(candidate, target)
-                st = target.lstat()
-                if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o600:
-                    raise RuntimeError("unsafe staged credential")
+                # Refuse to reset any unrelated credential or override complicated configuration.
+                loads = re.findall(r"^\s*(LoadCredential(?:Encrypted)?)\s*=\s*(.*?)\s*$", config, re.M)
+                if len(loads) != 1 or loads[0][0] != "LoadCredential":
+                    raise RuntimeError("unexpected credential layout")
+                m = re.fullmatch(r"profile_kek:(/[a-zA-Z0-9_./-]+)", loads[0][1])
+                if not m or re.search(r"^\s*SetCredential(?:Encrypted)?\s*=\s*profile_kek(?:[:\s]|$)", config, re.M):
+                    raise RuntimeError("unexpected key source")
+                source = Path(m.group(1))
+                if not protected(source) or source.resolve().is_relative_to(Path("/opt/flight_bot")):
+                    raise RuntimeError("unsafe original source")
+                target = Path("/etc/flight-bot-vault-stage/profile_kek.cred")
+                if not protected(target):
+                    raise RuntimeError("unsafe encrypted candidate")
+                source_key = source.read_bytes()
                 recovered = call("systemd-creds", "decrypt", "--name=profile_kek", str(target), "-")
-                if not hmac.compare_digest(secret, recovered):
-                    raise RuntimeError("credential mismatch")
+                if not hmac.compare_digest(source_key, original) or not hmac.compare_digest(recovered, original):
+                    raise RuntimeError("key mismatch")
+                report("original_source_recoverable", True)
                 report("encrypted_candidate_matches_runtime", True)
-                report("encrypted_candidate_root_only", True)
-                phase = "transient_unit_test"
-                # A non-root transient unit must be able to read the decrypted credential.
-                # The child emits a hash only into a private pipe; neither hash nor key reaches CI logs.
-                code = "import hashlib,os,pathlib;print(hashlib.sha256((pathlib.Path(os.environ['CREDENTIALS_DIRECTORY'])/'profile_kek').read_bytes()).hexdigest())"
-                result = call("systemd-run", "--wait", "--pipe", "--quiet", "--collect",
-                              "-p", "DynamicUser=yes",
-                              "-p", "LoadCredentialEncrypted=profile_kek:" + str(target),
-                              "/usr/bin/python3", "-c", code, timeout=60).strip()
-                if not hmac.compare_digest(result, hashlib.sha256(secret).hexdigest().encode()):
-                    raise RuntimeError("transient unit mismatch")
-                report("encrypted_credential_nonroot_service_test", True)
-                report("live_service_pid_unchanged", int(show(unit, "MainPID")) == pid)
-                report("original_runtime_credential_unchanged", hmac.compare_digest(runtime.read_bytes(), secret))
-                report("actual_database_backup_separation_verified", False)
-                report("independent_key_recovery_verified", False)
-                report("staging_complete", True)
+
+                phase = "synthetic_restore"
+                # Exercise the actual installed PP3 implementation in both directions.
+                a, b = from_bytes(source_key), from_bytes(recovered)
+                payload = {"passenger":{"first_name":"SYNTHETIC","document":{"number":"TEST_ONLY"}}}
+                for enc, dec in ((a,b),(b,a)):
+                    envelope = enc.encrypt(payload, owner_id=42)
+                    if dec.decrypt(envelope, owner_id=42) != payload:
+                        raise RuntimeError("restore mismatch")
+                    try:
+                        dec.decrypt(envelope, owner_id=43)
+                    except (InvalidTag, ValueError):
+                        pass
+                    else:
+                        raise RuntimeError("wrong owner accepted")
+                report("synthetic_restore_both_directions", True)
+                report("synthetic_wrong_owner_rejected", True)
+                report("off_host_recovery_verified", False)
+
+                phase = "stage_dropin"
+                directory = Path("/etc/systemd/system") / (unit + ".d")
+                directory.mkdir(mode=0o755, exist_ok=True)
+                if directory.is_symlink() or directory.stat().st_uid != 0:
+                    raise RuntimeError("unsafe dropin directory")
+                dropin = directory / "zz-passenger-vault-encrypted.conf"
+                if dropin.exists() or dropin.is_symlink():
+                    raise RuntimeError("existing dropin")
+                # Reset only the single previously verified LoadCredential entry.
+                # Preserve all other unit configuration, including runtime user.
+                fd = os.open(dropin, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o644)
+                changed = True
+                with os.fdopen(fd, "w") as out:
+                    out.write("[Service]\nLoadCredential=\nLoadCredentialEncrypted=profile_kek:" + str(target) + "\n")
+                    out.flush()
+                    os.fsync(out.fileno())
+                call("systemctl", "daemon-reload")
+                current = call("systemctl", "cat", unit).decode()
+                current_loads = re.findall(r"^\s*(LoadCredential(?:Encrypted)?)\s*=\s*(.*?)\s*$", current, re.M)
+                if current_loads != loads + [("LoadCredential", ""), ("LoadCredentialEncrypted", "profile_kek:" + str(target))]:
+                    raise RuntimeError("dropin ordering")
+                call("systemd-analyze", "verify", unit, timeout=45)
+                report("unit_configuration_verified", True)
+
+                phase = "restart"
+                # systemd's normal graceful stop/start, no force and no database mutation.
+                restarted = True
+                call("systemctl", "restart", unit, timeout=90)
+                if not wait_health(unit):
+                    raise RuntimeError("health failure")
+                phase = "postcheck"
+                new_pid, new_key = runtime(unit)
+                if new_pid == pid or not hmac.compare_digest(new_key, original):
+                    raise RuntimeError("runtime key mismatch")
+                if not protected(source) or not hmac.compare_digest(source.read_bytes(), original):
+                    raise RuntimeError("rollback key missing")
+                report("encrypted_credential_active", True)
+                report("same_key_after_restart", True)
+                report("passenger_web_and_bot_healthy", True)
+                report("original_source_retained", True)
+                report("strict_code_policy_enabled", False)
+                report("database_backup_separation_verified", False)
+                report("cutover_complete", True)
             except Exception:
                 report("failed_phase", phase)
+                if changed:
+                    try:
+                        dropin.unlink()
+                        call("systemctl", "daemon-reload")
+                        if restarted:
+                            call("systemctl", "restart", unit, timeout=90)
+                        _, restored = runtime(unit)
+                        report("rollback_verified", wait_health(unit) and hmac.compare_digest(restored, original))
+                    except Exception:
+                        report("rollback_verified", False)
                 raise SystemExit(2) from None
             PY
