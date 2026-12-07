@@ -59,8 +59,10 @@ No production attestation is implied until the checks above are evidenced.
 ## Strict systemd credential mode (opt-in)
 
 The current patch adds `PROFILE_REQUIRE_SYSTEMD_CREDENTIAL=1`. When enabled,
-startup refuses a missing or invalid systemd credential, and refuses all three
-legacy key environment variables even if empty. Default is `0` for existing
+startup refuses a missing or invalid credential at the configured systemd
+credential path, and refuses all three legacy key environment variables even if
+empty. The application cannot attest that systemd supplied the credential or
+that its source was encrypted; verify the effective production unit separately. Default is `0` for existing
 installations. This is a startup guard, not a remote KMS or an attestation of
 the operating system. Never set the flag before staging the existing KEK.
 
@@ -99,3 +101,7 @@ Operator sequence (requires authorized access to the actual host):
 Systemd documentation:
 https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html
 https://www.freedesktop.org/software/systemd/man/latest/systemd-creds.html
+
+The keyring validation prevents ambiguity within a single configuration; it
+cannot detect a key ID reused with different material across separate restarts.
+Operator-controlled key IDs and verified restoration remain mandatory.

@@ -140,7 +140,7 @@ def test_checkout_result_and_profile_purpose_cannot_be_interchanged():
     assert crypto.decrypt(envelope, owner_id=42, purpose="checkout-result") == _profile()
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def isolated_key_environment(monkeypatch):
     for name in ("PROFILE_REQUIRE_SYSTEMD_CREDENTIAL", "CREDENTIALS_DIRECTORY",
                  "PROFILE_ENCRYPTION_KEY", "PROFILE_ENCRYPTION_KEYS",
@@ -187,3 +187,24 @@ def test_invalid_credential_policy_is_not_silently_disabled(isolated_key_environ
     monkeypatch.setenv("PROFILE_REQUIRE_SYSTEMD_CREDENTIAL", "true")
     with pytest.raises(RuntimeError, match="Invalid profile credential policy"):
         ProfileCrypto.from_environment()
+
+
+def test_oversized_credential_fails_closed(tmp_path, monkeypatch):
+    (tmp_path / "profile_kek").write_bytes(b"x" * 8193)
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv("PROFILE_REQUIRE_SYSTEMD_CREDENTIAL", "1")
+    with pytest.raises(RuntimeError, match="credential is invalid"):
+        ProfileCrypto.from_environment()
+
+
+@pytest.mark.parametrize("name,value", [
+    ("PROFILE_ENCRYPTION_KEYS", "{invalid-secret-json"),
+    ("PROFILE_ENCRYPTION_KEY", "invalid-secret-base64"),
+])
+def test_invalid_legacy_key_config_suppresses_exception_chain(name, value, monkeypatch):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError) as err:
+        ProfileCrypto.from_environment()
+    assert err.value.__cause__ is None
+    assert err.value.__suppress_context__
+    assert value not in str(err.value)

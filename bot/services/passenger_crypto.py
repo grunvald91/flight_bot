@@ -80,7 +80,8 @@ class ProfileCrypto:
                 raise RuntimeError("Profile key environment variables are forbidden by credential policy")
         if credential_dir:
             try:
-                value = (Path(credential_dir) / "profile_kek").read_bytes()
+                with (Path(credential_dir) / "profile_kek").open("rb") as credential:
+                    value = credential.read(8193)
                 if not value or len(value) > 8192:
                     raise ValueError("Invalid credential")
                 text = value.decode("ascii").strip()
@@ -105,15 +106,15 @@ class ProfileCrypto:
                 decoded = {kid: _decode(value) for kid, value in keys.items()}
                 active = os.environ["PROFILE_ENCRYPTION_ACTIVE_KEK"]
                 return cls(decoded[active], kek_id=active, old_keys=decoded)
-            except (ValueError, KeyError, TypeError) as exc:
-                raise RuntimeError("Profile encryption keyring is invalid") from exc
+            except (ValueError, KeyError, TypeError):
+                raise RuntimeError("Profile encryption keyring is invalid") from None
         encoded = os.getenv("PROFILE_ENCRYPTION_KEY", "")
         if not encoded:
             raise RuntimeError("PROFILE_ENCRYPTION_KEY is not configured")
         try:
             return cls(_decode(encoded), kek_id="1")
-        except ValueError as exc:
-            raise RuntimeError("PROFILE_ENCRYPTION_KEY is invalid") from exc
+        except ValueError:
+            raise RuntimeError("PROFILE_ENCRYPTION_KEY is invalid") from None
 
     @staticmethod
     def _aad(owner_id: int, profile_id: str, field: str, purpose: str) -> bytes:
