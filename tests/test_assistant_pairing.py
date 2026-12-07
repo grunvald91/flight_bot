@@ -179,7 +179,13 @@ def test_dot_guide_button_is_in_more_and_explains_manual_confirmation(monkeypatc
     assert "Паспорт вводи только в защищённой форме" in guest_message
     assert "нажми «Разрешить»" in guest_message
     assert all(b.copy_text is not None for row in forbidden_control.inline_keyboard for b in row)
-    assert any("хранилище" in b.copy_text.text for row in forbidden_control.inline_keyboard for b in row)
+    own = next(b.copy_text.text for row in forbidden_control.inline_keyboard for b in row if b.text == "Копировать своё")
+    for term in ("Docker Compose", "HTTPS", "AES-256-GCM", "ключи вне БД", "без паспортов", "после подтверждения", "вымышленных данных"):
+        assert term in own
+    assert own in guest_message
+    assert "прямой интеграции пока нет" in guest_message
+    assert "отзыв доступа" in guest_message
+    assert "оплата вручную" in guest_message
     assert len(forbidden_control.inline_keyboard[-1])==2
     assert all(len(b.copy_text.text)<=256 for b in forbidden_control.inline_keyboard[-1])
     _, admin_control = _dot_guide(allowed=True, issue=True)
