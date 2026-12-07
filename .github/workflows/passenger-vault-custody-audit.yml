@@ -107,8 +107,9 @@ jobs:
                 if not health(unit):
                     raise RuntimeError("baseline health")
                 config = call("systemctl", "cat", unit).decode()
+                # Regression: an empty reset must not consume the next directive.
                 # Refuse to reset any unrelated credential or override complicated configuration.
-                loads = re.findall(r"^\s*(LoadCredential(?:Encrypted)?)\s*=\s*(.*?)\s*$", config, re.M)
+                loads = re.findall(r"^[ \t]*(LoadCredential(?:Encrypted)?)[ \t]*=[ \t]*([^\r\n]*?)[ \t]*$", config, re.M)
                 if len(loads) != 1 or loads[0][0] != "LoadCredential":
                     raise RuntimeError("unexpected credential layout")
                 m = re.fullmatch(r"profile_kek:(/[a-zA-Z0-9_./-]+)", loads[0][1])
@@ -161,11 +162,14 @@ jobs:
                     out.write("[Service]\nLoadCredential=\nLoadCredentialEncrypted=profile_kek:" + str(target) + "\n")
                     out.flush()
                     os.fsync(out.fileno())
+                phase = "reload_configuration"
                 call("systemctl", "daemon-reload")
+                phase = "verify_dropin_order"
                 current = call("systemctl", "cat", unit).decode()
-                current_loads = re.findall(r"^\s*(LoadCredential(?:Encrypted)?)\s*=\s*(.*?)\s*$", current, re.M)
+                current_loads = re.findall(r"^[ \t]*(LoadCredential(?:Encrypted)?)[ \t]*=[ \t]*([^\r\n]*?)[ \t]*$", current, re.M)
                 if current_loads != loads + [("LoadCredential", ""), ("LoadCredentialEncrypted", "profile_kek:" + str(target))]:
                     raise RuntimeError("dropin ordering")
+                phase = "verify_systemd_unit"
                 call("systemd-analyze", "verify", unit, timeout=45)
                 report("unit_configuration_verified", True)
 
