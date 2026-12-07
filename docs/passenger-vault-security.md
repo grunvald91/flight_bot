@@ -54,3 +54,48 @@ verify restore and rewrap, and account for in-flight booking fingerprints
 (which use the active KEK and can require a fresh confirmation).
 
 No production attestation is implied until the checks above are evidenced.
+
+
+## Strict systemd credential mode (opt-in)
+
+The current patch adds `PROFILE_REQUIRE_SYSTEMD_CREDENTIAL=1`. When enabled,
+startup refuses a missing or invalid systemd credential, and refuses all three
+legacy key environment variables even if empty. Default is `0` for existing
+installations. This is a startup guard, not a remote KMS or an attestation of
+the operating system. Never set the flag before staging the existing KEK.
+
+Operator sequence (requires authorized access to the actual host):
+
+1. Identify the running passenger-web unit, actual runtime user, and the
+   current key source. Check whether any application code loads dotenv after
+   systemd has sanitized the environment. Avoid printing secret values.
+2. Transfer the **existing** key/keyring unchanged to a dedicated credential
+   outside application and database backup trees. Prefer systemd encrypted
+   credentials when the host and recovery plan support them. Retain separately
+   controlled recoverable copies of the KEK, including retained older IDs.
+   Do not generate a new key just to change storage location.
+3. Stage and validate a unit drop-in for the actual passenger-web unit. Example
+   (adapt the credential path to the real host, not a claim that it exists):
+
+   ```ini
+   [Service]
+   LoadCredentialEncrypted=profile_kek:/etc/credstore.encrypted/profile_kek
+   Environment=PROFILE_REQUIRE_SYSTEMD_CREDENTIAL=1
+   UnsetEnvironment=PROFILE_ENCRYPTION_KEY PROFILE_ENCRYPTION_KEYS PROFILE_ENCRYPTION_ACTIVE_KEK
+   ```
+
+   If encrypted credentials are not available, a root-owned, access-restricted
+   source via LoadCredential can be a transitional measure; it does not offer
+   equivalent protection against theft of the source file. Do not retain both
+   LoadCredential and LoadCredentialEncrypted entries for the same name.
+4. Verify that every service which actually decrypts profiles can still access
+   its required key. Test with synthetic profiles, verify readiness and restore
+   from a synthetic DB backup independently of the key backup.
+5. Remove obsolete plaintext key copies only after a successful recovery test.
+   Do not print the environment, credential contents, or passenger records.
+   Roll back the unit/configuration if readiness fails; never replace the KEK
+   or rewrite existing profiles to make startup pass.
+
+Systemd documentation:
+https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html
+https://www.freedesktop.org/software/systemd/man/latest/systemd-creds.html

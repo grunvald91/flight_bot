@@ -66,7 +66,18 @@ class ProfileCrypto:
 
     @classmethod
     def from_environment(cls) -> "ProfileCrypto":
+        require_credential = os.getenv("PROFILE_REQUIRE_SYSTEMD_CREDENTIAL", "0")
+        if require_credential not in {"0", "1"}:
+            raise RuntimeError("Invalid profile credential policy")
         credential_dir = os.getenv("CREDENTIALS_DIRECTORY")
+        if require_credential == "1":
+            if not credential_dir:
+                raise RuntimeError("Systemd profile credential is required")
+            if any(name in os.environ for name in (
+                "PROFILE_ENCRYPTION_KEY", "PROFILE_ENCRYPTION_KEYS",
+                "PROFILE_ENCRYPTION_ACTIVE_KEK",
+            )):
+                raise RuntimeError("Profile key environment variables are forbidden by credential policy")
         if credential_dir:
             try:
                 value = (Path(credential_dir) / "profile_kek").read_bytes()
