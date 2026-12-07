@@ -27,6 +27,20 @@ def _decode(value: str) -> bytes:
     return base64.b64decode(value, altchars=b"-_", validate=True)
 
 
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    """Reject ambiguous keyring configuration instead of silently taking the last key."""
+    result = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError("Duplicate keyring member")
+        result[name] = value
+    return result
+
+
+def _valid_kek_id(value: object) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 64 and value.isascii()
+
+
 def _canonical(value: object) -> bytes:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
@@ -37,13 +51,17 @@ class ProfileCrypto:
     def __init__(self, key: bytes, *, kek_id: str = "1", old_keys: dict[str, bytes] | None = None):
         if not isinstance(key, bytes) or len(key) != 32:
             raise ValueError("PROFILE_ENCRYPTION_KEY must decode to exactly 32 bytes")
-        if not kek_id or not kek_id.isascii() or len(kek_id) > 64:
+        if not _valid_kek_id(kek_id):
             raise ValueError("Invalid KEK identifier")
         self.kek_id = kek_id
         self._keys = dict(old_keys or {})
-        self._keys[kek_id] = key
+        if any(not _valid_kek_id(kid) for kid in self._keys):
+            raise ValueError("Invalid KEK identifier")
         if any(not isinstance(k, bytes) or len(k) != 32 for k in self._keys.values()):
             raise ValueError("Every KEK must be 32 bytes")
+        if kek_id in self._keys and self._keys[kek_id] != key:
+            raise ValueError("Conflicting KEK for active identifier")
+        self._keys[kek_id] = key
         self._key = key  # Preserves existing fingerprint derivation across key migration only with same active key.
 
     @classmethod
@@ -56,7 +74,11 @@ class ProfileCrypto:
                     raise ValueError("Invalid credential")
                 text = value.decode("ascii").strip()
                 if text.startswith("{"):
-                    ring = json.loads(text)
+                    ring = json.loads(text, object_pairs_hook=_unique_json_object)
+                    if (not isinstance(ring, dict) or set(ring) != {"active", "keys"}
+                            or not isinstance(ring["keys"], dict) or not ring["keys"]
+                            or not _valid_kek_id(ring["active"])):
+                        raise ValueError("Invalid credential keyring")
                     active = ring["active"]
                     decoded = {name: _decode(encoded) for name, encoded in ring["keys"].items()}
                     return cls(decoded[active], kek_id=active, old_keys=decoded)
@@ -66,7 +88,7 @@ class ProfileCrypto:
         configured = os.getenv("PROFILE_ENCRYPTION_KEYS")
         if configured:
             try:
-                keys = json.loads(configured)
+                keys = json.loads(configured, object_pairs_hook=_unique_json_object)
                 if not isinstance(keys, dict) or not keys:
                     raise ValueError("Invalid keyring")
                 decoded = {kid: _decode(value) for kid, value in keys.items()}

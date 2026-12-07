@@ -91,3 +91,50 @@ def test_systemd_credential_keyring_rotation(tmp_path, monkeypatch):
     assert crypto.decrypt(old_envelope, owner_id=42) == _profile()
     rotated = crypto.rewrap(old_envelope, owner_id=42)
     assert ProfileCrypto(new_key, kek_id="2").decrypt(rotated, owner_id=42) == _profile()
+
+
+def test_keyring_rejects_reuse_of_active_id_with_different_key():
+    with pytest.raises(ValueError, match="Conflicting KEK"):
+        ProfileCrypto(b"a" * 32, kek_id="1", old_keys={"1": b"b" * 32})
+    with pytest.raises(ValueError, match="Invalid KEK identifier"):
+        ProfileCrypto(b"a" * 32, old_keys={"": b"b" * 32})
+
+
+@pytest.mark.parametrize("source", ["credential", "environment"])
+def test_duplicate_keyring_members_fail_closed(source, tmp_path, monkeypatch):
+    first = base64.urlsafe_b64encode(b"a" * 32).decode()
+    second = base64.urlsafe_b64encode(b"b" * 32).decode()
+    ambiguous = '{"1":"' + first + '","1":"' + second + '"}'
+    monkeypatch.setenv("PROFILE_ENCRYPTION_KEY", first)
+    monkeypatch.setenv("PROFILE_ENCRYPTION_ACTIVE_KEK", "1")
+    if source == "credential":
+        (tmp_path / "profile_kek").write_text(
+            '{"active":"1","keys":' + ambiguous + '}', encoding="ascii")
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    else:
+        monkeypatch.delenv("CREDENTIALS_DIRECTORY", raising=False)
+        monkeypatch.setenv("PROFILE_ENCRYPTION_KEYS", ambiguous)
+    with pytest.raises(RuntimeError, match="invalid"):
+        ProfileCrypto.from_environment()
+
+
+@pytest.mark.parametrize("document", [
+    '{"active":"1","keys":[]}',
+    '{"active":[],"keys":{}}',
+    '{"active":"1","keys":{},"unknown":true}',
+    '{"active":"1","active":"2","keys":{}}',
+])
+def test_malformed_systemd_keyring_never_falls_back(document, tmp_path, monkeypatch):
+    (tmp_path / "profile_kek").write_text(document, encoding="ascii")
+    monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(tmp_path))
+    monkeypatch.setenv("PROFILE_ENCRYPTION_KEY", base64.urlsafe_b64encode(b"a" * 32).decode())
+    with pytest.raises(RuntimeError, match="credential is invalid"):
+        ProfileCrypto.from_environment()
+
+
+def test_checkout_result_and_profile_purpose_cannot_be_interchanged():
+    crypto = ProfileCrypto(secrets.token_bytes(32))
+    envelope = crypto.encrypt(_profile(), owner_id=42, purpose="checkout-result")
+    with pytest.raises(ValueError, match="purpose mismatch"):
+        crypto.decrypt(envelope, owner_id=42)
+    assert crypto.decrypt(envelope, owner_id=42, purpose="checkout-result") == _profile()
