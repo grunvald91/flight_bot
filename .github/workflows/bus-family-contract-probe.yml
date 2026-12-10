@@ -1,0 +1,78 @@
+name: Read-only bus family contract probe
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/bus-family-contract-probe.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'mcp>=1.26,<2'
+      - name: Inspect public search and detail responses without booking
+        run: |
+          python - <<'PY'
+          import asyncio, json
+          from datetime import date, timedelta
+          from mcp import ClientSession
+          from mcp.client.streamable_http import streamable_http_client
+
+          def decode(result):
+              if result.isError:
+                  raise RuntimeError("Read-only MCP call failed")
+              raw = result.structuredContent or json.loads(next(c.text for c in result.content if getattr(c, "text", None)))
+              if isinstance(raw, dict) and "result" in raw:
+                  raw = raw["result"]
+                  if isinstance(raw, str):
+                      raw = json.loads(raw)
+              if not isinstance(raw, dict) or "error" in raw:
+                  raise RuntimeError("Unexpected provider response")
+              return raw
+
+          def describe(obj, path="", depth=0):
+              if depth>7:
+                  return
+              if isinstance(obj, dict):
+                  for k,v in obj.items():
+                      field=f"{path}.{k}" if path else k
+                      if any(word in k.lower() for word in ("age","child","passenger","fare","requirement","discount","document","rule")):
+                          if isinstance(v,(str,int,float,bool,type(None))) or isinstance(v,(dict,list)) and len(json.dumps(v,ensure_ascii=False))<6000:
+                              print(field, json.dumps(v,ensure_ascii=False))
+                          else:
+                              print(field, type(v).__name__)
+                      if isinstance(v,(dict,list)):
+                          describe(v,field,depth+1)
+              elif isinstance(obj,list):
+                  for i,v in enumerate(obj[:2]):
+                      describe(v,f"{path}[{i}]",depth+1)
+
+          async def main():
+              async with streamable_http_client("https://mcp.tutu.ru/mcp") as (read,write,_):
+                  async with ClientSession(read,write) as session:
+                      await session.initialize()
+                      day=(date.today()+timedelta(days=7)).isoformat()
+                      for origin,destination in [("Москва","Тула"),("Москва","Санкт-Петербург")]:
+                          try:
+                              raw=decode(await session.call_tool("search_bus",{"origin":origin,"destination":destination,"departure_date":day,"adults":1,"children":1,"page_size":3,"view":"full"}))
+                              print("ROUTE",origin,destination,"RESPONSE KEYS",list(raw))
+                              print("META KEYS",list(raw.get("meta") or {}))
+                              for offer in (raw.get("offers") or [])[:2]:
+                                  print("OFFER KEYS",list(offer))
+                                  describe(offer)
+                                  ref=offer.get("details_ref")
+                                  if not isinstance(ref,dict) or not ref:
+                                      print("NO DETAILS REFERENCE")
+                                      continue
+                                  detail=decode(await session.call_tool("get_offer_details",{"product_type":"bus","details_ref":ref}))
+                                  print("DETAIL KEYS",list(detail))
+                                  describe(detail)
+                          except Exception as exc:
+                              print("PROBE UNAVAILABLE",type(exc).__name__)
+          asyncio.run(main())
+          PY
