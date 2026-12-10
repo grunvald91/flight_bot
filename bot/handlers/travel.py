@@ -550,6 +550,10 @@ async def cb_travel_buy(callback: CallbackQuery):
                                  "и email или повторите поиск позже.")
             return
 
+    if mode == "railway" and _private_callback(callback):
+        if await _open_rail_checkout(callback, fresh, route):
+            return
+
     if mode == "bus" and _private_callback(callback):
         data = {"offers": [fresh], "meta": {**route, "owner_id": callback.from_user.id,
                 "chat_id": message.chat.id, "message_id": message.message_id}}
@@ -1222,6 +1226,8 @@ def _ground_card(key,payload):
     elif mode=="bus": lines.append("Цены за всю выбранную группу.")
     else: lines.append("Цены за один билет, не за всю группу.")
     rows=[]
+    selected_rail = bool(meta.get("selected_rail"))
+    from bot.handlers.rail_seats import rail_selection_refs
     for i,item in enumerate(payload["offers"]):
         segments=[s for leg in item.get("legs") or [] if isinstance(leg,dict) for s in leg.get("segments") or [] if isinstance(s,dict)]
         first=segments[0] if segments else {}
@@ -1238,15 +1244,22 @@ def _ground_card(key,payload):
                       f"{price:,.2f} ₽".replace(",", " ") if price % 1 else _money(price))
         lines.extend([f"<b>{i+1}. {time} · {price_text}</b>",f"{_ground_label(first.get('from') or leg_from)} → {_ground_label(last.get('to') or leg_to)}",f"{_ground_label(number)} · {carrier}",""])
         url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
-        if mode=="railway" and item.get("details_ref"):
-            rows.append([InlineKeyboardButton(text=f"{i+1}. Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
+        if mode=="railway" and rail_selection_refs(item):
+            rows.append([InlineKeyboardButton(text="Выбрать вагон и места" if selected_rail else f"{i+1}. Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
+        if selected_rail:
+            if item.get("checkout_ref") or url:
+                rows.append([InlineKeyboardButton(text="Оформить на сайте Туту", callback_data=f"groundsite:{key}:{i}")])
+            continue
         if item.get("checkout_ref") or url:
-            label=f"{i+1}. "+("Купить / расписание" if mode=="etrain" else "Оформить на Туту")
+            label=f"{i+1}. "+("Расписание" if mode=="etrain" else "Оформить билет")
             rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
                          InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
         else:
             rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}")])
     if not payload["offers"]: lines.append("В полученной выдаче нет подтверждённых вариантов для выбранного состава.")
+    if selected_rail:
+        lines.append("Выберите вагон и места, затем проверьте пассажиров в защищённой форме. Цена уточняется при выборе мест.")
+        return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
     nav=[]
     if meta["page"]>1: nav.append(InlineKeyboardButton(text="← Назад",callback_data=f"groundpage:{key}:prev"))
     if meta["has_next"]: nav.append(InlineKeyboardButton(text="Далее →",callback_data=f"groundpage:{key}:next"))
@@ -1255,7 +1268,7 @@ def _ground_card(key,payload):
     if sum(party.values())==1:
         rows.append([InlineKeyboardButton(text="🔔 Следить за ценой",callback_data=f"groundwatch:{key}:{mode}")])
     rows.append([InlineKeyboardButton(text="🔍 Новый поиск",callback_data="menu:search")])
-    lines.append("Цена и наличие проверяются на Туту. Электрички: ссылка ведёт к расписанию." if mode=="etrain" else "Цена и наличие проверяются на Туту. Оформление пока на сайте.")
+    lines.append("Ссылка ведёт к расписанию, не к оплате." if mode=="etrain" else "Цена и наличие проверяются на Туту. Оформление с профилем доступно для поддерживаемых билетов.")
     return "\n".join(lines),InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -1344,9 +1357,32 @@ async def ground_buy(callback: CallbackQuery):
         return
     item=data["offers"][int(parts[2])]
     await callback.answer()
+    if data["meta"]["mode"] == "railway" and await _open_rail_checkout(callback, item, data["meta"]):
+        return
     if await _open_bus_profile(callback, data, item, parts[1], parts[2]):
         return
     await _ground_site_link(callback,data,item)
+
+
+async def _open_rail_checkout(callback, item, meta):
+    """Reuse the existing seat selector with a single selected train, not a new search."""
+    from bot.handlers.rail_seats import rail_selection_refs
+    if not _private_callback(callback) or not rail_selection_refs(item):
+        return False
+    data = {"offers": [item], "meta": {**meta, "kind": "multitransport", "mode": "railway",
+            "owner_id": callback.from_user.id, "chat_id": callback.message.chat.id,
+            "page": 1, "sort": "price_asc", "has_next": False, "watch_modes": [],
+            "selected_rail": True, "message_id": None}}
+    key = tutu_search_cache.put(data)
+    text, markup = _ground_card(key, data)
+    try:
+        sent = await callback.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
+        data["meta"]["message_id"] = sent.message_id
+    except Exception:
+        tutu_search_cache.discard(key)
+        logger.warning("Could not display selected train; details suppressed")
+        await callback.message.answer("Не удалось открыть выбранный поезд. Повторите действие.")
+    return True
 
 
 async def _open_bus_profile(callback, data, item, key, index):
@@ -1391,7 +1427,7 @@ async def ground_site(callback: CallbackQuery):
     data=tutu_search_cache.get(parts[1]) if len(parts)==3 else None
     meta=(data or {}).get("meta") or {}
     markup=getattr(callback.message,"reply_markup",None)
-    if not data or not _private_callback(callback) or meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=callback.message.chat.id or meta.get("mode")!="bus" or not _ground_day(meta.get("departure_date")) or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["offers"]) or not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+    if not data or not _private_callback(callback) or meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=callback.message.chat.id or meta.get("mode") not in ("bus", "railway") or (meta.get("mode") == "railway" and meta.get("message_id") != callback.message.message_id) or not _ground_day(meta.get("departure_date")) or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["offers"]) or not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
         await callback.answer("Предложение устарело.",show_alert=True)
         return
     await callback.answer()
@@ -1614,10 +1650,11 @@ async def ground_view(callback: CallbackQuery):
     from bot.services.search_orchestrator import ticket_context
     item = data["offers"][index]
     rows = []
-    if meta["mode"]=="railway" and item.get("details_ref"):
+    from bot.handlers.rail_seats import rail_selection_refs
+    if meta["mode"]=="railway" and rail_selection_refs(item):
         rows.append([InlineKeyboardButton(text="Выбрать вагон и места",callback_data=f"railopen:{key}:{index}")])
     if item.get("checkout_ref") or _ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url")):
-        rows.append([InlineKeyboardButton(text="Купить / расписание" if meta["mode"]=="etrain" else "Оформить на Туту",callback_data=f"groundbuy:{key}:{index}")])
+        rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить билет",callback_data=f"groundbuy:{key}:{index}")])
     rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
                  InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
                  InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
