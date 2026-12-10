@@ -689,17 +689,24 @@ async def cb_tutu_buy(callback: CallbackQuery):
     await _send_checkout_link(callback, checkout_ref)
 
 
-async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, offer=None):
+async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, offer=None, acknowledge=True):
     """Build a provider link on explicit click; do not re-search or book here."""
     from bot.handlers.travel import _ground_url
-    await callback.answer("Готовлю ссылку Туту…")
+    if acknowledge:
+        await callback.answer("Готовлю ссылку Туту…")
     try:
         result = await tutu_mcp.create_checkout_link(checkout_ref)
     except Exception as exc:
-        logger.warning("Tutu checkout link failed: %s", exc)
-        await callback.message.answer(
-            "Не удалось сформировать точную ссылку. Повторите поиск через /tutu."
-        )
+        logger.warning("Tutu checkout link failed; details suppressed")
+        fallback = (_ground_url((offer or {}).get("search_results_url"))
+                    or _ground_url(checkout_ref.get("search_results_url"))
+                    or _ground_url(checkout_ref.get("fallback_url")))
+        if fallback:
+            await callback.message.answer("Не удалось сформировать ссылку оформления. Откроются результаты поиска.",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="Открыть результаты на Туту", url=fallback)]]))
+        else:
+            await callback.message.answer("Не удалось сформировать точную ссылку. Повторите поиск.")
         return
 
     from bot.services.purchase_followup import from_callback, trip_from_offer
@@ -727,7 +734,10 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, of
             return
 
     checkout_url = _ground_url(result.get("checkout_url"))
-    fallback_url = _ground_url(result.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
+    fallback_url = (_ground_url(result.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
+                    or _ground_url((offer or {}).get("search_results_url")) or _ground_url(checkout_ref.get("fallback_url")))
+    if kind == "search_redirect":
+        fallback_url, checkout_url = fallback_url or checkout_url, None
     rows = []
     if checkout_url:
         rows.append([InlineKeyboardButton(text="Перейти к оформлению на Туту", url=checkout_url)])
