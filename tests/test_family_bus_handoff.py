@@ -116,9 +116,116 @@ async def test_failed_family_refresh_only_opens_search(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_family_bus_does_not_open_adult_only_secure_form(monkeypatch):
-    from bot.services import passenger_profile_store
+async def test_family_bus_opens_secure_form_only_after_exact_refresh(monkeypatch):
+    from bot.services import ground_booking, passenger_profile_store
+    cb=callback()
+    fresh=ground_booking.bus_payload(offer(hash="fresh"),meta())["checkout_ref"]
+    refresh=AsyncMock(return_value=fresh)
+    monkeypatch.setattr(ground_booking,"refresh_bus",refresh)
+    launch=AsyncMock(return_value="opaque-token")
+    monkeypatch.setattr(passenger_profile_store,"create_web_launch",launch)
+    assert await travel._open_bus_profile(cb,{"meta":meta()},offer(),"abc","0")
+    assert launch.await_args.kwargs["payload"]["checkout_ref"]==fresh
+    assert launch.await_args.kwargs["payload"]["family_bus"] is True
+    assert cb.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].web_app
+
+
+@pytest.mark.asyncio
+async def test_failed_family_profile_refresh_does_not_create_launch(monkeypatch):
+    from bot.services import ground_booking, passenger_profile_store
+    monkeypatch.setattr(ground_booking,"refresh_bus",AsyncMock(side_effect=ValueError))
     launch=AsyncMock()
     monkeypatch.setattr(passenger_profile_store,"create_web_launch",launch)
-    assert not await travel._open_bus_profile(callback(),{"meta":meta()},offer(),"abc","0")
+    assert await travel._open_bus_profile(callback(),{"meta":meta()},offer(),"abc","0")
     launch.assert_not_awaited()
+
+
+def family_payload():
+    from bot.services.ground_booking import bus_payload
+    return bus_payload(offer(),meta())
+
+
+def profiles():
+    from bot import passenger_web as web
+    a=web._validated_profile(web.ProfileInput(first_name="ТЕСТ",last_name="ВЗРОСЛЫЙ",birthday="1990-01-01",
+        sex="MALE",document_type="RUSSIAN_PASSPORT",document_number="0000000000",
+        email="synthetic@example.invalid",phone="+79990001122",storage_consent=True))
+    b=web._validated_profile(web.ProfileInput(first_name="ТЕСТ",last_name="РЕБЕНОК",
+        birthday=f"{date.today().year-7}-01-01",sex="FEMALE",document_type="BIRTH_CERTIFICATE",
+        document_number="II-МЮ-123456",email="synthetic@example.invalid",phone="+79990001122",storage_consent=True))
+    return web._pack_profiles({"primary":a,"child":b}),a,b
+
+
+def test_family_payload_validates_summary_and_duplicate_guard():
+    from bot.services.ground_booking import checked_ground_payload,bus_payload
+    from bot.services.passenger_profile_store import _checkout_hash
+    p=family_payload()
+    assert checked_ground_payload(p)["passengers_child"]==1
+    m=meta()
+    m["party"]={"adults":1,"children":0,"infants":0}
+    assert _checkout_hash(p)==_checkout_hash(bus_payload(offer(children=0),m))
+    p["offer_summary"]["passengers_child"]=0
+    with pytest.raises(ValueError):
+        checked_ground_payload(p)
+
+
+@pytest.mark.parametrize("ids,confirmed", [
+    (["primary","child"],False),(["child","primary"],True),
+    (["primary","primary"],True),(["primary"],True),
+])
+def test_family_selection_fails_without_matching_confirmed_slots(ids,confirmed):
+    from bot import passenger_web as web
+    from fastapi import HTTPException
+    collection,_,_=profiles()
+    with pytest.raises(HTTPException):
+        web._booking_selection(collection,web.BookingPrepare(profile_ids=ids,family_review=True,
+            bus_child_fare_confirmed=confirmed,review_full=True,expected_version=1),family_payload())
+
+
+@pytest.mark.asyncio
+async def test_family_checkout_prepare_confirm_sends_exact_categories_and_fresh_offer(monkeypatch):
+    from bot import passenger_web as web
+    from bot.services.passenger_crypto import ProfileCrypto
+    from bot.services import purchase_followup
+    from fastapi import HTTPException
+    collection,a,b=profiles()
+    p=family_payload()
+    fresh={**p["checkout_ref"],"offer_hash":"fresh"}
+    session={"purpose":"booking","checkout_state":"DRAFT","telegram_id":123,"launch_id":456,"payload":p}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"t"*32))
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    monkeypatch.setattr(web,"_recheck_ground",AsyncMock(return_value=fresh))
+    saved={}
+    async def prepare(launch,owner,fingerprint,version,token_hash):
+        saved.update(fingerprint=fingerprint,version=version,token_hash=token_hash)
+        return True
+    async def begin(launch,owner,token,fingerprint,version):
+        return saved["fingerprint"]==fingerprint and saved["version"]==version and saved["token_hash"]==web.hashlib_sha256(token)
+    monkeypatch.setattr(web,"prepare_booking",prepare)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    monkeypatch.setattr(web,"finish_booking",AsyncMock())
+    monkeypatch.setattr(purchase_followup,"safe_schedule",AsyncMock())
+    provider=AsyncMock(return_value={"pay_url":"https://www.tutu.ru/synthetic"})
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    args={"profile_ids":["primary","child"],"family_review":True,"bus_child_fare_confirmed":True}
+    result=await web.api_prepare_booking(web.BookingPrepare(**args,review_full=True,expected_version=1),None)
+    assert [r["voyager_type"] for r in result["reviews"]]==["ADULT","CHILD"]
+    assert result["reviews"][1]["age_on_departure"]<18
+    provider.assert_not_awaited()
+    confirm={**args,"reviewed_full":True,"confirmed":True,"confirmation_token":result["confirmation_token"]}
+    with pytest.raises(HTTPException):
+        await web.api_confirm_booking(web.BookingConfirmation(**{**confirm,"bus_child_fare_confirmed":False}),None)
+    provider.assert_not_awaited()
+    payment=await web.api_confirm_booking(web.BookingConfirmation(**confirm),None)
+    assert payment["pay_url"]=="https://www.tutu.ru/synthetic"
+    provider.assert_awaited_once_with(passengers=[{**a["passenger"],"voyager_type":"ADULT"},
+        {**b["passenger"],"voyager_type":"CHILD"}],customer=a["customer"],bus_offer=fresh)
+
+
+@pytest.mark.asyncio
+async def test_family_registration_refresh_rejects_changed_price():
+    from bot.services.ground_booking import refresh_bus
+    with pytest.raises(ValueError,match="price changed"):
+        await refresh_bus(family_payload(),api([offer(price=2500)]))
