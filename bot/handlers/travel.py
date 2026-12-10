@@ -576,7 +576,9 @@ async def _travel_site_link(callback, item, mode, route, *, verified=True):
         # The existing flight handler understands separate self-transfer tickets.
         await _send_checkout_link(callback, ref, offer=item, acknowledge=False)
         return
-    direct = _ground_url(item.get("checkout_url")) if verified else None
+    family_bus = mode == "bus" and (route.get("party") or {}).get("children", 0) > 0
+    # For family buses only the fresh checkout reference may generate a handoff.
+    direct = _ground_url(item.get("checkout_url")) if verified and not family_bus else None
     if direct and direct == search:
         direct = None
     if not direct and ref and verified:
@@ -594,15 +596,16 @@ async def _travel_site_link(callback, item, mode, route, *, verified=True):
     if mode == "etrain":
         search, direct = search or direct, None
     if direct:
-        note = (" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы."
-                if mode == "bus" and (route.get("party") or {}).get("children", 0) > 0 else "")
+        note = (f" В поиске: {_party_text('bus',route['party'])}. "
+                "На сайте заново проверьте возрастные условия и детский тариф: ссылка может передать только общее число мест."
+                if family_bus else "")
         await callback.message.answer(
             "Проверьте выбранный вариант, итоговую цену и данные пассажиров на Туту. "
             "Данные профиля не передавались." + note,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Перейти к оформлению на Туту", url=direct)
+                InlineKeyboardButton(text="Проверить тариф и оформить" if family_bus else "Перейти к оформлению на Туту", url=direct)
             ]]), disable_web_page_preview=True)
-        if mode and verified:
+        if mode and verified and not family_bus:
             from bot.services.purchase_followup import from_callback, trip_from_offer
             await from_callback(callback, mode, trip_from_offer(mode, item, route))
     elif search:
@@ -1223,7 +1226,10 @@ def _ground_card(key,payload):
     party=meta.get("party") or {"adults":1,"children":0,"infants":0}
     lines=[f"<b>{GROUND_MODES[mode]} · {html.escape(meta['origin'])} → {html.escape(meta['destination'])}</b>",f"📅 {_fmt_date(meta['departure_date'])} · стр. {meta['page']}",_party_text(mode,party),""]
     if mode=="railway": lines.append("Цены из выдачи Туту; стоимость детского тарифа и всей группы уточняйте при выборе мест.")
-    elif mode=="bus": lines.append("Цены за всю выбранную группу.")
+    elif mode=="bus":
+        lines.append("Цены за всю выбранную группу.")
+        if party["children"]:
+            lines.append("Возрастные условия детского тарифа зависят от перевозчика. Для семьи — оформление на Туту.")
     else: lines.append("Цены за один билет, не за всю группу.")
     rows=[]
     selected_rail = bool(meta.get("selected_rail"))
@@ -1256,7 +1262,7 @@ def _ground_card(key,payload):
                 rows.append([InlineKeyboardButton(text="Оформить на сайте Туту", callback_data=f"groundsite:{key}:{i}")])
             continue
         if item.get("checkout_ref") or url:
-            label=f"{i+1}. "+("Расписание" if mode=="etrain" else "Оформить билет")
+            label=f"{i+1}. "+("Расписание" if mode=="etrain" else "На Туту" if mode=="bus" and party["children"] else "Оформить билет")
             rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
                          InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
         else:
@@ -1425,8 +1431,21 @@ async def _open_bus_profile(callback, data, item, key, index):
 
 
 async def _ground_site_link(callback,data,item):
-    # The same link policy applies to all transport entry points.
-    await _travel_site_link(callback, item, data["meta"]["mode"], data["meta"])
+    # Revalidate child-fare searches before handing off; do not infer age rules.
+    meta=data["meta"]
+    mode=meta["mode"]
+    if mode=="bus" and (meta.get("party") or {}).get("children",0)>0:
+        from bot.services.ground_booking import refresh_family_bus
+        try:
+            fresh=await refresh_family_bus(item,meta,tutu_mcp)
+        except Exception:
+            logger.warning("Family bus offer could not be verified; details suppressed")
+            await callback.message.answer("Не удалось подтвердить выбранный автобус, состав группы и цену. Повторите поиск; другой рейс не подставляю.")
+            await _travel_site_link(callback,item,mode,meta,verified=False)
+            return
+        await _travel_site_link(callback,fresh,mode,meta)
+        return
+    await _travel_site_link(callback,item,mode,meta)
 
 
 @router.callback_query(F.data.startswith("groundsite:"))
@@ -1670,7 +1689,7 @@ async def ground_view(callback: CallbackQuery):
         if meta["mode"]=="railway" and rail_selection_refs(item):
             rows.append([InlineKeyboardButton(text="Оформить на сайте Туту",callback_data=f"groundsite:{key}:{index}")])
         else:
-            rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить билет",callback_data=f"groundbuy:{key}:{index}")])
+            rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Проверить тариф на Туту" if meta["mode"]=="bus" and (meta.get("party") or {}).get("children",0)>0 else "Оформить билет",callback_data=f"groundbuy:{key}:{index}")])
     rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
                  InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
                  InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
