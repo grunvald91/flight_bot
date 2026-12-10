@@ -1229,7 +1229,7 @@ def _ground_card(key,payload):
     elif mode=="bus":
         lines.append("Цены за всю выбранную группу.")
         if party["children"]:
-            lines.append("Возрастные условия детского тарифа зависят от перевозчика. Для семьи — оформление на Туту.")
+            lines.append("Возрастные условия детского тарифа зависят от перевозчика. Проверьте их перед оформлением с профилем.")
     else: lines.append("Цены за один билет, не за всю группу.")
     rows=[]
     selected_rail = bool(meta.get("selected_rail"))
@@ -1262,7 +1262,7 @@ def _ground_card(key,payload):
                 rows.append([InlineKeyboardButton(text="Оформить на сайте Туту", callback_data=f"groundsite:{key}:{i}")])
             continue
         if item.get("checkout_ref") or url:
-            label=f"{i+1}. "+("Расписание" if mode=="etrain" else "На Туту" if mode=="bus" and party["children"] else "Оформить билет")
+            label=f"{i+1}. "+("Расписание" if mode=="etrain" else "Оформить билет")
             rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
                          InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
         else:
@@ -1400,7 +1400,7 @@ async def _open_rail_checkout(callback, item, meta):
 
 
 async def _open_bus_profile(callback, data, item, key, index):
-    if _private_callback(callback) and data["meta"]["mode"]=="bus" and (data["meta"].get("party") or {}).get("children",0)==0:
+    if _private_callback(callback) and data["meta"]["mode"]=="bus":
         try:
             from bot.services.ground_booking import bus_payload
             from bot.services.passenger_profile_store import create_web_launch
@@ -1410,6 +1410,16 @@ async def _open_bus_profile(callback, data, item, key, index):
             payload=bus_payload(item,data["meta"])
         except (ValueError, KeyError, TypeError, AttributeError):
             return False
+        if payload.get("family_bus"):
+            from bot.services.ground_booking import refresh_bus
+            try:
+                fresh_ref=await refresh_bus(payload,tutu_mcp)
+                payload["checkout_ref"]=fresh_ref
+            except Exception:
+                logger.warning("Family bus offer no longer verified; details suppressed")
+                await callback.message.answer("Не удалось подтвердить выбранный автобус, состав группы и цену. Повторите поиск.")
+                await _travel_site_link(callback,item,"bus",data["meta"],verified=False)
+                return True
         try:
             token=await create_web_launch(callback.from_user.id,"booking",payload=payload)
         except Exception:
@@ -1418,7 +1428,9 @@ async def _open_bus_profile(callback, data, item, key, index):
             return True
         try:
             await callback.message.answer(
-                "Проверьте пассажиров и рейс в защищённой форме. Автооформление автобуса не выбирает конкретное место; для выбора места откройте сайт Туту.",
+                ("Выберите взрослых и детей из профиля. Условия детского тарифа проверьте у перевозчика; итоговую сумму — перед оплатой. "
+                 if payload.get("family_bus") else "Проверьте пассажиров и рейс в защищённой форме. ")
+                + "Автооформление автобуса не выбирает конкретное место; для выбора места откройте сайт Туту.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="Оформить с профилем",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={quote(token,safe='')}"))],
                     [InlineKeyboardButton(text="Оформить на сайте",callback_data=f"groundsite:{key}:{index}")],
@@ -1689,7 +1701,7 @@ async def ground_view(callback: CallbackQuery):
         if meta["mode"]=="railway" and rail_selection_refs(item):
             rows.append([InlineKeyboardButton(text="Оформить на сайте Туту",callback_data=f"groundsite:{key}:{index}")])
         else:
-            rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Проверить тариф на Туту" if meta["mode"]=="bus" and (meta.get("party") or {}).get("children",0)>0 else "Оформить билет",callback_data=f"groundbuy:{key}:{index}")])
+            rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить билет",callback_data=f"groundbuy:{key}:{index}")])
     rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
                  InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
                  InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
