@@ -477,6 +477,10 @@ async def cb_travel_buy(callback: CallbackQuery):
         await callback.answer("Результат устарел или доступен только автору поиска.", show_alert=True)
         return
 
+    kind = meta.get("kind")
+    if kind not in ("multitransport", "trip", "hotels") or (kind == "multitransport" and meta.get("mode")):
+        await callback.answer("Результат устарел. Повторите поиск.", show_alert=True)
+        return
     items = payload.get("offers") or payload.get("hotels") or payload.get("trip_components") or []
     if not 0 <= index < len(items) or not isinstance(items[index], dict):
         await callback.answer("Вариант уже недоступен.", show_alert=True)
@@ -513,8 +517,8 @@ async def cb_travel_buy(callback: CallbackQuery):
     if fresh is None:
         await message.answer("Не удалось однозначно подтвердить выбранный рейс и его цену. "
                              "Другой рейс автоматически не подставляю.")
-        # A compact provider reference may still open the original offer on its site.
-        # Never pass this unverified row into the passenger-profile flow.
+        # An unverified row must never generate a new checkout or payment prompt.
+        # Only expose an explicitly labelled search link.
         await _travel_site_link(callback, unwrap(original), mode, route, verified=False)
         return
 
@@ -555,16 +559,18 @@ async def _travel_site_link(callback, item, mode, route, *, verified=True):
     """Distinguish a checkout link from search/schedule; never register passengers here."""
     ref = item.get("checkout_ref")
     ref = ref if isinstance(ref, dict) else {}
-    if mode == "avia" and ref:
-        from bot.handlers.tutu import _send_checkout_link
-        # The existing flight handler understands separate self-transfer tickets.
-        await _send_checkout_link(callback, ref, offer=item, acknowledge=False, schedule_followup=verified)
-        return
-    direct = _ground_url(item.get("checkout_url")) if verified else None
     search = (_ground_url(item.get("search_results_url"))
               or _ground_url(ref.get("search_results_url"))
               or _ground_url(ref.get("fallback_url")))
-    if not direct and ref:
+    if mode == "avia" and ref and verified:
+        from bot.handlers.tutu import _send_checkout_link
+        # The existing flight handler understands separate self-transfer tickets.
+        await _send_checkout_link(callback, ref, offer=item, acknowledge=False)
+        return
+    direct = _ground_url(item.get("checkout_url")) if verified else None
+    if direct and direct == search:
+        direct = None
+    if not direct and ref and verified:
         try:
             result = await tutu_mcp.create_checkout_link(ref)
             search = _ground_url(result.get("search_results_url")) or search
@@ -574,6 +580,8 @@ async def _travel_site_link(callback, item, mode, route, *, verified=True):
                 search = search or _ground_url(result.get("checkout_url"))
         except Exception:
             logger.warning("Travel checkout link unavailable; details suppressed")
+    if direct and direct == search:
+        direct = None
     if mode == "etrain":
         search, direct = search or direct, None
     if direct:
@@ -823,7 +831,8 @@ def _transport_keyboard(key: str, variants: list[dict], summary: dict | None = N
     for i, item in enumerate(variants):
         label = f"{i + 1}. {_transport_name(item)} · {_money(_price(item))}"
         url = _item_url(item)
-        if url or item.get("checkout_ref") or item.get("transport") in ("avia", "plane", "railway", "rail", "bus", "etrain"):
+        from bot.services.travel_checkout import mode_of
+        if url or item.get("checkout_ref") or mode_of(item):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{i}")])
     modes = {("railway" if item.get("transport") == "rail" else item.get("transport")) for item in variants}
     modes.update(mode for mode, info in (summary or {}).items() if isinstance(info, dict) and info.get("count"))
@@ -848,6 +857,7 @@ def _hotel_keyboard(key: str, hotels: list[dict]) -> InlineKeyboardMarkup:
 
 
 def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel: dict | None) -> InlineKeyboardMarkup:
+    from bot.services.travel_checkout import mode_of
     rows = []
     items = [outbound, inbound, hotel]
     labels = ["➡️ Оформить туда", "⬅️ Оформить обратно", "🏨 Открыть отель"]
@@ -857,7 +867,7 @@ def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel:
         url = _item_url(item)
         if url and index==2:
             rows.append([InlineKeyboardButton(text=label, url=url)])
-        elif url or item.get("checkout_ref") or (index < 2 and item.get("transport") in ("avia", "plane", "railway", "rail", "bus", "etrain")):
+        elif url or item.get("checkout_ref") or (index < 2 and mode_of(item)):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{index}")])
     for index, item in enumerate((outbound, inbound)):
         if item and item.get("transport") in {"railway", "rail", "bus", "etrain"}:
@@ -1335,7 +1345,7 @@ async def ground_buy(callback: CallbackQuery):
 
 
 async def _open_bus_profile(callback, data, item, key, index):
-    if data["meta"]["mode"]=="bus" and (data["meta"].get("party") or {}).get("children",0)==0:
+    if _private_callback(callback) and data["meta"]["mode"]=="bus" and (data["meta"].get("party") or {}).get("children",0)==0:
         try:
             from bot.services.ground_booking import bus_payload
             from bot.services.passenger_profile_store import create_web_launch
@@ -1343,7 +1353,15 @@ async def _open_bus_profile(callback, data, item, key, index):
             from aiogram.types import WebAppInfo
             from urllib.parse import quote
             payload=bus_payload(item,data["meta"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
+        try:
             token=await create_web_launch(callback.from_user.id,"booking",payload=payload)
+        except Exception:
+            logger.warning("Bus profile launch unavailable; details suppressed")
+            await callback.message.answer("Не удалось открыть защищённую форму. Проверьте предыдущий заказ или повторите поиск позже.")
+            return True
+        try:
             await callback.message.answer(
                 "Проверьте пассажиров и рейс в защищённой форме. Автооформление автобуса не выбирает конкретное место; для выбора места откройте сайт Туту.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -1352,7 +1370,8 @@ async def _open_bus_profile(callback, data, item, key, index):
                 ]))
             return True
         except Exception:
-            logger.warning("Bus profile launch unavailable; site fallback retained")
+            logger.warning("Could not display protected bus form; details suppressed")
+            return True
     return False
 
 
