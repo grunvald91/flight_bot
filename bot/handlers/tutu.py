@@ -689,7 +689,7 @@ async def cb_tutu_buy(callback: CallbackQuery):
     await _send_checkout_link(callback, checkout_ref)
 
 
-async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, offer=None, acknowledge=True):
+async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, offer=None, acknowledge=True, schedule_followup=True):
     """Build a provider link on explicit click; do not re-search or book here."""
     from bot.handlers.travel import _ground_url
     if acknowledge:
@@ -711,7 +711,7 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, of
 
     from bot.services.purchase_followup import from_callback, trip_from_offer
     async def followup():
-        if offer is not None:
+        if schedule_followup and offer is not None:
             await from_callback(callback,"avia",trip_from_offer("avia",offer))
     kind = result.get("kind")
     if kind == "deeplink_parts" and result.get("checkout_parts"):
