@@ -163,3 +163,80 @@ async def test_ground_search_redirect_does_not_schedule_purchase(monkeypatch):
     followup.assert_not_awaited()
     assert "не оплата" in cb.message.answer.await_args.args[0]
     assert cb.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url == link
+
+
+def test_hash_dict_order_and_raw_json_do_not_change_identity():
+    a, b = offer(hash={"a": 1, "b": 2}), offer(hash='{"b":2,"a":1}', price=1300)
+    assert choose_exact(a, [b], "avia", DAY) == b
+
+
+def test_wrapper_does_not_inherit_checkout_without_inner_identity():
+    wrapped = {"offer_id": "outer", "checkout_ref": {"offer_hash": "wrong"},
+               "checkout_url": "https://tutu.ru/wrong", "best_offer": {"departure_at": DEP}}
+    clean = unwrap(wrapped)
+    assert "checkout_ref" not in clean and "checkout_url" not in clean
+    assert unwrap(clean) == clean
+
+
+def test_partial_segments_still_reject_conflicting_flight_number():
+    candidate = offer(number="SU999")
+    del candidate["legs"][0]["segments"][0]["to"]
+    assert choose_exact(offer(), [candidate], "avia", DAY) is None
+
+
+@pytest.mark.parametrize("changes", [
+    {"passengers_full": 2}, {"passengers_child": 1}, {"passengers_full": True},
+    {"departure_at": DAY + "T11:00:00+03:00"}, {"transport": "bus"},
+])
+def test_avia_reference_must_match_selected_party_and_departure(changes):
+    candidate = offer()
+    candidate["checkout_ref"].update(changes)
+    assert choose_exact(offer(), [candidate], "avia", DAY) is None
+
+
+def test_changed_hash_and_price_requires_new_selection():
+    assert choose_exact(offer(), [offer(hash="new", price=1200)], "avia", DAY) is None
+
+
+@pytest.mark.asyncio
+async def test_unverified_selection_only_opens_search_without_mcp_call(monkeypatch):
+    from bot.handlers import travel
+    from bot.services import purchase_followup
+    cb = callback()
+    item = offer()
+    item["checkout_url"] = "https://tutu.ru/stale"
+    item["search_results_url"] = "https://tutu.ru/search"
+    checkout = AsyncMock()
+    followup = AsyncMock()
+    monkeypatch.setattr(travel.tutu_mcp, "create_checkout_link", checkout)
+    monkeypatch.setattr(purchase_followup, "from_callback", followup)
+    await travel._travel_site_link(cb, item, "avia", {}, verified=False)
+    checkout.assert_not_awaited()
+    followup.assert_not_awaited()
+    assert cb.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url == item["search_results_url"]
+
+
+@pytest.mark.asyncio
+async def test_identical_checkout_and_search_urls_are_not_payment(monkeypatch):
+    from bot.handlers import tutu
+    from bot.services import purchase_followup
+    cb = callback()
+    link = "https://tutu.ru/search"
+    monkeypatch.setattr(tutu.tutu_mcp, "create_checkout_link",
+        AsyncMock(return_value={"checkout_url": link, "search_results_url": link}))
+    followup = AsyncMock()
+    monkeypatch.setattr(purchase_followup, "from_callback", followup)
+    await tutu._send_checkout_link(cb, offer()["checkout_ref"], offer=offer())
+    followup.assert_not_awaited()
+    assert cb.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "Открыть результаты поиска"
+
+
+@pytest.mark.asyncio
+async def test_bus_protected_launch_failure_never_falls_through_to_checkout(monkeypatch):
+    from bot.handlers import travel
+    from bot.services import ground_booking, passenger_profile_store
+    cb = callback()
+    monkeypatch.setattr(ground_booking, "bus_payload", lambda *args: {"synthetic": True})
+    monkeypatch.setattr(passenger_profile_store, "create_web_launch", AsyncMock(side_effect=RuntimeError))
+    assert await travel._open_bus_profile(cb, {"meta": {"mode": "bus"}}, offer(mode="bus"), "abc", "0") is True
+    assert "предыдущий заказ" in cb.message.answer.await_args.args[0]
