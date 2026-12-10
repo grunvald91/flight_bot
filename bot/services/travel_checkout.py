@@ -5,6 +5,7 @@ No passenger data, booking calls or Telegram dependencies belong here.
 """
 from datetime import datetime
 import re
+import json
 
 
 MODES = {"avia": "avia", "plane": "avia", "rail": "railway",
@@ -21,10 +22,16 @@ def unwrap(item):
         return item
     # The outer row contains comparison metadata; the nested row is the offer.
     merged = {**item, **best}
-    # A wrapper must not lend its reference to a different nested offer.
-    outer_ref, inner_ref = _mapping(item.get("checkout_ref")), _mapping(best.get("checkout_ref"))
-    if outer_ref and not inner_ref and best.get("offer_id") and item.get("offer_id") != best.get("offer_id"):
-        merged.pop("checkout_ref", None)
+    merged.pop("best_offer", None)
+    # Only inherit offer-specific fields when the wrapper and nested offer
+    # explicitly identify the same offer. Otherwise keep the search context,
+    # never a reference, link, itinerary, or tariff belonging to another row.
+    same_id = bool(best.get("offer_id") and best.get("offer_id") == item.get("offer_id"))
+    if not same_id:
+        for key in ("offer_id", "checkout_ref", "checkout_url", "details_ref",
+                    "booking_summary", "legs", "variants"):
+            if key not in best:
+                merged.pop(key, None)
     return merged
 
 
@@ -47,7 +54,7 @@ def _segments(item):
         return []
     result = []
     for leg in legs:
-        if not isinstance(leg, dict) or not isinstance(leg.get("segments"), list):
+        if not isinstance(leg, dict) or not isinstance(leg.get("segments"), list) or not leg["segments"]:
             return []
         for seg in leg["segments"]:
             if not isinstance(seg, dict):
@@ -95,14 +102,77 @@ def _signature(item):
     return tuple(signature)
 
 
+def _hash_identity(value):
+    # Tutu accepts both raw hash strings and parsed JSON objects.
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = json.loads(value)
+            if isinstance(parsed, dict):
+                value = parsed
+        except ValueError:
+            pass
+    if isinstance(value, dict) and value:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return value if isinstance(value, str) and value.strip() else ""
+
+
 def _identifiers(item):
     ref = _mapping(item.get("checkout_ref"))
-    return (str(ref.get("offer_hash") or ""), str(item.get("offer_id") or ""))
+    offer_id = item.get("offer_id")
+    return (_hash_identity(ref.get("offer_hash")),
+            str(offer_id) if type(offer_id) in (str, int) else "")
 
 
 def _same_reference(left, right):
     a, b = _identifiers(left), _identifiers(right)
-    return any(x and x == y for x, y in zip(a, b))
+    if a[0] and b[0]:
+        return a[0] == b[0]
+    return bool(a[1] and a[1] == b[1])
+
+
+def _consistent(item, mode):
+    ref = _mapping(item.get("checkout_ref"))
+    declared = ref.get("transport") or ref.get("product_type")
+    if declared and MODES.get(declared) != mode:
+        return False
+    if ref.get("return_departure_at") or ref.get("is_round_trip"):
+        return False
+    dep = _departure(item)
+    segs = _segments(item)
+    if ref.get("departure_at") and _stamp(ref["departure_at"]) != dep:
+        return False
+    if segs and _stamp(segs[0].get("departure_at")) != dep:
+        return False
+    if segs and item.get("arrival_at") and _stamp(segs[-1].get("arrival_at")) != _arrival(item):
+        return False
+    if mode == "avia":
+        counts = tuple(ref.get(k, d) for k, d in (
+            ("passengers_full", 1), ("passengers_child", 0), ("passengers_infant", 0)))
+        if any(type(n) is not int for n in counts) or counts != (1, 0, 0):
+            return False
+    if mode == "bus":
+        counts = tuple(ref.get(k, d) for k, d in (
+            ("passengers", 1), ("passengers_adult", 1), ("passengers_child", 0)))
+        if any(type(n) is not int for n in counts) or counts != (1, 1, 0):
+            return False
+    return True
+
+
+def _known_segments_agree(left, right):
+    """Check all jointly available facts even if a full signature is missing."""
+    a, b = _segments(left), _segments(right)
+    if not a or not b:
+        return True
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        for getter in (_number, lambda s: _stamp(s.get("departure_at")),
+                       lambda s: _stamp(s.get("arrival_at")),
+                       lambda s: _place(s, "from"), lambda s: _place(s, "to")):
+            v, w = getter(x), getter(y)
+            if v and w and v != w:
+                return False
+    return True
 
 
 def valid_date(item, day):
@@ -129,7 +199,7 @@ def choose_exact(selected, offers, mode, day):
     An absent or ambiguous match is not a license to pick a different fare.
     """
     selected = unwrap(selected)
-    if not valid_date(selected, day):
+    if not valid_date(selected, day) or not _consistent(selected, mode):
         return None
     departure, arrival = _departure(selected), _arrival(selected)
     signature = _signature(selected)
@@ -141,8 +211,7 @@ def choose_exact(selected, offers, mode, day):
         declared_mode = mode_of(row)
         if declared_mode and declared_mode != mode:
             continue
-        ref = _mapping(row.get("checkout_ref"))
-        if ref.get("return_departure_at") or ref.get("is_round_trip"):
+        if not _consistent(row, mode) or not _known_segments_agree(selected, row):
             continue
         if not valid_date(row, day) or _departure(row) != departure:
             continue
@@ -156,6 +225,10 @@ def choose_exact(selected, offers, mode, day):
         if _same_reference(selected, row):
             exact.append(row)
         elif signature and signature == other:
+            # A changed hash can be a different fare. Only auto-select it when
+            # price and any known fare terms agree, otherwise require new search.
+            if _mapping(selected.get("price")) != _mapping(row.get("price")):
+                continue
             itineraries.append(row)
     matches = exact or itineraries
     # A complete itinerary can have multiple tariffs; require a unique match.
@@ -182,9 +255,9 @@ async def refresh_offer(client, selected, mode, origin, destination, day):
                 return None
             rows.extend(batch)
             meta = result.get("meta") or {}
-            more = meta.get("has_more", meta.get("has_next", len(batch) >= 30))
-            if not more:
-                complete = True
+            more = meta.get("has_more", meta.get("has_next"))
+            if more is False or (more is None and len(batch) < 30):
+                complete = meta.get("complete") is not False
                 break
         if not complete:
             # Partial results can still establish a stable ID, but not uniqueness
