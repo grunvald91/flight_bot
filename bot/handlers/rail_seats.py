@@ -15,6 +15,7 @@ logger=logging.getLogger(__name__)
 router=Router()
 sessions=SearchResultCache(ttl_seconds=900)
 _active=set()
+_opening=set()
 
 
 def btn(label, action):
@@ -30,7 +31,7 @@ def _owned(cb,key):
     msg=cb.message
     if not s or not msg or msg.chat.type!="private" or cb.from_user.id!=s["owner"] or msg.chat.id!=s["owner"]:
         return None
-    if s.get("message_id")!=msg.message_id:
+    if s.get("message_id")!=msg.message_id or s["ground_meta"].get("rail_session_key", key)!=key:
         return None
     try:
         departure=datetime.fromisoformat(s["details"]["departure_at"])
@@ -89,6 +90,8 @@ async def _show(cb,s,text,rows,diagram=None):
             raise
     s["message_id"]=new.message_id
     s["key"]=next_key
+    s["ground_meta"]["rail_session_key"]=next_key
+    s["ground_meta"]["message_id"]=new.message_id
     if old_key:
         sessions.discard(old_key)
 
@@ -116,6 +119,15 @@ def rail_selection_refs(item):
     if not isinstance(item, dict):
         return None
     details, checkout = item.get("details_ref"), item.get("checkout_ref")
+    declared = item.get("transport") or item.get("product_type")
+    if declared and declared not in ("rail", "railway"):
+        return None
+    legs = item.get("legs") or []
+    # A single car selection cannot cover a connecting itinerary.
+    if legs and (not isinstance(legs, list) or len(legs)!=1 or not isinstance(legs[0],dict)
+                 or not isinstance(legs[0].get("segments"),list) or len(legs[0]["segments"])!=1
+                 or not isinstance(legs[0]["segments"][0],dict)):
+        return None
     required = ("departure_station_code", "arrival_station_code", "departure_at", "train_number")
     if not isinstance(details, dict) or any(not details.get(k) for k in required):
         return None
@@ -125,17 +137,43 @@ def rail_selection_refs(item):
             return None
         if item.get("departure_at") and datetime.fromisoformat(item["departure_at"]) != departure:
             return None
+        if legs:
+            segment = legs[0]["segments"][0]
+            if segment.get("departure_at") and datetime.fromisoformat(segment["departure_at"]) != departure:
+                return None
+            for side, field in (("from","departure_geo_point_id"),("to","arrival_geo_point_id")):
+                if segment.get(side+"_geo_point_id") and details.get(field) and str(segment[side+"_geo_point_id"])!=str(details[field]):
+                    return None
         if isinstance(checkout, dict):
             if any(k in checkout and str(checkout[k]) != str(details[k]) for k in required):
                 return None
-            if (checkout.get("product_type") or checkout.get("transport") or "rail") not in ("rail", "railway"):
+            if any(checkout.get(k) and checkout[k] not in ("rail", "railway") for k in ("product_type","transport")):
                 return None
+            for k in ("departure_geo_point_id","arrival_geo_point_id","segment_hash"):
+                if k in checkout and k in details and str(checkout[k]) != str(details[k]):
+                    return None
         return details, checkout if isinstance(checkout, dict) else {}
     except (ValueError, TypeError, KeyError):
         return None
 
 
 async def start_rail_selection(cb,ground_key,ground,index):
+    scope=(cb.from_user.id,cb.message.chat.id,cb.message.message_id)
+    meta=ground["meta"]
+    if scope in _opening:
+        await cb.answer("Получаю вагоны…")
+        return
+    if meta.get("rail_session_key") and sessions.get(meta["rail_session_key"]):
+        await cb.answer("Выбор мест уже открыт.",show_alert=True)
+        return
+    _opening.add(scope)
+    try:
+        await _start_rail_selection(cb,ground_key,ground,index)
+    finally:
+        _opening.discard(scope)
+
+
+async def _start_rail_selection(cb,ground_key,ground,index):
     item=ground["offers"][index]
     refs=rail_selection_refs(item)
     if not refs:
@@ -165,7 +203,11 @@ async def start_rail_selection(cb,ground_key,ground,index):
        "selected":[],"car":None,"groups":[]}
     key=sessions.put(s)
     s["key"]=key
-    await _cars(cb,key,s)
+    try:
+        await _cars(cb,key,s)
+    except Exception:
+        sessions.discard(key)
+        raise
 
 
 async def _load_car(s,number):
@@ -226,6 +268,7 @@ async def _confirm(cb,key,s,fare):
     s["confirmed_price"]=totals[fare]
     text=_header(s)+f"<b>Проверьте выбор</b>\nВагон {html.escape(str(car['car_number']))}\nМеста: {html.escape(', '.join(selected))}\n{FARES[fare]}\nОриентировочно {totals[fare]:.2f} ₽ за выбранные взрослые места.\nИтоговая цена в корзине. Бронь и оплата ещё не выполнены."
     rows=[]
+    launch_failed=False
     if 1<=s["count"]<=9:
         try:
             from bot.services.ground_booking import rail_payload
@@ -234,11 +277,19 @@ async def _confirm(cb,key,s,fare):
             from aiogram.types import WebAppInfo
             from urllib.parse import quote
             payload=rail_payload(s)
-            token=await create_web_launch(s["owner"],"booking",payload=payload)
-            rows.append([InlineKeyboardButton(text="Оформить с профилем",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={quote(token,safe='')}"))])
-        except Exception:
-            logger.warning("Rail profile launch unavailable")
-    rows.extend([[btn("Подтвердить места и открыть Туту",f"rs:{key}:confirm:0")],[btn("Изменить места",f"rs:{key}:page:0")]])
+        except (ValueError,TypeError,KeyError,AttributeError):
+            text+="\nОформление с профилем для этого предложения недоступно."
+        else:
+            try:
+                token=await create_web_launch(s["owner"],"booking",payload=payload)
+                rows.append([InlineKeyboardButton(text="Оформить с профилем",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={quote(token,safe='')}"))])
+            except Exception:
+                launch_failed=True
+                logger.warning("Rail profile launch unavailable; details suppressed")
+                text+="\nНе удалось открыть защищённую форму. Проверьте предыдущий заказ или повторите попытку."
+    if not launch_failed:
+        rows.append([btn("Подтвердить места и открыть Туту",f"rs:{key}:confirm:0")])
+    rows.append([btn("Изменить места",f"rs:{key}:page:0")])
     await _show(cb,s,text,rows)
     s["ground_meta"]["message_id"]=s["message_id"]
 
@@ -262,6 +313,15 @@ async def _checkout(cb,key,s):
     result=await tutu_mcp.create_checkout_link({**ref,"car_number":str(car["car_number"]),
                                                "seat_numbers":selected,"fare_type":fare})
     url=_ground_url(result.get("checkout_url"))
+    search=_ground_url(result.get("search_results_url"))
+    if result.get("kind")=="search_redirect" or (url and url==search):
+        search=search or url
+        if search:
+            await cb.message.answer("Туту вернул только результаты поиска. Места не подтверждены.",
+                reply_markup=keyboard([[InlineKeyboardButton(text="Открыть результаты поиска",url=search)]]))
+        else:
+            await cb.message.answer("Не удалось получить ссылку оформления. Места не подтверждены.")
+        return
     if not url:
         await cb.message.answer("Не удалось получить ссылку. Выбранные места не забронированы.")
         return
