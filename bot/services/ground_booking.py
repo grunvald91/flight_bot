@@ -7,6 +7,24 @@ RAIL_KEYS=("offer_hash","segment_hash","train_number","departure_at","departure_
 BUS_KEYS=("offer_hash","departure_id","arrival_id","departure_at","passengers","passengers_adult","passengers_child")
 
 
+def bus_party_ref(ref, party=None):
+    """Check the actual priced bus party. This is not permission to register children."""
+    if not isinstance(ref, dict):
+        raise ValueError("Incomplete bus reference")
+    try:
+        total, adults, children = (ref[k] for k in ("passengers", "passengers_adult", "passengers_child"))
+    except KeyError:
+        raise ValueError("Unknown bus party") from None
+    if any(type(n) is not int for n in (total, adults, children)) or not (
+            1 <= adults <= total <= 8 and children >= 0 and adults + children == total):
+        raise ValueError("Invalid bus party")
+    if party is not None and (not isinstance(party, dict) or set(party) != {"adults", "children", "infants"}
+            or any(type(n) is not int for n in party.values())
+            or party != {"adults": adults, "children": children, "infants": 0}):
+        raise ValueError("Bus party mismatch")
+    return total, adults, children
+
+
 def ground_ref(mode, ref):
     if not isinstance(ref,dict) or mode not in ("rail","bus"):
         raise ValueError("Invalid ground offer")
@@ -20,8 +38,8 @@ def ground_ref(mode, ref):
     if not isinstance(clean["departure_at"],str):
         raise ValueError("Invalid departure")
     if mode=="bus":
-        total,adults,children=(clean[k] for k in ("passengers","passengers_adult","passengers_child"))
-        if any(type(n) is not int for n in (total,adults,children)) or not 1<=adults==total<=8 or children!=0:
+        total,adults,children=bus_party_ref(clean)
+        if children:
             raise ValueError("Adult bus party required")
     else:
         seats=clean["seat_numbers"]
@@ -140,11 +158,9 @@ def bus_identity(item):
     return identity
 
 
-async def refresh_bus(payload,client):
-    """Fail closed if the exact bus and reviewed party price cannot be verified."""
-    ref=checked_ground_payload(payload)
-    identity=payload.get("bus_identity") or {}
-    route=payload.get("search_route") or []
+async def _find_bus(client, ref, identity, route, price_amount, *, validate_ref):
+    """Shared read-only verification of the same departure, party and price."""
+    bus_party_ref(ref)
     if len(route)!=2 or not all(isinstance(v,str) and v.strip() for v in route) or not all(identity.get(k) for k in ("departure_stop_id","arrival_stop_id","carrier","arrival_at")):
         raise ValueError("Fresh bus search context unavailable")
     matches={}
@@ -158,24 +174,69 @@ async def refresh_bus(payload,client):
             try:
                 if bus_identity(item)!=identity:
                     continue
-                candidate=ground_ref("bus",item.get("checkout_ref"))
-                if any(candidate[k]!=ref[k] for k in ("passengers","passengers_adult","passengers_child")):
+                candidate=validate_ref(item.get("checkout_ref"))
+                if bus_party_ref(candidate)!=bus_party_ref(ref):
                     continue
                 price=item.get("price") or {}
                 if price.get("currency")!="RUB":
                     continue
-                matches[candidate["offer_hash"]]=(candidate,Decimal(_money(price.get("amount"))))
+                key=candidate["offer_hash"]
+                if type(key) is not str or not key.strip():
+                    continue
+                entry=(candidate,Decimal(_money(price.get("amount"))),item)
+                if key in matches and matches[key][:2]!=entry[:2]:
+                    raise RuntimeError("Inconsistent duplicate bus offer")
+                matches[key]=entry
             except (ValueError,TypeError,KeyError,AttributeError):
                 continue
         meta=raw.get("meta") or {}
-        more=meta.get("has_more",meta.get("has_next",len(rows)>=30))
-        if not more:
+        more=meta.get("has_more",meta.get("has_next"))
+        if more is False or (more is None and len(rows)<30):
+            if meta.get("total_matched_exact") is False:
+                raise ValueError("Bus verification incomplete")
             break
     else:
         raise ValueError("Bus verification incomplete")
     if len(matches)!=1:
         raise ValueError("Bus not uniquely available")
-    candidate,price=next(iter(matches.values()))
-    if price!=Decimal(payload["offer_summary"]["price_amount"]):
+    candidate,price,item=next(iter(matches.values()))
+    if price!=Decimal(_money(price_amount)):
         raise ValueError("Bus price changed")
+    return candidate,item
+
+
+async def refresh_bus(payload,client):
+    """Fail closed if the exact bus and reviewed party price cannot be verified."""
+    ref=checked_ground_payload(payload)
+    candidate,_=await _find_bus(client,ref,payload.get("bus_identity") or {},
+        payload.get("search_route") or [],payload["offer_summary"]["price_amount"],
+        validate_ref=lambda value: ground_ref("bus",value))
     return candidate
+
+
+async def refresh_family_bus(item,meta,client):
+    """Refresh a child-fare offer for site handoff only; no passenger registration."""
+    party=meta.get("party")
+    ref=item.get("checkout_ref")
+    def validate_ref(value):
+        _,_,children=bus_party_ref(value,party)
+        if not children or any(type(value.get(k)) not in (str,int) or not str(value[k]).strip()
+                               for k in ("offer_hash","departure_id","arrival_id")):
+            raise ValueError("Incomplete family bus offer")
+        if type(value.get("offer_hash")) is not str:
+            raise ValueError("Invalid bus hash")
+        departure=datetime.fromisoformat(value["departure_at"])
+        if departure <= datetime.now(departure.tzinfo) or departure.date().isoformat()!=meta.get("departure_date"):
+            raise ValueError("Stale bus departure")
+        if any(value.get(k) and value[k]!="bus" for k in ("transport","product_type")):
+            raise ValueError("Wrong product")
+        if value.get("seat_numbers"):
+            raise ValueError("No confirmed seat assignment")
+        return value
+    ref=validate_ref(ref)
+    price=item.get("price") or {}
+    if price.get("currency")!="RUB":
+        raise ValueError("Unknown bus currency")
+    _,fresh=await _find_bus(client,ref,bus_identity(item),
+        [meta.get("origin"),meta.get("destination")],price.get("amount"),validate_ref=validate_ref)
+    return fresh
