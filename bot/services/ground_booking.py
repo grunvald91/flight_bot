@@ -25,7 +25,7 @@ def bus_party_ref(ref, party=None):
     return total, adults, children
 
 
-def ground_ref(mode, ref):
+def ground_ref(mode, ref, *, allow_bus_children=False):
     if not isinstance(ref,dict) or mode not in ("rail","bus"):
         raise ValueError("Invalid ground offer")
     keys=RAIL_KEYS if mode=="rail" else BUS_KEYS
@@ -39,8 +39,11 @@ def ground_ref(mode, ref):
         raise ValueError("Invalid departure")
     if mode=="bus":
         total,adults,children=bus_party_ref(clean)
-        if children:
+        if children and not allow_bus_children:
             raise ValueError("Adult bus party required")
+        if children and (type(clean["offer_hash"]) is not str or ref.get("seat_numbers") or
+                any(ref.get(k) and ref[k]!="bus" for k in ("transport","product_type"))):
+            raise ValueError("Unsupported family bus reference")
     else:
         seats=clean["seat_numbers"]
         if not isinstance(seats,list) or not 1<=len(seats)<=9 or any(seat_id(n) is None for n in seats) or len(set(map(str,seats)))!=len(seats) or clean["fare_type"] not in ("REFUNDABLE","NON_REFUNDABLE"):
@@ -70,9 +73,11 @@ def label(value):
 
 
 def bus_payload(item, meta):
-    ref=ground_ref("bus",item.get("checkout_ref"))
-    if meta.get("party")!={"adults":ref["passengers_adult"],"children":0,"infants":0}:
+    raw_ref=item.get("checkout_ref")
+    _,_,children=bus_party_ref(raw_ref,meta.get("party"))
+    if meta.get("party") is None:
         raise ValueError("Party mismatch")
+    ref=ground_ref("bus",raw_ref,allow_bus_children=bool(children))
     legs=item.get("legs") or []
     if len(legs)!=1:
         raise ValueError("One bus trip required")
@@ -91,7 +96,17 @@ def bus_payload(item, meta):
     identity=bus_identity(item)
     search_origin=meta.get("origin") or (item.get("checkout_ref") or {}).get("city_from")
     search_destination=meta.get("destination") or (item.get("checkout_ref") or {}).get("city_to")
-    return {"product":"bus","checkout_ref":ref,"bus_identity":identity,"search_route":[search_origin,search_destination],"offer_summary":{"product":"bus","passenger_count":ref["passengers"],"from":origin,"to":dest,"carrier":carrier,"service":str(number),"departure_at":ref["departure_at"],"arrival_at":arrival,"price_amount":_money(price.get("amount")),"price_currency":"RUB","price_preliminary":True}}
+    payload={"product":"bus","checkout_ref":ref,"bus_identity":identity,"search_route":[search_origin,search_destination],"offer_summary":{"product":"bus","passenger_count":ref["passengers"],"from":origin,"to":dest,"carrier":carrier,"service":str(number),"departure_at":ref["departure_at"],"arrival_at":arrival,"price_amount":_money(price.get("amount")),"price_currency":"RUB","price_preliminary":True}}
+    if children:
+        if not all(isinstance(v,str) and v.strip() for v in (search_origin,search_destination)) or not all(identity.get(k) for k in ("departure_stop_id","arrival_stop_id","carrier","arrival_at")):
+            raise ValueError("Incomplete family bus identity")
+        if meta.get("departure_date")!=ref["departure_at"][:10]:
+            raise ValueError("Bus departure date mismatch")
+        payload["family_bus"]=True
+        payload["offer_summary"].update(passengers_adult=ref["passengers_adult"],
+            passengers_child=children,child_fare_requires_confirmation=True)
+        checked_ground_payload(payload)
+    return payload
 
 
 def rail_payload(s):
@@ -108,7 +123,7 @@ def rail_payload(s):
 
 def checked_ground_payload(payload):
     mode=payload.get("product")
-    ref=ground_ref(mode,payload.get("checkout_ref"))
+    ref=ground_ref(mode,payload.get("checkout_ref"),allow_bus_children=mode=="bus" and payload.get("family_bus") is True)
     summary=payload.get("offer_summary") or {}
     if summary.get("product")!=mode or not all(summary.get(k) for k in ("from","to","service","arrival_at")) or summary.get("departure_at")!=ref["departure_at"] or summary.get("price_currency")!="RUB" or summary.get("price_preliminary") is not True:
         raise ValueError("Incomplete ground summary")
@@ -125,6 +140,20 @@ def checked_ground_payload(payload):
             raise ValueError("Seat or fare mismatch")
     elif not summary.get("carrier") or summary.get("passenger_count",1)!=ref["passengers"]:
         raise ValueError("Bus carrier or party mismatch")
+    elif ref["passengers_child"]:
+        if (payload.get("family_bus") is not True or summary.get("child_fare_requires_confirmation") is not True
+                or any(type(summary.get(k)) is not int or summary[k]!=ref[k] for k in ("passengers_adult","passengers_child"))
+                or type(summary.get("passenger_count")) is not int):
+            raise ValueError("Incomplete family bus review")
+        identity=payload.get("bus_identity") or {}
+        route=payload.get("search_route") or []
+        if (not isinstance(route,list) or len(route)!=2 or not all(isinstance(v,str) and v.strip() for v in route)
+                or not all(identity.get(k) for k in ("departure_stop_id","arrival_stop_id","carrier","arrival_at"))
+                or any(str(ref[k])!=identity.get(k) for k in ("departure_id","arrival_id","departure_at"))
+                or any(identity.get(k)!=summary.get(v) for k,v in (("carrier","carrier"),("origin","from"),("destination","to"),("arrival_at","arrival_at")))):
+            raise ValueError("Family bus identity mismatch")
+    elif payload.get("family_bus") or summary.get("passengers_child",0)!=0:
+        raise ValueError("Bus child fare mismatch")
     return ref
 
 
@@ -210,7 +239,7 @@ async def refresh_bus(payload,client):
     ref=checked_ground_payload(payload)
     candidate,_=await _find_bus(client,ref,payload.get("bus_identity") or {},
         payload.get("search_route") or [],payload["offer_summary"]["price_amount"],
-        validate_ref=lambda value: ground_ref("bus",value))
+        validate_ref=lambda value: ground_ref("bus",value,allow_bus_children=payload.get("family_bus") is True))
     return candidate
 
 
