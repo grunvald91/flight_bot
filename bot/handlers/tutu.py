@@ -736,8 +736,11 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, of
     checkout_url = _ground_url(result.get("checkout_url"))
     fallback_url = (_ground_url(result.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
                     or _ground_url((offer or {}).get("search_results_url")) or _ground_url(checkout_ref.get("fallback_url")))
-    if kind == "search_redirect":
+    if kind == "search_redirect" or (checkout_url and checkout_url == fallback_url):
         fallback_url, checkout_url = fallback_url or checkout_url, None
+    # Incomplete split bookings must never be shown as one complete checkout.
+    if kind == "deeplink_parts":
+        checkout_url = None
     rows = []
     if checkout_url:
         rows.append([InlineKeyboardButton(text="Перейти к оформлению на Туту", url=checkout_url)])
@@ -745,13 +748,13 @@ async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, of
         rows.append([InlineKeyboardButton(text="Открыть результаты поиска", url=fallback_url)])
 
     if not rows:
-        await callback.message.answer("Туту не вернул ссылку. Повторите поиск через /tutu.")
+        await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
         return
 
     note = (
         "Откройте ссылку и проверьте рейс, тариф, пассажиров и итоговую цену перед оплатой."
     )
-    if kind == "search_redirect":
+    if not checkout_url:
         note = "Откроется страница результатов Туту — выберите нужный рейс там."
     await callback.message.answer(note, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),disable_web_page_preview=True)
     if checkout_url and kind!="search_redirect":
