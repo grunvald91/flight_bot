@@ -13,6 +13,15 @@ DEP=DAY+"T10:00:00+03:00"
 ARR=DAY+"T12:00:00+03:00"
 
 
+@pytest.fixture(autouse=True)
+def isolated_rate_limit(monkeypatch):
+    """Use real limiter behavior without sharing buckets across tests or parameter sets."""
+    from collections import defaultdict, deque
+    from bot import passenger_web as web
+    monkeypatch.setattr(web,"_rate",defaultdict(deque))
+
+
+
 def offer(hash="old", price=2400, children=1, stop=11):
     ref={"transport":"bus","offer_hash":hash,"departure_id":1,"arrival_id":2,
          "departure_at":DEP,"passengers":1+children,"passengers_adult":1,
@@ -273,8 +282,9 @@ async def test_family_confirm_failure_does_not_retry_or_schedule(monkeypatch,out
         assert e.value.status_code==(503 if outcome=="not_sent" else 502)
         provider.assert_awaited_once()
         finished.assert_awaited_once_with(456,"FAILED_DEFINITE" if outcome=="not_sent" else "UNKNOWN")
-        with pytest.raises(HTTPException):
+        with pytest.raises(HTTPException) as repeat:
             await web._confirm_saved_booking(data,session)
+        assert repeat.value.status_code==409
         provider.assert_awaited_once()
 
 
@@ -303,3 +313,14 @@ async def test_family_site_alternative_refreshes_and_rejects_split_link(monkeypa
     result=await web.api_booking_site_link(None)
     assert result["search_redirect"] is True
     followup.assert_not_awaited()
+
+
+def test_family_real_rate_limiter_still_rejects_excess_requests():
+    from bot import passenger_web as web
+    from fastapi import HTTPException
+    for _ in range(4):
+        web._rate_limit("confirm-user:123",4)
+    with pytest.raises(HTTPException) as exc:
+        web._rate_limit("confirm-user:123",4)
+    assert exc.value.status_code==429
+    web._rate_limit("confirm-user:124",4)
