@@ -229,3 +229,77 @@ async def test_family_registration_refresh_rejects_changed_price():
     from bot.services.ground_booking import refresh_bus
     with pytest.raises(ValueError,match="price changed"):
         await refresh_bus(family_payload(),api([offer(price=2500)]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome",["changed_price","unknown","not_sent"])
+async def test_family_confirm_failure_does_not_retry_or_schedule(monkeypatch,outcome):
+    from bot import passenger_web as web
+    from bot.services import purchase_followup
+    from bot.services.passenger_crypto import ProfileCrypto
+    from bot.services.tutu_mcp import CheckoutNotSent
+    from fastapi import HTTPException
+    collection,_,_=profiles()
+    p=family_payload()
+    session={"purpose":"booking","checkout_state":"READY","telegram_id":123,"launch_id":456,"payload":p}
+    monkeypatch.setattr(web,"_load_profile",AsyncMock(return_value=(collection,1)))
+    monkeypatch.setattr(web,"crypto",ProfileCrypto(b"t"*32))
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    recheck=AsyncMock(return_value=p["checkout_ref"])
+    if outcome=="changed_price":
+        recheck.side_effect=HTTPException(409,"Цена изменилась")
+    monkeypatch.setattr(web,"_recheck_ground",recheck)
+    begin=AsyncMock(return_value=True)
+    monkeypatch.setattr(web,"begin_booking_invocation",begin)
+    async def finish(launch,state,*args):
+        session["checkout_state"]=state
+    finished=AsyncMock(side_effect=finish)
+    monkeypatch.setattr(web,"finish_booking",finished)
+    provider=AsyncMock(side_effect=CheckoutNotSent("synthetic") if outcome=="not_sent" else RuntimeError("synthetic"))
+    monkeypatch.setattr(web.tutu_mcp,"register_checkout_passengers",provider)
+    followup=AsyncMock()
+    monkeypatch.setattr(purchase_followup,"safe_schedule",followup)
+    data=web.BookingConfirmation(profile_ids=["primary","child"],family_review=True,
+        bus_child_fare_confirmed=True,reviewed_full=True,confirmed=True,confirmation_token="synthetic")
+    with pytest.raises(HTTPException) as e:
+        await web._confirm_saved_booking(data,session)
+    followup.assert_not_awaited()
+    if outcome=="changed_price":
+        assert e.value.status_code==409
+        begin.assert_not_awaited()
+        provider.assert_not_awaited()
+        finished.assert_not_awaited()
+    else:
+        assert e.value.status_code==(503 if outcome=="not_sent" else 502)
+        provider.assert_awaited_once()
+        finished.assert_awaited_once_with(456,"FAILED_DEFINITE" if outcome=="not_sent" else "UNKNOWN")
+        with pytest.raises(HTTPException):
+            await web._confirm_saved_booking(data,session)
+        provider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_family_site_alternative_refreshes_and_rejects_split_link(monkeypatch):
+    from bot import passenger_web as web
+    from bot.services import purchase_followup
+    from fastapi import HTTPException
+    p=family_payload()
+    fresh={**p["checkout_ref"],"offer_hash":"fresh"}
+    session={"purpose":"booking","checkout_state":"READY","telegram_id":123,"launch_id":456,"payload":p}
+    monkeypatch.setattr(web,"_session",AsyncMock(return_value=session))
+    monkeypatch.setattr(web,"_require_no_previous_attempt",AsyncMock())
+    monkeypatch.setattr(web,"_recheck_ground",AsyncMock(return_value=fresh))
+    followup=AsyncMock()
+    monkeypatch.setattr(purchase_followup,"safe_schedule",followup)
+    link=AsyncMock(return_value={"kind":"deeplink_parts","checkout_parts":[
+        {"checkout_url":"https://www.tutu.ru/synthetic-1"},{"checkout_url":"https://www.tutu.ru/synthetic-2"}]})
+    monkeypatch.setattr(web.tutu_mcp,"create_checkout_link",link)
+    with pytest.raises(HTTPException):
+        await web.api_booking_site_link(None)
+    link.assert_awaited_once_with({"transport":"bus",**fresh})
+    followup.assert_not_awaited()
+    link.return_value={"kind":"deeplink","checkout_url":"https://www.tutu.ru/synthetic",
+        "search_results_url":"https://www.tutu.ru/synthetic"}
+    result=await web.api_booking_site_link(None)
+    assert result["search_redirect"] is True
+    followup.assert_not_awaited()
