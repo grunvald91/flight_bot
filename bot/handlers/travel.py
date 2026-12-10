@@ -1244,8 +1244,13 @@ def _ground_card(key,payload):
                       f"{price:,.2f} ₽".replace(",", " ") if price % 1 else _money(price))
         lines.extend([f"<b>{i+1}. {time} · {price_text}</b>",f"{_ground_label(first.get('from') or leg_from)} → {_ground_label(last.get('to') or leg_to)}",f"{_ground_label(number)} · {carrier}",""])
         url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
-        if mode=="railway" and rail_selection_refs(item):
-            rows.append([InlineKeyboardButton(text="Выбрать вагон и места" if selected_rail else f"{i+1}. Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
+        rail_ready = mode=="railway" and rail_selection_refs(item)
+        if rail_ready and not selected_rail:
+            rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
+                         InlineKeyboardButton(text=f"{i+1}. Места",callback_data=f"railopen:{key}:{i}")])
+            continue
+        if rail_ready:
+            rows.append([InlineKeyboardButton(text="Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
         if selected_rail:
             if item.get("checkout_ref") or url:
                 rows.append([InlineKeyboardButton(text="Оформить на сайте Туту", callback_data=f"groundsite:{key}:{i}")])
@@ -1374,8 +1379,8 @@ async def _open_rail_checkout(callback, item, meta):
             "page": 1, "sort": "price_asc", "has_next": False, "watch_modes": [],
             "selected_rail": True, "message_id": None}}
     key = tutu_search_cache.put(data)
-    text, markup = _ground_card(key, data)
     try:
+        text, markup = _ground_card(key, data)
         sent = await callback.message.answer(text, reply_markup=markup, disable_web_page_preview=True)
         data["meta"]["message_id"] = sent.message_id
     except Exception:
@@ -1654,7 +1659,10 @@ async def ground_view(callback: CallbackQuery):
     if meta["mode"]=="railway" and rail_selection_refs(item):
         rows.append([InlineKeyboardButton(text="Выбрать вагон и места",callback_data=f"railopen:{key}:{index}")])
     if item.get("checkout_ref") or _ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url")):
-        rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить билет",callback_data=f"groundbuy:{key}:{index}")])
+        if meta["mode"]=="railway" and rail_selection_refs(item):
+            rows.append([InlineKeyboardButton(text="Оформить на сайте Туту",callback_data=f"groundsite:{key}:{index}")])
+        else:
+            rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить билет",callback_data=f"groundbuy:{key}:{index}")])
     rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
                  InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
                  InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
