@@ -12,7 +12,7 @@ MODES = {"avia": "avia", "plane": "avia", "rail": "railway",
 
 
 def mode_of(item):
-    return MODES.get(str(item.get("transport") or "").lower())
+    return MODES.get(str(item.get("transport") or _mapping(item.get("best_offer")).get("transport") or "").lower())
 
 
 def unwrap(item):
@@ -20,7 +20,12 @@ def unwrap(item):
     if not isinstance(best, dict):
         return item
     # The outer row contains comparison metadata; the nested row is the offer.
-    return {**item, **best}
+    merged = {**item, **best}
+    # A wrapper must not lend its reference to a different nested offer.
+    outer_ref, inner_ref = _mapping(item.get("checkout_ref")), _mapping(best.get("checkout_ref"))
+    if outer_ref and not inner_ref and best.get("offer_id") and item.get("offer_id") != best.get("offer_id"):
+        merged.pop("checkout_ref", None)
+    return merged
 
 
 def _mapping(value):
@@ -100,10 +105,22 @@ def _same_reference(left, right):
     return any(x and x == y for x, y in zip(a, b))
 
 
-def _valid_date(item, day):
+def valid_date(item, day):
     departure = _departure(item)
     return bool(departure and departure.date().isoformat() == day
                 and departure > datetime.now(departure.tzinfo))
+
+
+def _same_fare(left, right):
+    def terms(item):
+        ref = _mapping(item.get("checkout_ref"))
+        variants = item.get("variants")
+        first = variants[0] if isinstance(variants, list) and variants else None
+        conditions = _mapping(_mapping(first).get("conditions"))
+        return (ref.get("service_class"), conditions.get("fare_family"),
+                conditions.get("baggage"))
+    a, b = terms(left), terms(right)
+    return all(x is None or x == y for x, y in zip(a, b))
 
 
 def choose_exact(selected, offers, mode, day):
@@ -112,7 +129,7 @@ def choose_exact(selected, offers, mode, day):
     An absent or ambiguous match is not a license to pick a different fare.
     """
     selected = unwrap(selected)
-    if not _valid_date(selected, day):
+    if not valid_date(selected, day):
         return None
     departure, arrival = _departure(selected), _arrival(selected)
     signature = _signature(selected)
@@ -127,12 +144,14 @@ def choose_exact(selected, offers, mode, day):
         ref = _mapping(row.get("checkout_ref"))
         if ref.get("return_departure_at") or ref.get("is_round_trip"):
             continue
-        if not _valid_date(row, day) or _departure(row) != departure:
+        if not valid_date(row, day) or _departure(row) != departure:
             continue
         if arrival and _arrival(row) != arrival:
             continue
         other = _signature(row)
         if signature and other and signature != other:
+            continue
+        if not _same_fare(selected, row):
             continue
         if _same_reference(selected, row):
             exact.append(row)
@@ -144,16 +163,16 @@ def choose_exact(selected, offers, mode, day):
 
 
 async def refresh_offer(client, selected, mode, origin, destination, day):
-    if not _valid_date(unwrap(selected), day):
+    if not valid_date(unwrap(selected), day):
         return None
     if mode == "avia":
         result = await client.search_avia_all(origin, destination, day)
         rows = result.get("offers") or []
     else:
-        search = {"railway": client.search_rail, "bus": client.search_bus,
-                  "etrain": client.search_etrain}.get(mode)
-        if search is None:
+        method = {"railway": "search_rail", "bus": "search_bus", "etrain": "search_etrain"}.get(mode)
+        if method is None:
             return None
+        search = getattr(client, method)
         rows = []
         complete = False
         for page in range(1, 4):
