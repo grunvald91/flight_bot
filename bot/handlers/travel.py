@@ -491,7 +491,12 @@ async def cb_travel_buy(callback: CallbackQuery):
     if not mode:
         if meta.get("kind") == "hotels" or (meta.get("kind") == "trip" and index == 2):
             await callback.answer("Открываю отель…")
-            await _travel_site_link(callback, unwrap(original), None, meta)
+            # Hotel wrappers legitimately hold the checkout reference outside
+            # best_offer; transport-specific unwrapping must not change this.
+            hotel = dict(original)
+            if _item_url(original):
+                hotel["checkout_url"] = _item_url(original)
+            await _travel_site_link(callback, hotel, None, meta)
         else:
             await callback.answer("Вид транспорта не определён.", show_alert=True)
         return
