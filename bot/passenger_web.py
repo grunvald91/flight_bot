@@ -1465,6 +1465,12 @@ async def api_booking_site_link(request: Request):
             raise HTTPException(409, "Предложение устарело.") from None
     else:
         _safe_avia_offer(ref,group=True)
+    family_bus=session["payload"].get("family_bus") is True
+    if family_bus:
+        fresh=await _recheck_ground(session["payload"])
+        if not isinstance(fresh,dict):
+            raise HTTPException(409,"Не удалось подтвердить выбранный автобус. Повторите поиск.")
+        ref={"transport":"bus",**fresh}
     async def followup():
         from bot.services.purchase_followup import safe_schedule
         payload = session["payload"]
@@ -1473,6 +1479,8 @@ async def api_booking_site_link(request: Request):
     try:
         result = await tutu_mcp.create_checkout_link(ref)
         if result.get("kind")=="deeplink_parts":
+            if family_bus:
+                raise ValueError("Unexpected split family bus checkout")
             parts=result.get("checkout_parts") or []
             expected=ref.get("checkout_parts")
             if not isinstance(parts,list) or len(parts)<2 or (isinstance(expected,list) and len(expected)!=len(parts)):
@@ -1487,8 +1495,10 @@ async def api_booking_site_link(request: Request):
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
     except Exception:
         raise HTTPException(502, "Не удалось получить ссылку. Повторите поиск.") from None
-    redirect = result.get("kind") in ("search_redirect", "deeplink_parts") or not result.get("checkout_url")
-    if not redirect and not session["payload"].get("family_bus"):
+    redirect = (result.get("kind") in ("search_redirect", "deeplink_parts")
+                or not result.get("checkout_url")
+                or result.get("checkout_url")==result.get("search_results_url"))
+    if not redirect and not family_bus:
         await followup()
     return {"url": url, "search_redirect": redirect}
 
@@ -1708,6 +1718,8 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
     else:
         product=snapshot.get("product","avia")
         transport_offer={f"{product}_offer":fresh_ref if isinstance(fresh_ref,dict) and product in ("bus","avia") else snapshot["offer"]}
+    if snapshot.get("family_bus") and not isinstance(fresh_ref,dict):
+        raise HTTPException(409,"Не удалось подтвердить актуальное семейное предложение. Повторите поиск.")
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
