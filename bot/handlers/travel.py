@@ -1333,7 +1333,7 @@ def _owned_ground(callback,key):
 async def ground_page(callback: CallbackQuery):
     parts=(callback.data or "").split(":")
     data=_owned_ground(callback,parts[1]) if len(parts)==3 else None
-    if not data or parts[2] not in {"prev","next","price","duration"}:
+    if not data or data["meta"].get("selected_rail") or parts[2] not in {"prev","next","price","duration"}:
         await callback.answer("Результаты устарели. Повторите поиск.",show_alert=True)
         return
     meta=data["meta"]; action=parts[2]
@@ -1373,6 +1373,9 @@ async def _open_rail_checkout(callback, item, meta):
     """Reuse the existing seat selector with a single selected train, not a new search."""
     from bot.handlers.rail_seats import rail_selection_refs
     if not _private_callback(callback) or not rail_selection_refs(item):
+        return False
+    from bot.services.travel_checkout import valid_date
+    if not valid_date(item, meta.get("departure_date")):
         return False
     data = {"offers": [item], "meta": {**meta, "kind": "multitransport", "mode": "railway",
             "owner_id": callback.from_user.id, "chat_id": callback.message.chat.id,
@@ -1435,8 +1438,13 @@ async def ground_site(callback: CallbackQuery):
     if not data or not _private_callback(callback) or meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=callback.message.chat.id or meta.get("mode") not in ("bus", "railway") or (meta.get("mode") == "railway" and meta.get("message_id") != callback.message.message_id) or not _ground_day(meta.get("departure_date")) or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["offers"]) or not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
         await callback.answer("Предложение устарело.",show_alert=True)
         return
+    item=data["offers"][int(parts[2])]
+    from bot.services.travel_checkout import valid_date
+    if not valid_date(item, meta.get("departure_date")):
+        await callback.answer("Рейс устарел. Повторите поиск.",show_alert=True)
+        return
     await callback.answer()
-    await _ground_site_link(callback,data,data["offers"][int(parts[2])])
+    await _ground_site_link(callback,data,item)
 
 
 # Keep counts, not passport details, in Telegram FSM and search cache.
@@ -1684,10 +1692,28 @@ async def ground_list(callback: CallbackQuery):
         await callback.answer("Результаты устарели.",show_alert=True)
         return
     from bot.services.ticket_presentation import replace_text
-    text, keyboard = _ground_card(parts[1],data)
-    await callback.answer()
-    current = await replace_text(callback.message,text,reply_markup=keyboard,disable_web_page_preview=True)
-    data["meta"]["message_id"] = getattr(current,"message_id",data["meta"].get("message_id"))
+    from bot.handlers import rail_seats
+    meta=data["meta"]
+    if not _ground_day(meta.get("departure_date")):
+        await callback.answer("Дата поездки прошла.",show_alert=True)
+        return
+    session_key=meta.get("rail_session_key")
+    if session_key and session_key in rail_seats._active:
+        await callback.answer("Обновляю места…")
+        return
+    if session_key:
+        rail_seats._active.add(session_key)
+    try:
+        text, keyboard = _ground_card(parts[1],data)
+        await callback.answer()
+        current = await replace_text(callback.message,text,reply_markup=keyboard,disable_web_page_preview=True)
+        meta["message_id"] = getattr(current,"message_id",meta.get("message_id"))
+        if session_key:
+            rail_seats.sessions.discard(session_key)
+            meta.pop("rail_session_key",None)
+    finally:
+        if session_key:
+            rail_seats._active.discard(session_key)
 
 
 @router.callback_query(F.data.startswith("railopen:"))
