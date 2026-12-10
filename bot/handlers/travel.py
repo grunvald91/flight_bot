@@ -335,6 +335,7 @@ async def _run_compare(
         "offers": variants,
         "meta": {
             "owner_id": owner_id,
+            "chat_id": message.chat.id,
             "origin": origin,
             "destination": destination,
             "departure_date": departure_date,
@@ -392,6 +393,7 @@ async def _run_hotels(
         "hotels": hotels,
         "meta": {
             "owner_id": owner_id,
+            "chat_id": message.chat.id,
             "kind": "hotels",
             "city": city,
             "check_in": check_in,
@@ -444,7 +446,7 @@ async def _run_trip(
     components = [best_out, best_back, best_hotel]
     key = tutu_search_cache.put({
         "trip_components": components,
-        "meta": {"owner_id": owner_id, "kind": "trip", "origin": origin,
+        "meta": {"owner_id": owner_id, "chat_id": message.chat.id, "kind": "trip", "origin": origin,
                  "destination": destination, "departure_date": departure, "return_date": return_date},
     })
     await status.edit_text(
@@ -456,6 +458,7 @@ async def _run_trip(
 
 @router.callback_query(F.data.startswith("travelbuy:"))
 async def cb_travel_buy(callback: CallbackQuery):
+    from bot.services.travel_checkout import mode_of, unwrap, refresh_offer, valid_date
     try:
         _, key, raw_index = (callback.data or "").split(":", 2)
         index = int(raw_index)
@@ -465,64 +468,163 @@ async def cb_travel_buy(callback: CallbackQuery):
 
     payload = tutu_search_cache.get(key) or {}
     meta = payload.get("meta") or {}
-    if meta.get("owner_id") not in (None, callback.from_user.id):
-        await callback.answer("Этот результат доступен только автору поиска.", show_alert=True)
+    message = callback.message
+    markup = getattr(message, "reply_markup", None)
+    if (not message or meta.get("owner_id") != callback.from_user.id
+            or meta.get("chat_id") != message.chat.id
+            or (markup and not any(b.callback_data == callback.data
+                                  for row in markup.inline_keyboard for b in row))):
+        await callback.answer("Результат устарел или доступен только автору поиска.", show_alert=True)
         return
 
+    kind = meta.get("kind")
+    if kind not in ("multitransport", "trip", "hotels") or (kind == "multitransport" and meta.get("mode")):
+        await callback.answer("Результат устарел. Повторите поиск.", show_alert=True)
+        return
     items = payload.get("offers") or payload.get("hotels") or payload.get("trip_components") or []
-    if index < 0 or index >= len(items) or not isinstance(items[index], dict):
+    if not 0 <= index < len(items) or not isinstance(items[index], dict):
         await callback.answer("Вариант уже недоступен.", show_alert=True)
         return
 
-    item = items[index]
-    mode=item.get("transport")
-    async def followup():
-        if mode in ("avia","plane","rail","railway","bus","etrain"):
-            from bot.services.purchase_followup import from_callback, trip_from_offer
-            route = meta
-            if meta.get("kind") == "trip" and index == 1:
-                route = {**meta, "origin": meta.get("destination"), "destination": meta.get("origin")}
-            await from_callback(callback,mode,trip_from_offer(mode,item,route))
-    url = _item_url(item)
-    if url:
-        await callback.answer("Откройте ссылку кнопкой в новом сообщении.")
-        await callback.message.answer(
-            "Проверьте итоговую цену, условия и email получателя перед оплатой на Туту.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Открыть на Туту", url=url)
-            ]]),
-        )
-        await followup()
+    original = items[index]
+    mode = mode_of(original)
+    if not mode:
+        if meta.get("kind") == "hotels" or (meta.get("kind") == "trip" and index == 2):
+            await callback.answer("Открываю отель…")
+            # Hotel wrappers legitimately hold the checkout reference outside
+            # best_offer; transport-specific unwrapping must not change this.
+            hotel = dict(original)
+            if _item_url(original):
+                hotel["checkout_url"] = _item_url(original)
+            await _travel_site_link(callback, hotel, None, meta)
+        else:
+            await callback.answer("Вид транспорта не определён.", show_alert=True)
         return
 
-    checkout_ref = item.get("checkout_ref") or {}
-    if not checkout_ref:
-        await callback.answer("Для этого варианта Туту не вернул ссылку.", show_alert=True)
+    route = dict(meta)
+    if meta.get("kind") == "trip" and index == 1:
+        route.update(origin=meta.get("destination"), destination=meta.get("origin"),
+                     departure_date=meta.get("return_date"))
+    route.update(mode=mode, party={"adults": 1, "children": 0, "infants": 0})
+    day = route.get("departure_date")
+    if not _ground_day(day):
+        await callback.answer("Дата поездки прошла. Повторите поиск.", show_alert=True)
         return
-
-    await callback.answer("Готовлю ссылку Туту…")
+    if not valid_date(unwrap(original), day):
+        await callback.answer("Не удалось подтвердить дату и время отправления. Повторите поиск.", show_alert=True)
+        return
+    await callback.answer("Проверяю выбранный рейс…")
     try:
-        result = await tutu_mcp.create_checkout_link(checkout_ref)
-    except Exception as exc:
-        logger.warning("Travel checkout link failed: %s", exc)
-        await callback.message.answer("Не удалось сформировать ссылку. Повторите поиск.")
+        fresh = await refresh_offer(tutu_mcp, original, mode, route["origin"], route["destination"], day)
+    except Exception:
+        logger.warning("Travel offer refresh failed; details suppressed")
+        fresh = None
+    if fresh is None:
+        await message.answer("Не удалось однозначно подтвердить выбранный рейс и его цену. "
+                             "Другой рейс автоматически не подставляю.")
+        # An unverified row must never generate a new checkout or payment prompt.
+        # Only expose an explicitly labelled search link.
+        await _travel_site_link(callback, unwrap(original), mode, route, verified=False)
         return
-    url = _ground_url(result.get("checkout_url")) or _ground_url(result.get("search_results_url"))
-    if not url:
-        await callback.message.answer("Туту не вернул ссылку для этого варианта.")
+
+    old_price, new_price = _price(unwrap(original)), _price(fresh)
+    if old_price is not None and new_price is not None and old_price != new_price:
+        await message.answer(f"Цена изменилась: {_money(old_price)} → {_money(new_price)}. "
+                             "Проверьте новую цену перед оформлением.")
+
+    if mode == "avia" and _private_callback(callback):
+        from bot.handlers.tutu import _direct_booking_url, _supports_saved_checkout
+        if _supports_saved_checkout(fresh):
+            url = await _direct_booking_url(fresh, callback.from_user.id, message.chat)
+            if url:
+                from aiogram.types import WebAppInfo
+                await message.answer(
+                    "Проверьте выбранный рейс, пассажиров и итоговую цену в защищённой форме.",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(text="Купить билет", style="success", web_app=WebAppInfo(url=url))
+                    ]]))
+                return
+            # A failed launch can mean a previous attempt is unresolved.
+            # Do not silently bypass the protected booking guard.
+            await message.answer("Не удалось открыть защищённую форму. Проверьте предыдущий заказ "
+                                 "и email или повторите поиск позже.")
+            return
+
+    if mode == "bus" and _private_callback(callback):
+        data = {"offers": [fresh], "meta": {**route, "owner_id": callback.from_user.id,
+                "chat_id": message.chat.id, "message_id": message.message_id}}
+        ground_key = tutu_search_cache.put(data)
+        if await _open_bus_profile(callback, data, fresh, ground_key, "0"):
+            return
+
+    await _travel_site_link(callback, fresh, mode, route)
+
+
+async def _travel_site_link(callback, item, mode, route, *, verified=True):
+    """Distinguish a checkout link from search/schedule; never register passengers here."""
+    ref = item.get("checkout_ref")
+    ref = ref if isinstance(ref, dict) else {}
+    search = (_ground_url(item.get("search_results_url"))
+              or _ground_url(ref.get("search_results_url"))
+              or _ground_url(ref.get("fallback_url")))
+    if mode == "avia" and ref and verified:
+        from bot.handlers.tutu import _send_checkout_link
+        # The existing flight handler understands separate self-transfer tickets.
+        await _send_checkout_link(callback, ref, offer=item, acknowledge=False)
         return
-    await callback.message.answer(
-        "Проверьте итоговую цену, условия и email получателя перед оплатой на Туту.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="Открыть на Туту", url=url)
-        ]]),
-    )
-    await followup()
+    direct = _ground_url(item.get("checkout_url")) if verified else None
+    if direct and direct == search:
+        direct = None
+    if not direct and ref and verified:
+        try:
+            result = await tutu_mcp.create_checkout_link(ref)
+            search = _ground_url(result.get("search_results_url")) or search
+            if result.get("kind") != "search_redirect":
+                direct = _ground_url(result.get("checkout_url"))
+            else:
+                search = search or _ground_url(result.get("checkout_url"))
+        except Exception:
+            logger.warning("Travel checkout link unavailable; details suppressed")
+    if direct and direct == search:
+        direct = None
+    if mode == "etrain":
+        search, direct = search or direct, None
+    if direct:
+        note = (" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы."
+                if mode == "bus" and (route.get("party") or {}).get("children", 0) > 0 else "")
+        await callback.message.answer(
+            "Проверьте выбранный вариант, итоговую цену и данные пассажиров на Туту. "
+            "Данные профиля не передавались." + note,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Перейти к оформлению на Туту", url=direct)
+            ]]), disable_web_page_preview=True)
+        if mode and verified:
+            from bot.services.purchase_followup import from_callback, trip_from_offer
+            await from_callback(callback, mode, trip_from_offer(mode, item, route))
+    elif search:
+        await callback.message.answer(
+            "Откроется расписание или результаты поиска, а не оплата выбранного билета.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Открыть результаты на Туту", url=search)
+            ]]), disable_web_page_preview=True)
+    else:
+        await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
 
 
 def _priced_variants(payload: dict) -> list[dict]:
     variants = [v for v in payload.get("variants") or [] if _price(v) is not None]
     return sorted(variants, key=lambda v: (_price(v), _duration_value(v)))
+
+
+def _checkout_completeness(item):
+    from bot.services.travel_checkout import unwrap
+    offer = unwrap(item)
+    ref = offer.get("checkout_ref")
+    return (bool(isinstance(ref, dict) and ref.get("offer_hash")),
+            bool(isinstance(ref, dict) and ref),
+            bool(offer.get("legs")),
+            bool(offer.get("details_ref")),
+            bool(_item_url(offer)))
 
 
 def _merge_variants(payloads: list[dict]) -> list[dict]:
@@ -531,9 +633,16 @@ def _merge_variants(payloads: list[dict]) -> list[dict]:
         for item in payload.get("variants") or []:
             if not isinstance(item, dict) or _price(item) is None:
                 continue
-            mode = "railway" if item.get("transport") == "rail" else item.get("transport")
-            key = (mode, str(item.get("offer_id") or (item.get("departure_at"), _price(item))))
-            merged[key] = item
+            from bot.services.travel_checkout import mode_of, unwrap
+            offer = unwrap(item)
+            mode = mode_of(item)
+            ref = offer.get("checkout_ref")
+            stable_id = offer.get("offer_id") or (ref.get("offer_hash") if isinstance(ref, dict) else None)
+            # Without provider identity, do not collapse different trips at the same time and price.
+            key = (mode, str(stable_id), offer.get("departure_at"), _price(item)) if stable_id else (mode, len(merged))
+            previous = merged.get(key)
+            if previous is None or _checkout_completeness(item) > _checkout_completeness(previous):
+                merged[key] = item
     return sorted(merged.values(), key=lambda v: (_price(v), _duration_value(v)))
 
 
@@ -727,7 +836,8 @@ def _transport_keyboard(key: str, variants: list[dict], summary: dict | None = N
     for i, item in enumerate(variants):
         label = f"{i + 1}. {_transport_name(item)} · {_money(_price(item))}"
         url = _item_url(item)
-        if url or item.get("checkout_ref"):
+        from bot.services.travel_checkout import mode_of
+        if url or item.get("checkout_ref") or mode_of(item):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{i}")])
     modes = {("railway" if item.get("transport") == "rail" else item.get("transport")) for item in variants}
     modes.update(mode for mode, info in (summary or {}).items() if isinstance(info, dict) and info.get("count"))
@@ -752,6 +862,7 @@ def _hotel_keyboard(key: str, hotels: list[dict]) -> InlineKeyboardMarkup:
 
 
 def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel: dict | None) -> InlineKeyboardMarkup:
+    from bot.services.travel_checkout import mode_of
     rows = []
     items = [outbound, inbound, hotel]
     labels = ["➡️ Оформить туда", "⬅️ Оформить обратно", "🏨 Открыть отель"]
@@ -761,7 +872,7 @@ def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel:
         url = _item_url(item)
         if url and index==2:
             rows.append([InlineKeyboardButton(text=label, url=url)])
-        elif url or item.get("checkout_ref"):
+        elif url or item.get("checkout_ref") or (index < 2 and mode_of(item)):
             rows.append([InlineKeyboardButton(text=label, callback_data=f"travelbuy:{key}:{index}")])
     for index, item in enumerate((outbound, inbound)):
         if item and item.get("transport") in {"railway", "rail", "bus", "etrain"}:
@@ -772,7 +883,8 @@ def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel:
 
 
 def _transport_name(item: dict) -> str:
-    return TRANSPORT_LABELS.get(str(item.get("transport") or "").lower(), "🧭 Транспорт")
+    from bot.services.travel_checkout import mode_of
+    return TRANSPORT_LABELS.get(mode_of(item), "🧭 Транспорт")
 
 
 def _price(item: dict) -> float | None:
@@ -1232,7 +1344,13 @@ async def ground_buy(callback: CallbackQuery):
         return
     item=data["offers"][int(parts[2])]
     await callback.answer()
-    if data["meta"]["mode"]=="bus" and (data["meta"].get("party") or {}).get("children",0)==0:
+    if await _open_bus_profile(callback, data, item, parts[1], parts[2]):
+        return
+    await _ground_site_link(callback,data,item)
+
+
+async def _open_bus_profile(callback, data, item, key, index):
+    if _private_callback(callback) and data["meta"]["mode"]=="bus" and (data["meta"].get("party") or {}).get("children",0)==0:
         try:
             from bot.services.ground_booking import bus_payload
             from bot.services.passenger_profile_store import create_web_launch
@@ -1240,36 +1358,31 @@ async def ground_buy(callback: CallbackQuery):
             from aiogram.types import WebAppInfo
             from urllib.parse import quote
             payload=bus_payload(item,data["meta"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
+        try:
             token=await create_web_launch(callback.from_user.id,"booking",payload=payload)
+        except Exception:
+            logger.warning("Bus profile launch unavailable; details suppressed")
+            await callback.message.answer("Не удалось открыть защищённую форму. Проверьте предыдущий заказ или повторите поиск позже.")
+            return True
+        try:
             await callback.message.answer(
                 "Проверьте пассажиров и рейс в защищённой форме. Автооформление автобуса не выбирает конкретное место; для выбора места откройте сайт Туту.",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="Оформить с профилем",web_app=WebAppInfo(url=f"{PASSENGER_WEBAPP_URL}/#token={quote(token,safe='')}"))],
-                    [InlineKeyboardButton(text="Оформить на сайте",callback_data=f"groundsite:{parts[1]}:{parts[2]}")],
+                    [InlineKeyboardButton(text="Оформить на сайте",callback_data=f"groundsite:{key}:{index}")],
                 ]))
-            return
+            return True
         except Exception:
-            logger.warning("Bus profile launch unavailable; site fallback retained")
-    await _ground_site_link(callback,data,item)
+            logger.warning("Could not display protected bus form; details suppressed")
+            return True
+    return False
 
 
 async def _ground_site_link(callback,data,item):
-    url=_ground_url(item.get("checkout_url"))
-    if not url and isinstance(item.get("checkout_ref"),dict) and item["checkout_ref"]:
-        try:
-            result=await tutu_mcp.create_checkout_link(item["checkout_ref"])
-            url=_ground_url(result.get("checkout_url")) or _ground_url(result.get("search_results_url"))
-        except Exception:
-            logger.warning("Ground checkout link unavailable; details suppressed")
-    url=url or _ground_url(item.get("search_results_url"))
-    if not url:
-        await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
-        return
-    party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
-    note=" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы." if data["meta"]["mode"]=="bus" and party.get("children",0)>0 else ""
-    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места, итоговую цену и email получателя. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
-    from bot.services.purchase_followup import from_callback, trip_from_offer
-    await from_callback(callback,data["meta"]["mode"],trip_from_offer(data["meta"]["mode"],item,data["meta"]))
+    # The same link policy applies to all transport entry points.
+    await _travel_site_link(callback, item, data["meta"]["mode"], data["meta"])
 
 
 @router.callback_query(F.data.startswith("groundsite:"))
