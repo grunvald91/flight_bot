@@ -106,19 +106,42 @@ async def _cars(cb,key,s,page=0):
                      btn("›",f"rs:{key}:cars:{page+1}" if page+1<pages else "calnoop")])
     if 2<=s["count"]<=6:
         rows.append([btn("Найти места рядом",f"rs:{key}:near:0")])
-    rows.append([btn("К списку поездов",f"groundlist:{s['ground_key']}")])
+    rows.append([btn("К выбранному поезду" if s["ground_meta"].get("selected_rail") else "К списку поездов",f"groundlist:{s['ground_key']}")])
     await _show(cb,s,_header(s)+"Выберите вагон. Данные на момент запроса.",rows)
     s["ground_meta"]["message_id"]=s["message_id"]
 
 
+def rail_selection_refs(item):
+    """Use only the provider references for this specific train, never synthesize them."""
+    if not isinstance(item, dict):
+        return None
+    details, checkout = item.get("details_ref"), item.get("checkout_ref")
+    required = ("departure_station_code", "arrival_station_code", "departure_at", "train_number")
+    if not isinstance(details, dict) or any(not details.get(k) for k in required):
+        return None
+    try:
+        departure = datetime.fromisoformat(details["departure_at"])
+        if departure <= datetime.now(departure.tzinfo):
+            return None
+        if item.get("departure_at") and datetime.fromisoformat(item["departure_at"]) != departure:
+            return None
+        if isinstance(checkout, dict):
+            if any(k in checkout and str(checkout[k]) != str(details[k]) for k in required):
+                return None
+            if (checkout.get("product_type") or checkout.get("transport") or "rail") not in ("rail", "railway"):
+                return None
+        return details, checkout if isinstance(checkout, dict) else {}
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
 async def start_rail_selection(cb,ground_key,ground,index):
     item=ground["offers"][index]
-    details=item.get("details_ref")
-    checkout=item.get("checkout_ref")
-    required=("departure_station_code","arrival_station_code","departure_at","train_number")
-    if not isinstance(details,dict) or any(not details.get(k) for k in required):
-        await cb.answer("Для поезда нет схемы вагона. Оформите на сайте.",show_alert=True)
+    refs=rail_selection_refs(item)
+    if not refs:
+        await cb.answer("Для выбранного поезда нет подтверждённых данных мест. Оформите на сайте.",show_alert=True)
         return
+    details, checkout = refs
     await cb.answer("Получаю вагоны…")
     raw=await tutu_mcp.get_rail_seatmap(details,task="summary")
     if raw.get("seatmap_status")!="ok":
