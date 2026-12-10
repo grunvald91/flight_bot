@@ -458,7 +458,7 @@ async def _run_trip(
 
 @router.callback_query(F.data.startswith("travelbuy:"))
 async def cb_travel_buy(callback: CallbackQuery):
-    from bot.services.travel_checkout import mode_of, unwrap, refresh_offer
+    from bot.services.travel_checkout import mode_of, unwrap, refresh_offer, valid_date
     try:
         _, key, raw_index = (callback.data or "").split(":", 2)
         index = int(raw_index)
@@ -500,6 +500,9 @@ async def cb_travel_buy(callback: CallbackQuery):
     day = route.get("departure_date")
     if not _ground_day(day):
         await callback.answer("Дата поездки прошла. Повторите поиск.", show_alert=True)
+        return
+    if not valid_date(unwrap(original), day):
+        await callback.answer("Не удалось подтвердить дату и время отправления. Повторите поиск.", show_alert=True)
         return
     await callback.answer("Проверяю выбранный рейс…")
     try:
@@ -555,7 +558,7 @@ async def _travel_site_link(callback, item, mode, route, *, verified=True):
     if mode == "avia" and ref:
         from bot.handlers.tutu import _send_checkout_link
         # The existing flight handler understands separate self-transfer tickets.
-        await _send_checkout_link(callback, ref, offer=item if verified else None, acknowledge=False)
+        await _send_checkout_link(callback, ref, offer=item, acknowledge=False, schedule_followup=verified)
         return
     direct = _ground_url(item.get("checkout_url")) if verified else None
     search = (_ground_url(item.get("search_results_url"))
@@ -574,9 +577,11 @@ async def _travel_site_link(callback, item, mode, route, *, verified=True):
     if mode == "etrain":
         search, direct = search or direct, None
     if direct:
+        note = (" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы."
+                if mode == "bus" and (route.get("party") or {}).get("children", 0) > 0 else "")
         await callback.message.answer(
             "Проверьте выбранный вариант, итоговую цену и данные пассажиров на Туту. "
-            "Данные профиля не передавались.",
+            "Данные профиля не передавались." + note,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="Перейти к оформлению на Туту", url=direct)
             ]]), disable_web_page_preview=True)
@@ -615,8 +620,13 @@ def _merge_variants(payloads: list[dict]) -> list[dict]:
         for item in payload.get("variants") or []:
             if not isinstance(item, dict) or _price(item) is None:
                 continue
-            mode = "railway" if item.get("transport") == "rail" else item.get("transport")
-            key = (mode, str(item.get("offer_id") or (item.get("departure_at"), _price(item))))
+            from bot.services.travel_checkout import mode_of, unwrap
+            offer = unwrap(item)
+            mode = mode_of(item)
+            ref = offer.get("checkout_ref")
+            stable_id = offer.get("offer_id") or (ref.get("offer_hash") if isinstance(ref, dict) else None)
+            # Without provider identity, do not collapse different trips at the same time and price.
+            key = (mode, str(stable_id), offer.get("departure_at"), _price(item)) if stable_id else (mode, len(merged))
             previous = merged.get(key)
             if previous is None or _checkout_completeness(item) > _checkout_completeness(previous):
                 merged[key] = item
@@ -858,7 +868,8 @@ def _trip_keyboard(key: str, outbound: dict | None, inbound: dict | None, hotel:
 
 
 def _transport_name(item: dict) -> str:
-    return TRANSPORT_LABELS.get(str(item.get("transport") or "").lower(), "🧭 Транспорт")
+    from bot.services.travel_checkout import mode_of
+    return TRANSPORT_LABELS.get(mode_of(item), "🧭 Транспорт")
 
 
 def _price(item: dict) -> float | None:
@@ -1346,22 +1357,8 @@ async def _open_bus_profile(callback, data, item, key, index):
 
 
 async def _ground_site_link(callback,data,item):
-    url=_ground_url(item.get("checkout_url"))
-    if not url and isinstance(item.get("checkout_ref"),dict) and item["checkout_ref"]:
-        try:
-            result=await tutu_mcp.create_checkout_link(item["checkout_ref"])
-            url=_ground_url(result.get("checkout_url")) or _ground_url(result.get("search_results_url"))
-        except Exception:
-            logger.warning("Ground checkout link unavailable; details suppressed")
-    url=url or _ground_url(item.get("search_results_url"))
-    if not url:
-        await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
-        return
-    party=data["meta"].get("party") or {"adults":1,"children":0,"infants":0}
-    note=" Детские возрастные условия уточните на сайте: ссылка не гарантирует сохранение состава группы." if data["meta"]["mode"]=="bus" and party.get("children",0)>0 else ""
-    await callback.message.answer("Откройте Туту и проверьте состав пассажиров, места, итоговую цену и email получателя. "+_party_text(data["meta"]["mode"],party)+". Данные профиля не передавались."+note,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Открыть на Туту",url=url)]]),disable_web_page_preview=True)
-    from bot.services.purchase_followup import from_callback, trip_from_offer
-    await from_callback(callback,data["meta"]["mode"],trip_from_offer(data["meta"]["mode"],item,data["meta"]))
+    # The same link policy applies to all transport entry points.
+    await _travel_site_link(callback, item, data["meta"]["mode"], data["meta"])
 
 
 @router.callback_query(F.data.startswith("groundsite:"))
