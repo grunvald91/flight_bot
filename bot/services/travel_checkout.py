@@ -216,6 +216,15 @@ def choose_exact(selected, offers, mode, day):
         return None
     departure, arrival = _departure(selected), _arrival(selected)
     signature = _signature(selected)
+    bus_identity = None
+    if mode == "bus":
+        from bot.services.ground_booking import bus_identity as identity_of
+        try:
+            identity = identity_of(selected)
+            if all(identity.get(k) for k in ("departure_stop_id","arrival_stop_id","carrier","arrival_at")):
+                bus_identity = identity
+        except (ValueError,TypeError,KeyError,AttributeError):
+            pass
     exact, itineraries = [], []
     for candidate in offers:
         if not isinstance(candidate, dict):
@@ -237,9 +246,15 @@ def choose_exact(selected, offers, mode, day):
             continue
         if not _same_fare(selected, row):
             continue
+        if bus_identity is not None:
+            try:
+                if identity_of(row) != bus_identity:
+                    continue
+            except (ValueError,TypeError,KeyError,AttributeError):
+                continue
         if _same_reference(selected, row):
             exact.append(row)
-        elif signature and signature == other:
+        elif (signature and signature == other) or bus_identity is not None:
             # A changed hash can be a different fare. Only auto-select it when
             # price and any known fare terms agree, otherwise require new search.
             if _mapping(selected.get("price")) != _mapping(row.get("price")):
@@ -272,7 +287,7 @@ async def refresh_offer(client, selected, mode, origin, destination, day):
             meta = result.get("meta") or {}
             more = meta.get("has_more", meta.get("has_next"))
             if more is False or (more is None and len(batch) < 30):
-                complete = meta.get("complete") is not False
+                complete = meta.get("complete") is not False and meta.get("total_matched_exact") is not False
                 break
         if not complete:
             # Partial results can still establish a stable ID, but not uniqueness
