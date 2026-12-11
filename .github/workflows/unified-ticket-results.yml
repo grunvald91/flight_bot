@@ -46,6 +46,12 @@ on:
       - 'bot/keyboards/common_kb.py'
       - 'bot/services/tutu_mcp.py'
       - 'bot/services/search_orchestrator.py'
+      - 'bot/services/connection_planner.py'
+      - 'bot/services/connection_watch.py'
+      - 'bot/services/flight_status.py'
+      - 'tests/test_flight_status.py'
+      - 'bot/services/transfer_times.py'
+      - 'tests/test_connection_planner.py'
       - 'bot/handlers/**'
       - '.github/workflows/unified-ticket-results.yml'
 permissions:

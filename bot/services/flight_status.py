@@ -244,6 +244,12 @@ async def monitor(bot, http, api_key, *, sessions=None, now=None, fetch=_fetch_p
             group = groups[target["dep"]]
             entry = group.setdefault(target["key"], (target, set()))
             entry[1].add(owner)
+    from bot.services import connection_watch
+    watch_groups=defaultdict(list)
+    for watch in await connection_watch.active_watches(sessions,now):
+        for target in flight_targets(watch.route.get("flight"),now):
+            groups[target["dep"]].setdefault(target["key"],(target,set()))
+            watch_groups[target["key"]].append(watch)
     sent = 0
     # Most imminent departures first when the quota is nearly exhausted.
     for airport, flights in sorted(groups.items(), key=lambda item: min(t[0]["instant"] for t in item[1].values())):
@@ -253,6 +259,20 @@ async def monitor(bot, http, api_key, *, sessions=None, now=None, fetch=_fetch_p
             event = observed_event(rows, target)
             if event is None:
                 continue
+            for watch in watch_groups.get(target["key"],[]):
+                owner=watch.telegram_id
+                outcome=connection_watch.risk(watch.route,target,event,now)
+                if outcome is None or not await connection_watch.still_active(sessions,owner,watch.watch_key,now):
+                    continue
+                state,left=outcome
+                if not await _claim_event(sessions,owner,connection_watch.notice_key(watch.watch_key),state,now):
+                    continue
+                try:
+                    await bot.send_message(owner,connection_watch.message(watch.route,target,state,left),
+                        parse_mode=None,reply_markup=connection_watch.stop_keyboard(watch.watch_key))
+                    sent+=1
+                except Exception:
+                    logger.warning("Connection notification delivery uncertain; details suppressed")
             for owner in sorted(owners):
                 # Deletion since the group was built must not enable new notices.
                 async with sessions() as session:

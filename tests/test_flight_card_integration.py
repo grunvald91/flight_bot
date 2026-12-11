@@ -503,3 +503,17 @@ async def test_tutu_direct_search_never_shows_connecting_offer(monkeypatch):
     assert not await tutu._run_tutu_search(message,"MOW","AER",DAY,owner_id=42,progress_message=message,
                                           party={"adults":1,"children":1,"infants":1},direct_only=True)
     provider.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_empty_avia_search_offers_combined_only_to_single_adult(monkeypatch):
+    from unittest.mock import AsyncMock
+    from bot.handlers import tutu
+    from bot.services import search_orchestrator
+    monkeypatch.setattr(search_orchestrator,"live_tickets",AsyncMock(return_value={"offers":[],"meta":{"complete":True}}))
+    message=SimpleNamespace(chat=SimpleNamespace(id=42,type="private"),from_user=SimpleNamespace(id=42),edit_text=AsyncMock())
+    assert await tutu._run_tutu_search(message,"MOW","AER",DAY,owner_id=42,progress_message=message)
+    keyboard=message.edit_text.await_args.kwargs["reply_markup"]
+    assert keyboard.inline_keyboard[0][0].callback_data.startswith("mixfind:")
+    assert not await tutu._run_tutu_search(message,"MOW","AER",DAY,owner_id=42,progress_message=message,direct_only=True)
+    assert not await tutu._run_tutu_search(message,"MOW","AER",DAY,owner_id=42,progress_message=message,party={"adults":2,"children":0,"infants":0})

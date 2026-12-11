@@ -339,3 +339,13 @@ class FlightStatusNotice(Base):
     flight_key: Mapped[str] = mapped_column(String(64), primary_key=True)
     event: Mapped[str] = mapped_column(String(128), nullable=False)
     observed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+
+
+class MixedConnectionWatch(Base):
+    """Explicit owner confirmation of both separately bought tickets."""
+    __tablename__ = "mixed_connection_watches"
+
+    telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    watch_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    route: Mapped[dict] = mapped_column(JSON, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)

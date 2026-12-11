@@ -197,7 +197,7 @@ class DiscoveryArchive:
             "offers": [_display_offer(offer, summaries[index] if index < len(summaries) else None)
                        for index, offer in enumerate(payload.get("offers", []))],
             "meta": {name: (payload.get("meta") or {}).get(name)
-                     for name in ("origin", "destination", "departure_date", "return_date", "unverified", "owner_id", "chat_id", "kind", "compare_fares", "party", "direct_only")},
+                     for name in ("origin", "destination", "departure_date", "return_date", "unverified", "owner_id", "chat_id", "kind", "compare_fares", "party", "direct_only", "long_key", "long_connections")},
         }
         nearby = (payload.get("meta") or {}).get("nearby")
         if isinstance(nearby, list):

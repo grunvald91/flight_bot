@@ -45,6 +45,10 @@ on:
       - "bot/services/discovery_archive.py"
       - "bot/services/unified_search.py"
       - "bot/services/search_orchestrator.py"
+      - "bot/services/connection_planner.py"
+      - "bot/services/connection_watch.py"
+      - "bot/services/travel_checkout.py"
+      - "bot/services/transfer_times.py"
       - "bot/services/price_calendar.py"
       - "bot/services/country_search.py"
       - "bot/services/results_controller.py"
@@ -73,7 +77,7 @@ concurrency:
 env:
   # Единый список файлов: по нему делается резервная копия, загрузка и откат.
   # Правила въезда (entry.py, entry_rules.py) вручную сверяются с источниками, см. VERIFIED_COUNTRY_RULES (21 страна); поиск по стране вместо города, названия стран
-  DEPLOY_FILES: "bot/config.py,bot/main.py,bot/utils/formatters.py,bot/handlers/admin.py,bot/handlers/common.py,bot/handlers/calendar.py,bot/handlers/search.py,bot/handlers/history.py,bot/handlers/tutu.py,bot/handlers/subscriptions.py,bot/handlers/travel.py,bot/handlers/entry.py,bot/handlers/browse.py,bot/handlers/discover.py,bot/handlers/month.py,bot/keyboards/common_kb.py,bot/keyboards/calendar_kb.py,bot/states/search.py,bot/services/scheduler.py,bot/services/notifications.py,bot/services/purchase_followup.py,bot/services/flight_status.py,bot/services/channel_publisher.py,bot/services/tutu_mcp.py,bot/services/city_resolver.py,bot/services/entry_rules.py,bot/services/fast_browse.py,bot/services/discovery_archive.py,bot/services/aviasales_api.py,bot/services/unified_search.py,bot/services/search_orchestrator.py,bot/services/price_calendar.py,bot/services/results_controller.py,bot/services/ticket_card.py,bot/services/flight_card_integration.py,bot/services/flight_card_view.py,bot/templates/flight_card.html.j2,bot/services/ticket_card_adapter.py,bot/services/ticket_images.py,bot/services/ticket_presentation.py,bot/services/rail_seatmap.py,bot/services/ground_booking.py,bot/handlers/rail_seats.py,bot/services/search_prefs.py,bot/services/countries.py,bot/services/country_search.py,bot/widgets/__init__.py,bot/widgets/browse.py,bot/widgets/browse.html,bot/widgets/offers.py,bot/widgets/offers.html,bot/widgets/month.py,bot/widgets/month.html,database/crud.py,database/database.py,database/models.py,data/kdmid_entry_rules.csv,bot/handlers/settings.py,bot/services/assistant_pairing.py"
+  DEPLOY_FILES: "bot/config.py,bot/main.py,bot/utils/formatters.py,bot/handlers/admin.py,bot/handlers/common.py,bot/handlers/calendar.py,bot/handlers/search.py,bot/handlers/history.py,bot/handlers/tutu.py,bot/handlers/subscriptions.py,bot/handlers/travel.py,bot/handlers/entry.py,bot/handlers/browse.py,bot/handlers/discover.py,bot/handlers/month.py,bot/keyboards/common_kb.py,bot/keyboards/calendar_kb.py,bot/states/search.py,bot/services/scheduler.py,bot/services/notifications.py,bot/services/purchase_followup.py,bot/services/flight_status.py,bot/services/channel_publisher.py,bot/services/tutu_mcp.py,bot/services/city_resolver.py,bot/services/entry_rules.py,bot/services/fast_browse.py,bot/services/discovery_archive.py,bot/services/aviasales_api.py,bot/services/unified_search.py,bot/services/search_orchestrator.py,bot/services/connection_planner.py,bot/services/connection_watch.py,bot/services/travel_checkout.py,bot/services/transfer_times.py,bot/services/price_calendar.py,bot/services/results_controller.py,bot/services/ticket_card.py,bot/services/flight_card_integration.py,bot/services/flight_card_view.py,bot/templates/flight_card.html.j2,bot/services/ticket_card_adapter.py,bot/services/ticket_images.py,bot/services/ticket_presentation.py,bot/services/rail_seatmap.py,bot/services/ground_booking.py,bot/handlers/rail_seats.py,bot/services/search_prefs.py,bot/services/countries.py,bot/services/country_search.py,bot/widgets/__init__.py,bot/widgets/browse.py,bot/widgets/browse.html,bot/widgets/offers.py,bot/widgets/offers.html,bot/widgets/month.py,bot/widgets/month.html,database/crud.py,database/database.py,database/models.py,data/kdmid_entry_rules.csv,bot/handlers/settings.py,bot/services/assistant_pairing.py"
 
 jobs:
   test:
@@ -96,7 +100,7 @@ jobs:
           ADMIN_IDS: ""
         run: |
           python -m compileall -q bot database tests
-          pytest -q tests/test_compact_search.py tests/test_channel_publisher.py tests/test_price_watch_flexible.py tests/test_management_buttons.py tests/test_aviasales_api.py tests/test_purchase_followup.py tests/test_flight_status.py
+          pytest -q tests/test_compact_search.py tests/test_channel_publisher.py tests/test_price_watch_flexible.py tests/test_management_buttons.py tests/test_aviasales_api.py tests/test_purchase_followup.py tests/test_flight_status.py tests/test_connection_planner.py
 
   deploy:
     needs: test

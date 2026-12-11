@@ -77,7 +77,18 @@ async def test_archived_discovery_retains_route_and_refreshes_before_checkout(mo
     cb=callback()
     await discover.discovery_buy_link(cb)
     assert refresh.await_args.args[2:]==("avia","MOW","IST",DAY)
-    launch.assert_awaited_once_with(offer(),7,cb.message.chat)
+    expected=offer()
+    launch.assert_awaited_once()
+    actual,owner,chat=launch.await_args.args
+    assert (owner,chat)==(7,cb.message.chat)
+    assert {k:v for k,v in actual.items() if k!="booking_summary"}==expected
+    summary=actual["booking_summary"]
+    assert (summary["search_origin"],summary["search_destination"])==("MOW","IST")
+    assert summary["departure_at"]==expected["departure_at"]
+    assert summary["arrival_at"]==expected["arrival_at"]
+    assert summary["price_amount"]==1000
+    assert summary["price_currency"]=="RUB"
+    assert summary["segments"][0]["flight"]=="TEST-1"
 
 
 @pytest.mark.asyncio

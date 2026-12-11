@@ -122,3 +122,101 @@ async def test_page_cap_never_uses_incomplete_board(sessions):
 def test_missing_status_never_notifies():
     target = f.flight_targets(p.normalize_trip("avia", TRIP), NOW)[0]
     assert f.observed_event([{k: v for k, v in ROW.items() if k != "status"}], target) is None
+
+
+def mixed_route(*, now=None):
+    from bot.services.connection_planner import combine
+    from datetime import timezone
+    now=now or datetime.now(timezone.utc).replace(tzinfo=None)
+    depart=(now+timedelta(hours=2)).replace(tzinfo=timezone.utc,second=0,microsecond=0)
+    arrival=depart+timedelta(hours=3)
+    onward=arrival+timedelta(hours=8)
+    def row(mode,dep,arr,src,dst,number,key):
+        ref={"transport":mode,"offer_hash":key,"departure_at":dep.isoformat()}
+        if mode=="railway":
+            ref.update(train_number=number,segment_hash="rail-ref")
+        return {"transport":mode,"price":{"amount":1000,"currency":"RUB"},
+            "checkout_ref":ref,"departure_at":dep.isoformat(),"arrival_at":arr.isoformat(),
+            "legs":[{"segments":[{"from":src,"to":dst,"departure_at":dep.isoformat(),
+                "arrival_at":arr.isoformat(),"voyage_no":number}]}]}
+    a=row("avia",depart,arrival,"Сочи (AER)","Москва (SVO)","SU123","first")
+    b=row("railway",onward,onward+timedelta(hours=4),"Москва — Белорусский вокзал (2000006)","Брест","003Б","second")
+    r=combine(a,b,"avia","railway","Сочи","Москва","Брест",depart.date().isoformat(),onward.date().isoformat())
+    assert r and r["minimum_wait_min"]==360
+    return r, depart
+
+@pytest.mark.parametrize("event,expected",[
+    ("delay_minutes:120",("normal",360)),
+    ("delay_minutes:121",("connection_risk",359)),
+    ("delay_minutes:480",("connection_critical",0)),
+    ("delay_minutes:600",("connection_critical",-120)),
+    ("cancelled",("connection_cancelled",None)),
+    ("normal",("normal",480)),
+    ("delay_minutes:1441",None),
+])
+def test_connection_risk_is_conditional_and_boundary_checked(event,expected):
+    from bot.services import connection_watch as w
+    route,depart=mixed_route()
+    snapshot=w.watch_snapshot(route)
+    assert snapshot
+    now=depart.replace(tzinfo=None)-timedelta(hours=1)
+    target=f.flight_targets(snapshot["flight"],now)[0]
+    assert w.risk(snapshot,target,event,now)==expected
+    if expected and expected[0]=="connection_risk":
+        msg=w.message(snapshot,target,*expected)
+        assert "Если задержка отправления сохранится" in msg
+        assert "359 мин" in msg
+    assert w.risk(snapshot,target,event,now+timedelta(days=2)) is None
+
+@pytest.mark.asyncio
+async def test_connection_watch_uses_shared_board_and_dedup(sessions):
+    from bot.services import connection_watch as w
+    route,depart=mixed_route()
+    now=depart.replace(tzinfo=None)-timedelta(hours=1,minutes=30)
+    key=await w.activate_watch(42,route,sessions=sessions,now=now)
+    assert key and await w.activate_watch(42,route,sessions=sessions,now=now)==key
+    assert await w.activate_watch(43,route,sessions=sessions,now=now)==key
+    assert not await w.stop_watch(99,key,sessions=sessions)
+    snapshot=w.watch_snapshot(route,now=now)
+    target=f.flight_targets(snapshot["flight"],now)[0]
+    row={"flight_iata":target["number"],"dep_iata":target["dep"],"arr_iata":target["arr"],
+         "dep_time":target["scheduled"].isoformat(),"status":"scheduled","dep_delayed":130}
+    fetch=AsyncMock(return_value=([row],False))
+    bot=SimpleNamespace(send_message=AsyncMock())
+    assert await f.monitor(bot,None,"test",sessions=sessions,now=now,fetch=fetch)==2
+    fetch.assert_awaited_once()
+    assert {c.args[0] for c in bot.send_message.await_args_list}=={42,43}
+    assert await f.monitor(bot,None,"test",sessions=sessions,now=now,fetch=fetch)==0
+    assert await w.stop_watch(43,key,sessions=sessions)
+    fetch.return_value=([{**row,"dep_delayed":140}],False)
+    assert await f.monitor(bot,None,"test",sessions=sessions,now=now+timedelta(hours=1),fetch=fetch)==0
+    fetch.return_value=([{**row,"dep_delayed":480}],False)
+    assert await f.monitor(bot,None,"test",sessions=sessions,now=now+timedelta(hours=2),fetch=fetch)==1
+    assert bot.send_message.await_args.args[0]==42
+    assert "Критический риск" in bot.send_message.await_args.args[1]
+    fetch.return_value=([{**row,"dep_delayed":0}],False)
+    assert await f.monitor(bot,None,"test",sessions=sessions,now=now+timedelta(hours=3),fetch=fetch)==1
+    assert "снова достаточен" in bot.send_message.await_args.args[1]
+    assert await f.monitor(bot,None,"test",sessions=sessions,now=now+timedelta(days=2),fetch=fetch)==0
+    assert not await w.still_active(sessions,42,key,now+timedelta(days=2))
+
+@pytest.mark.asyncio
+async def test_connection_watch_no_false_alert_on_incomplete_board(sessions):
+    from bot.services import connection_watch as w
+    route,depart=mixed_route()
+    now=depart.replace(tzinfo=None)-timedelta(hours=1)
+    assert await w.activate_watch(42,route,sessions=sessions,now=now)
+    bot=SimpleNamespace(send_message=AsyncMock())
+    fetch=AsyncMock(return_value=([],True))
+    assert await f.monitor(bot,None,"test",sessions=sessions,now=now,fetch=fetch,limit=1)==0
+    bot.send_message.assert_not_awaited()
+
+def test_watch_excludes_ground_first_and_missing_flight_identity():
+    from bot.services import connection_watch as w
+    from copy import deepcopy
+    route,_=mixed_route()
+    reversed_route={**route,"legs":list(reversed(route["legs"]))}
+    assert w.watch_snapshot(reversed_route) is None
+    invalid=deepcopy(route)
+    invalid["legs"][0]["offer"]["legs"][0]["segments"][0]["voyage_no"]="UNKNOWN"
+    assert w.watch_snapshot(invalid) is None

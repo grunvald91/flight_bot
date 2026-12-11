@@ -109,7 +109,17 @@ async def test_compare_opens_existing_secure_avia_checkout(monkeypatch):
     site = AsyncMock()
     monkeypatch.setattr(travel, "_travel_site_link", site)
     await travel.cb_travel_buy(cb)
-    launch.assert_awaited_once_with(fresh, 7, cb.message.chat)
+    launch.assert_awaited_once()
+    actual,owner,chat=launch.await_args.args
+    assert (owner,chat)==(7,cb.message.chat)
+    assert {k:v for k,v in actual.items() if k!="booking_summary"}==fresh
+    summary=actual["booking_summary"]
+    assert (summary["search_origin"],summary["search_destination"])==("A","B")
+    assert summary["departure_at"]==fresh["departure_at"]
+    assert summary["arrival_at"]==fresh["arrival_at"]
+    assert summary["price_amount"]==1200
+    assert summary["price_currency"]=="RUB"
+    assert summary["segments"][0]["flight"]=="SU123"
     site.assert_not_awaited()
     assert cb.message.answer.await_count == 2
     assert "Цена изменилась" in cb.message.answer.await_args_list[0].args[0]

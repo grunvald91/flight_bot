@@ -1,0 +1,213 @@
+name: Read-only connection quality probe
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/connection-quality-probe.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'mcp>=1.26,<2'
+      - name: Inspect live itineraries and independently priced air-rail legs
+        run: |
+          python - <<'PY'
+          import asyncio,json
+          from datetime import date,datetime,timedelta
+          from mcp import ClientSession
+          from mcp.client.streamable_http import streamable_http_client
+
+          def decode(result):
+              if result.isError:
+                  raise RuntimeError("Tool error")
+              raw=result.structuredContent or json.loads(next(c.text for c in result.content if getattr(c,"text",None)))
+              if isinstance(raw,dict) and "result" in raw:
+                  raw=raw["result"]
+                  if isinstance(raw,str): raw=json.loads(raw)
+              if not isinstance(raw,dict) or "error" in raw: raise RuntimeError("Invalid response")
+              return raw
+
+          def stamp(v):
+              try:
+                  d=datetime.fromisoformat(v)
+                  return d if d.utcoffset() is not None else None
+              except (ValueError,TypeError): return None
+
+          def segs(row):
+              return [s for l in row.get("legs",[]) if isinstance(l,dict) for s in l.get("segments",[]) if isinstance(s,dict)]
+
+          def gap(a,b):
+              x,y=stamp(a.get("arrival_at")),stamp(b.get("departure_at"))
+              return round((y-x).total_seconds()/60) if x and y else None
+
+          def compact(row):
+              segments=segs(row)
+              return {"mode":row.get("transport"),"price":row.get("price"),"checkout":bool(row.get("checkout_ref")),
+                      "ref_keys":list(row.get("checkout_ref") or {}),
+                      "legs":[{"from":s.get("from"),"to":s.get("to"),"dep":s.get("departure_at"),
+                               "arr":s.get("arrival_at"),"number":s.get("voyage_no"),"connection":s.get("connection")}
+                               for s in segments],"gaps_min":[gap(a,b) for a,b in zip(segments,segments[1:])],
+                      "self_transfer":bool(row.get("has_self_transfer") or (row.get("checkout_ref") or {}).get("is_multi_pnr"))}
+
+          async def call(tool,origin,destination,day,**kwargs):
+              try:
+                  async with asyncio.timeout(80):
+                      async with streamable_http_client("https://mcp.tutu.ru/mcp") as (read,write,_):
+                          async with ClientSession(read,write) as session:
+                              await session.initialize()
+                              result=decode(await session.call_tool(tool,dict(origin=origin,destination=destination,departure_date=day,page_size=30,**kwargs)))
+                  rows=result.get("offers") or result.get("variants") or []
+                  print("RESULT",tool,origin,destination,day,"count",len(rows),"meta",{k:(result.get("meta") or {}).get(k) for k in ("has_more","complete","total_matched_exact","total_matched","from","to")})
+                  for r in rows:
+                      print("OFFER",tool,origin,destination,json.dumps(compact(r.get("best_offer") or r),ensure_ascii=False))
+                  print("EXTRA",tool,"interchange_routes",str((result.get("meta") or {}).get("interchange_routes"))[:6000])
+                  return rows
+              except Exception as exc:
+                  print("UNAVAILABLE",tool,origin,destination,day,type(exc).__name__)
+                  return []
+
+          async def main():
+              day=(date.today()+timedelta(days=7)).isoformat()
+              next_day=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+              tasks=[call("search_avia","Сочи","Калининград",day,sort="price_asc"),
+                     call("search_avia","Сочи","Брест",day,sort="price_asc"),
+                     call("search_multitransport","Сочи","Брест",day,optimize_for="time"),
+                     call("search_avia","Сочи","Минск",day,sort="departure_asc",direct_only=True),
+                     call("search_rail","Минск","Брест",day,sort="departure_asc",direct_only=True),
+                     call("search_rail","Минск","Брест",next_day,sort="departure_asc",direct_only=True),
+                     call("search_avia","Сочи","Москва",day,sort="departure_asc",direct_only=True),
+                     call("search_rail","Москва","Брест",day,sort="departure_asc",direct_only=True),
+                     call("search_rail","Москва","Брест",next_day,sort="departure_asc",direct_only=True)]
+              results=await asyncio.gather(*tasks)
+              candidates=[]
+              for a in results[6]:
+                  aa=segs(a)
+                  if len(aa)!=1: continue
+                  for b in results[7]+results[8]:
+                      bb=segs(b)
+                      if len(bb)!=1: continue
+                      wait=gap(aa[0],bb[0])
+                      if wait is not None and 360<=wait<=720 and a.get("checkout_ref") and b.get("checkout_ref"):
+                          candidates.append((wait,compact(a),compact(b)))
+              print("AIR_RAIL_CANDIDATES_VIA_MOSCOW",len(candidates))
+              for c in sorted(candidates,key=lambda x:x[0])[:3]: print("AIR_RAIL",json.dumps(c,ensure_ascii=False))
+          asyncio.run(main())
+          PY
+      - name: Run actual mixed-route planner against live provider
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date,timedelta
+          from bot.services.connection_planner import search_combined
+          from bot.services.tutu_mcp import TutuMCPClient
+          async def main():
+              client=TutuMCPClient()
+              day=(date.today()+timedelta(days=7)).isoformat()
+              routes,partial=await search_combined(client,"Сочи","Брест",day)
+              print("PLANNER_RESULT",day,"count",len(routes),"partial",partial)
+              for route in routes:
+                  print("PLANNER_ROUTE",route["hub"],route["price"],route["wait_min"],route["duration_min"])
+                  assert route["minimum_wait_min"]<=route["wait_min"]<=720
+                  print("TRANSFER_BUDGET",route["transfer_min"],route["minimum_wait_min"],route["extra_reserve_min"],route["transfer_source"])
+                  for leg in route["legs"]:
+                      print("PLANNER_LEG",leg["mode"],leg["origin"],leg["destination"],leg["day"],
+                            leg["offer"].get("departure_at"),leg["offer"].get("arrival_at"))
+          asyncio.run(main())
+          PY
+      - name: Confirm additional hub identities and bus reference schema
+        run: |
+          python - <<'PY'
+          import asyncio,json
+          from datetime import date,timedelta
+          from mcp import ClientSession
+          from mcp.client.streamable_http import streamable_http_client
+          async def probe(tool,src,dst):
+              try:
+                  async with asyncio.timeout(35):
+                      async with streamable_http_client("https://mcp.tutu.ru/mcp") as (read,write,_):
+                          async with ClientSession(read,write) as session:
+                              await session.initialize()
+                              response=await session.call_tool(tool,dict(origin=src,destination=dst,departure_date=(date.today()+timedelta(days=7)).isoformat(),page_size=2))
+                  if response.isError: raise ValueError("tool error")
+                  raw=response.structuredContent or json.loads(next(c.text for c in response.content if getattr(c,"text",None)))
+                  raw=raw.get("result",raw)
+                  if isinstance(raw,str): raw=json.loads(raw)
+                  print("HUB",tool,src,dst,json.dumps({k:(raw.get("meta") or {}).get(k) for k in ("from","to","pricing")},ensure_ascii=False))
+                  for item in (raw.get("offers") or [])[:1]:
+                      print("HUB_OFFER",tool,src,dst,json.dumps({k:item.get(k) for k in ("price","legs","departure_at","arrival_at","carriers")},ensure_ascii=False)[:5000])
+                      print("REF_FIELDS",tool,list(item.get("checkout_ref") or {}))
+              except Exception as exc:
+                  print("HUB_UNAVAILABLE",tool,src,dst,type(exc).__name__)
+          async def main():
+              await asyncio.gather(probe("search_avia","Сочи","Казань"),probe("search_rail","Казань","Москва"),
+                  probe("search_avia","Сочи","Санкт-Петербург"),probe("search_rail","Санкт-Петербург","Москва"),
+                  probe("search_bus","Москва","Тула"),probe("search_bus","Минск","Брест"))
+          asyncio.run(main())
+          PY
+      - name: Exercise mixed planner including independently bookable bus legs
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date,timedelta
+          from bot.services.connection_planner import search_combined,MAX_WAIT,MODE_PAIRS
+          from bot.services.tutu_mcp import TutuMCPClient
+          async def main():
+              client=TutuMCPClient()
+              day=(date.today()+timedelta(days=7)).isoformat()
+              routes,partial=await search_combined(client,"Сочи","Тула",day)
+              print("BUS_PLANNER_RESULT",day,"count",len(routes),"partial",partial)
+              for route in routes:
+                  modes=tuple(leg["mode"] for leg in route["legs"])
+                  assert modes in MODE_PAIRS
+                  minimum=360 if modes[0]=="avia" else 300 if modes[1]=="avia" else 180
+                  assert minimum<=route["minimum_wait_min"]<=route["wait_min"]<=MAX_WAIT
+                  print("BUS_TRANSFER_BUDGET",route["transfer_min"],route["minimum_wait_min"],route["extra_reserve_min"],route["transfer_source"])
+                  print("BUS_PLANNER_ROUTE",route["hub"],modes,route["price"],route["wait_min"],route["duration_min"])
+                  for leg in route["legs"]:
+                      print("BUS_PLANNER_LEG",leg["mode"],leg["origin"],leg["destination"],leg["day"],
+                            leg["offer"].get("departure_at"),leg["offer"].get("arrival_at"))
+          asyncio.run(main())
+          PY
+      - name: Target actual bus connection and read-only revalidation
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date,timedelta
+          from bot.services import connection_planner as p
+          from bot.services.tutu_mcp import TutuMCPClient
+          from bot.services.travel_checkout import refresh_offer
+          async def main():
+              client=TutuMCPClient()
+              day=(date.today()+timedelta(days=7)).isoformat()
+              # Probe only air-to-bus through a verified hub. The actual
+              # production search still compares all modes and hubs.
+              p.HUBS=p.HUBS[:1]
+              p.MODE_PAIRS=(("avia","bus"),)
+              routes,partial=await p.search_combined(client,"Сочи","Тула",day)
+              print("TARGETED_BUS_RESULT",len(routes),"partial",partial)
+              if not routes:
+                  print("TARGETED_BUS_UNAVAILABLE")
+                  return
+              r=routes[0]
+              print("TARGETED_BUS_ROUTE",r["hub"],r["price"],r["wait_min"],r["minimum_wait_min"])
+              for l in r["legs"]:
+                  try:
+                      fresh=await asyncio.wait_for(refresh_offer(client,l["offer"],l["mode"],l["origin"],l["destination"],l["day"]),timeout=40)
+                      print("TARGETED_REFRESH",l["mode"],bool(fresh))
+                  except Exception as exc:
+                      print("TARGETED_REFRESH_UNAVAILABLE",l["mode"],type(exc).__name__)
+          asyncio.run(main())
+          PY
