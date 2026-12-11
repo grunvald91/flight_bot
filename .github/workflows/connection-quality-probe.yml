@@ -116,7 +116,7 @@ jobs:
               print("PLANNER_RESULT",day,"count",len(routes),"partial",partial)
               for route in routes:
                   print("PLANNER_ROUTE",route["hub"],route["price"],route["wait_min"],route["duration_min"])
-                  assert 300<=route["wait_min"]<=720
+                  assert 180<=route["wait_min"]<=720
                   for leg in route["legs"]:
                       print("PLANNER_LEG",leg["mode"],leg["origin"],leg["destination"],leg["day"],
                             leg["offer"].get("departure_at"),leg["offer"].get("arrival_at"))
@@ -150,5 +150,30 @@ jobs:
               await asyncio.gather(probe("search_avia","Сочи","Казань"),probe("search_rail","Казань","Москва"),
                   probe("search_avia","Сочи","Санкт-Петербург"),probe("search_rail","Санкт-Петербург","Москва"),
                   probe("search_bus","Москва","Тула"),probe("search_bus","Минск","Брест"))
+          asyncio.run(main())
+          PY
+      - name: Exercise mixed planner including independently bookable bus legs
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date,timedelta
+          from bot.services.connection_planner import search_combined,MAX_WAIT,MODE_PAIRS
+          from bot.services.tutu_mcp import TutuMCPClient
+          async def main():
+              client=TutuMCPClient()
+              day=(date.today()+timedelta(days=7)).isoformat()
+              routes,partial=await search_combined(client,"Сочи","Тула",day)
+              print("BUS_PLANNER_RESULT",day,"count",len(routes),"partial",partial)
+              for route in routes:
+                  modes=tuple(leg["mode"] for leg in route["legs"])
+                  assert modes in MODE_PAIRS
+                  minimum=360 if modes[0]=="avia" else 300 if modes[1]=="avia" else 180
+                  assert minimum<=route["wait_min"]<=MAX_WAIT
+                  print("BUS_PLANNER_ROUTE",route["hub"],modes,route["price"],route["wait_min"],route["duration_min"])
+                  for leg in route["legs"]:
+                      print("BUS_PLANNER_LEG",leg["mode"],leg["origin"],leg["destination"],leg["day"],
+                            leg["offer"].get("departure_at"),leg["offer"].get("arrival_at"))
           asyncio.run(main())
           PY
