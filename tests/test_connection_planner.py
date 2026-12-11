@@ -244,3 +244,20 @@ def test_missing_transfer_eta_explicit_in_card():
     assert route["minimum_wait_min"]==420
     assert route["extra_reserve_min"]==30
     assert "Время переезда не подтверждено" in travel._mixed_text(route)
+
+
+@pytest.mark.parametrize("m1,m2,a,b,minimum",[
+    ("avia","bus",{"to":"Минск, MSQ"},{"from":"Автовокзал Центральный"},360),
+    ("bus","avia",{"to":"Автовокзал Центральный"},{"from":"Минск, MSQ"},300),
+])
+def test_minsk_airport_reference(m1,m2,a,b,minimum):
+    from bot.services.transfer_times import transfer_budget
+    r=transfer_budget("Минск",m1,m2,a,b)
+    assert r["minutes"]==60 and r["minimum"]==minimum
+    assert r["source"]=="https://minskairport.com/transportation/"
+
+def test_kazan_reference_only_correct_station_and_direction():
+    from bot.services.transfer_times import transfer_budget
+    r=transfer_budget("Казань","railway","avia",{"to":"Казань — Казань Пасс (2060500)"},{"from":"Казань, KZN"})
+    assert r["minutes"]==30 and r["minimum"]==300
+    assert transfer_budget("Казань","railway","avia",{"to":"Казань-2"},{"from":"Казань, KZN"})["minutes"] is None
