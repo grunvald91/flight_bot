@@ -731,8 +731,14 @@ async def cb_mixed_check(callback: CallbackQuery):
         for i,l in enumerate(checked["legs"]):
             label={"avia":"авиабилет","railway":"поезд","bus":"автобус"}[l["mode"]]
             rows.append([InlineKeyboardButton(text=f"{i+1}. Оформить {label}",style="success" if i==0 else None,callback_data=f"mixleg:{key}:0:{i}")])
+        from bot.services.flight_status import enabled as flight_status_enabled
+        from bot.services.connection_watch import watch_snapshot
+        monitor_note=""
+        if flight_status_enabled() and watch_snapshot(checked):
+            rows.append([InlineKeyboardButton(text="Оба билета куплены — следить",callback_data=f"mixwatch:{key}:0")])
+            monitor_note="\nПосле покупки обоих билетов включите контроль пересадки."
         await callback.message.answer(("Цена изменилась. Сверьте новые суммы.\n\n" if changed else "")
-            +_mixed_text(checked)+"\n\nОформите билеты отдельно по порядку. Перед каждым оформлением будет ещё одна проверка. Нажатие не означает покупку обоих билетов.",
+            +_mixed_text(checked)+"\n\nОформите билеты отдельно по порядку. Перед каждым оформлением будет ещё одна проверка. Нажатие не означает покупку обоих билетов."+monitor_note,
             reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     finally:
         _active_mixed.discard(owner)
@@ -748,6 +754,55 @@ async def cb_mixed_leg(callback: CallbackQuery):
     meta={**data["meta"],"origin":leg["origin"],"destination":leg["destination"],
           "departure_date":leg["day"],"mode":leg["mode"],"party":{"adults":1,"children":0,"infants":0}}
     await open_selected_travel_offer(callback,leg["offer"],leg["mode"],meta)
+
+
+@router.callback_query(F.data.startswith("mixwatch:"))
+async def cb_mixed_watch(callback: CallbackQuery):
+    from bot.services.flight_status import enabled
+    from bot.services.connection_watch import activate_watch,stop_keyboard
+    data,route,parts=_mixed_route(callback)
+    if not data or not data.get("checked") or len(parts)!=3:
+        await callback.answer("Маршрут устарел. Повторите проверку.",show_alert=True)
+        return
+    if not enabled():
+        await callback.answer("Контроль рейсов пока недоступен.",show_alert=True)
+        return
+    try:
+        key=await activate_watch(callback.from_user.id,route)
+    except Exception:
+        logger.warning("Connection watch activation failed; details suppressed")
+        await callback.answer("Не удалось включить контроль. Повторите позже.",show_alert=True)
+        return
+    if not key:
+        await callback.answer("Не удалось подтвердить будущую пересадку.",show_alert=True)
+        return
+    await callback.answer("Контроль включён.")
+    await callback.message.answer(
+        "Контроль пересадки включён по вашему подтверждению покупки обоих билетов. "
+        "Проверяем данные отправления первого самолёта примерно раз в час, если источник доступен. "
+        "Предупредим, если расчётный резерв станет недостаточным. Это не гарантия стыковки.",
+        reply_markup=stop_keyboard(key))
+
+
+@router.callback_query(F.data.startswith("mixstop:"))
+async def cb_mixed_stop(callback: CallbackQuery):
+    import re
+    from bot.services.connection_watch import stop_watch
+    parts=(callback.data or "").split(":")
+    if (not _private_callback(callback) or len(parts)!=2 or not re.fullmatch(r"[a-f0-9]{32}",parts[1])
+            or not getattr(callback.message,"reply_markup",None)
+            or not any(b.callback_data==callback.data for row in callback.message.reply_markup.inline_keyboard for b in row)):
+        await callback.answer("Контроль недоступен.",show_alert=True)
+        return
+    try:
+        stopped=await stop_watch(callback.from_user.id,parts[1])
+    except Exception:
+        logger.warning("Connection watch removal failed; details suppressed")
+        await callback.answer("Не удалось отключить контроль.",show_alert=True)
+        return
+    await callback.answer("Контроль отключён." if stopped else "Контроль уже не активен.")
+    if stopped:
+        await callback.message.answer("Контроль этой пересадки отключён.")
 
 
 async def _travel_site_link(callback, item, mode, route, *, verified=True):
