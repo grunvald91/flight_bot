@@ -620,10 +620,19 @@ def _mixed_leg_text(leg):
 def _mixed_text(route):
     names={"avia":"Самолёт","railway":"Поезд","bus":"Автобус"}
     title=" + ".join(names[l["mode"]] for l in route["legs"])
+    transfer=route.get("transfer_min")
+    minimum=route.get("minimum_wait_min")
+    if type(transfer) is int and route.get("transfer_source"):
+        detail=(f'Переезд: около {_duration(transfer)} '
+                f'(<a href="{html.escape(route["transfer_source"],quote=True)}">справочный маршрут</a>, без ожидания и проверки расписания).')
+    else:
+        detail="Время переезда не подтверждено; заложен увеличенный резерв."
+    if type(minimum) is int:
+        detail+=f"\nМинимум по правилам бота: {_duration(minimum)}. Сверх него: {_duration(max(0,route['wait_min']-minimum))}."
     return (f"<b>{title}</b>\n"
             +_mixed_leg_text(route["legs"][0])
             +f"\n\n⏱ Пересадка в {html.escape(route['hub'])}: {_duration(route['wait_min'])}\n"
-            +"Переезд между транспортными узлами входит в этот интервал.\n\n"
+            +detail+"\n\n"
             +_mixed_leg_text(route["legs"][1])
             +f"\n\n<b>Билеты от {_money(float(route['price']))} · в пути {_duration(route['duration_min'])}</b>\n"
             +"Два отдельных билета. Переезд не включён в цену. Стыковка не гарантирована; проверьте время переезда, регистрацию и риск задержки.")
