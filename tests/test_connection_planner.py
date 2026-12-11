@@ -58,8 +58,8 @@ def legs(gap,reverse=False):
     b=row(modes[1],dep,dep+timedelta(hours=4),"Москва","B",key="second")
     return a,b,modes,dep.date().isoformat()
 
-@pytest.mark.parametrize("gap,reverse,ok",[(359,False,False),(360,False,True),(720,False,True),
-    (721,False,False),(299,True,False),(300,True,True)])
+@pytest.mark.parametrize("gap,reverse,ok",[(419,False,False),(420,False,True),(720,False,True),
+    (721,False,False),(359,True,False),(360,True,True)])
 def test_mixed_buffer_and_price(gap,reverse,ok):
     a,b,modes,day2=legs(gap,reverse)
     route=combine(a,b,*modes,"A","Москва","B",DAY,day2)
@@ -148,8 +148,8 @@ def bus_row(dep,arr,src,dst,key="bus"):
     return r
 
 @pytest.mark.parametrize("first,second,gap,ok",[
-    ("avia","bus",359,False),("avia","bus",360,True),("bus","avia",299,False),("bus","avia",300,True),
-    ("railway","bus",179,False),("railway","bus",180,True),("bus","railway",180,True),
+    ("avia","bus",419,False),("avia","bus",420,True),("bus","avia",359,False),("bus","avia",360,True),
+    ("railway","bus",239,False),("railway","bus",240,True),("bus","railway",240,True),
     ("bus","railway",721,False)])
 def test_bus_combinations_and_buffer(first,second,gap,ok):
     dep=START+timedelta(hours=2,minutes=gap)
@@ -196,3 +196,51 @@ async def test_four_hubs_cached_bus_search_and_request_budget():
     assert routes[0]["legs"][1]["mode"]=="bus"
     assert not partial
     assert len(calls)==len(set(calls))<=MAX_SEARCH_CALLS
+
+
+@pytest.mark.parametrize("airport,mode,terminal,minutes,minimum",[
+    ("SVO","railway","Москва — Белорусский вокзал (2000006)",51,360),
+    ("DME","railway","Москва — Белорусский вокзал (2000006)",67,367),
+    ("SVO","railway","Москва — Курский вокзал (2000001)",61,361),
+    ("DME","bus","Автовокзал Котельники",88,388),
+    ("SVO","bus","Международный автовокзал Северные Ворота",54,360),
+    ("VKO","railway","Москва — Белорусский вокзал (2000006)",None,420),
+])
+def test_node_specific_transfer_budget(airport,mode,terminal,minutes,minimum):
+    from bot.services.transfer_times import transfer_budget
+    r=transfer_budget("Москва","avia",mode,{"to":f"Москва ({airport}), терм. B"},{"from":terminal})
+    assert r["minutes"]==minutes and r["minimum"]==minimum
+    assert bool(r["source"])==(minutes is not None)
+
+def test_unknown_and_reverse_directions_not_fabricated():
+    from bot.services.transfer_times import transfer_budget
+    a={"to":"Москва (SVO)"}
+    b={"from":"Москва — Белорусский вокзал (2000006)"}
+    assert transfer_budget("Минск","avia","railway",a,b)["minutes"] is None
+    assert transfer_budget("Москва","railway","avia",{"to":b["from"]},{"from":a["to"]})=={
+        "minutes":None,"minimum":360,"source":None,"kind":"unverified"}
+    assert transfer_budget("Москва","avia","railway",a,{"from":"Другой Белорусский вокзал"})["minutes"] is None
+
+@pytest.mark.parametrize("wait,accepted",[(366,False),(367,True)])
+def test_specific_transfer_increases_required_wait(wait,accepted):
+    a,b,modes,day2=legs(wait)
+    a["legs"][0]["segments"][0]["to"]="Москва — Домодедово (DME)"
+    b["legs"][0]["segments"][0]["from"]="Москва — Белорусский вокзал (2000006)"
+    route=combine(a,b,*modes,"A","Москва","B",DAY,day2)
+    assert bool(route)==accepted
+    if route:
+        assert route["transfer_min"]==67
+        assert route["minimum_wait_min"]==367
+        assert route["extra_reserve_min"]==0
+        text=travel._mixed_text(route)
+        assert "справочный маршрут" in text
+        assert "без ожидания" in text
+        assert route["transfer_source"] in text
+
+def test_missing_transfer_eta_explicit_in_card():
+    a,b,modes,day2=legs(450)
+    route=combine(a,b,*modes,"A","Москва","B",DAY,day2)
+    assert route["transfer_min"] is None
+    assert route["minimum_wait_min"]==420
+    assert route["extra_reserve_min"]==30
+    assert "Время переезда не подтверждено" in travel._mixed_text(route)
