@@ -1,5 +1,6 @@
 import html
 import logging
+import re
 from datetime import datetime
 
 from aiogram import F, Router
@@ -7,7 +8,7 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from bot.handlers.tutu import _booking_summary, _format_offer, _send_checkout_link
+from bot.handlers.tutu import _booking_summary, _format_offer
 from bot.keyboards.calendar_kb import calendar_keyboard
 from bot.keyboards.common_kb import search_input_keyboard
 from bot.services.city_resolver import city_resolver
@@ -240,9 +241,24 @@ async def discovery_page(callback: CallbackQuery):
     await callback.answer()
 
 
-async def _selected_discovery_offer(callback: CallbackQuery) -> dict | None:
+def _discovery_route(offer,meta):
+    """Use the original search route, never guess from an airport or a country name."""
+    origin=meta.get("origin")
+    dest=(offer.get("_discovery") or {}).get("destination_code")
+    summary=offer.get("booking_summary") or {}
+    if not dest:
+        dest=summary.get("search_destination")
+    if not all(isinstance(v,str) and re.fullmatch(r"[A-Z]{3}",v) for v in (origin,dest)) or origin==dest:
+        return None
+    return {**meta,"origin":origin,"destination":dest,"mode":"avia",
+            "party":{"adults":1,"children":0,"infants":0}}
+
+
+async def _selected_discovery_offer(callback: CallbackQuery) -> tuple[dict,dict] | None:
     try:
         _, key, raw_index = (callback.data or "").split(":", 2)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",key) or not re.fullmatch(r"[0-9]{1,5}",raw_index):
+            raise ValueError
         index = int(raw_index)
     except (ValueError, TypeError):
         await callback.answer("Некорректный билет", show_alert=True)
@@ -252,36 +268,69 @@ async def _selected_discovery_offer(callback: CallbackQuery) -> dict | None:
     except Exception:
         logger.exception("Could not open saved discovery offer")
         payload = None
-    offers = (payload or {}).get("offers") or []
-    if payload and not can_open_result(payload, callback):
-        await callback.answer("Этот поиск доступен только его автору.", show_alert=True)
+    meta=(payload or {}).get("meta") or {}
+    message=callback.message
+    markup=getattr(message,"reply_markup",None)
+    if (not payload or not message or meta.get("kind")!="discover"
+            or meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=message.chat.id
+            or not can_open_result(payload,callback)
+            or (markup and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row))):
+        await callback.answer("Поиск недоступен или карточка устарела. Повторите поиск.",show_alert=True)
         return None
-    if index < 0 or index >= len(offers):
-        await callback.answer("Билет недоступен в сохранённых результатах.", show_alert=True)
+    offers=payload.get("offers") or []
+    if not 0<=index<len(offers) or not isinstance(offers[index],dict):
+        await callback.answer("Билет недоступен в сохранённых результатах.",show_alert=True)
         return None
-    offer = offers[index]
-    if not offer.get("checkout_ref"):
-        await callback.answer("Для этого билета нет ссылки оформления.", show_alert=True)
-        return None
-    return offer
+    return offers[index],meta
+
+
+_ACTIVE_DISCOVERY_CHECKOUT=set()
+
+
+async def _open_discovery_checkout(callback, *, use_profile=True):
+    selected=await _selected_discovery_offer(callback)
+    if selected is None:
+        return
+    offer,meta=selected
+    from bot.handlers.travel import open_selected_travel_offer, _travel_site_link
+    from bot.services.travel_checkout import valid_date
+    route=_discovery_route(offer,meta)
+    if not valid_date(offer,meta.get("departure_date")):
+        await callback.answer("Дата рейса прошла или не подтверждена. Повторите поиск.",show_alert=True)
+        return
+    if route is None:
+        # Legacy archive rows may lack the destination code. Never reconstruct
+        # a checkout ref or silently select a different airport/route.
+        await callback.answer()
+        await callback.message.answer("Для сохранённого билета не хватает данных повторной проверки. Выполните новый поиск.")
+        await _travel_site_link(callback,offer,"avia",meta,verified=False)
+        return
+    lock=(callback.from_user.id,callback.message.chat.id,getattr(callback.message,"message_id",None))
+    if lock in _ACTIVE_DISCOVERY_CHECKOUT:
+        await callback.answer("Проверяю выбранный рейс…")
+        return
+    _ACTIVE_DISCOVERY_CHECKOUT.add(lock)
+    try:
+        await open_selected_travel_offer(callback,offer,"avia",route,use_profile=use_profile)
+    finally:
+        _ACTIVE_DISCOVERY_CHECKOUT.discard(lock)
 
 
 @router.callback_query(F.data.startswith("discbuy:"))
 async def discovery_buy_link(callback: CallbackQuery):
-    offer = await _selected_discovery_offer(callback)
-    if offer is not None:
-        await _send_checkout_link(callback, offer["checkout_ref"], offer=offer)
+    # Existing primary buttons now share the protected checkout path.
+    await _open_discovery_checkout(callback)
 
 
 @router.callback_query(F.data.startswith("discbook:"))
 async def discovery_book_with_profile(callback: CallbackQuery):
-    offer = await _selected_discovery_offer(callback)
-    if offer is not None:
-        from bot.handlers.profile import _book_with_profile
-        await _book_with_profile(callback, {
-            "checkout_ref": offer["checkout_ref"],
-            "offer_summary": offer.get("booking_summary") or _booking_summary(offer),
-        })
+    # Backward compatibility for already sent cards.
+    await _open_discovery_checkout(callback)
+
+
+@router.callback_query(F.data.startswith("discsite:"))
+async def discovery_site(callback: CallbackQuery):
+    await _open_discovery_checkout(callback,use_profile=False)
 
 
 def _format_date(value: str) -> str:
@@ -313,19 +362,11 @@ def _discovery_keyboard(
     offer = offers[index]
     rows: list[list[InlineKeyboardButton]] = []
     checkout_ref = offer.get("checkout_ref") or {}
-    if checkout_ref:
-        rows.append([
-            InlineKeyboardButton(
-                text="Купить этот билет на Туту",
-                callback_data=f"discbuy:{search_key}:{index}",
-            )
-        ])
-        rows.append([
-            InlineKeyboardButton(
-                text="👤 Оформить с моим пассажиром",
-                callback_data=f"discbook:{search_key}:{index}",
-            )
-        ])
+    if checkout_ref or offer.get("search_results_url") or offer.get("offer_id"):
+        rows.append([InlineKeyboardButton(text="Купить билет",style="success",
+            callback_data=f"discbuy:{search_key}:{index}")])
+        rows.append([InlineKeyboardButton(text="Оформить на сайте Туту",
+            callback_data=f"discsite:{search_key}:{index}")])
 
     previous_cb = f"discpage:{search_key}:{index - 1}" if index > 0 else "calnoop"
     next_cb = f"discpage:{search_key}:{index + 1}" if index + 1 < len(offers) else "calnoop"
@@ -336,8 +377,9 @@ def _discovery_keyboard(
     ])
 
     search_url = offer.get("search_results_url") or checkout_ref.get("search_results_url")
-    if search_url:
-        rows.append([InlineKeyboardButton(text="Все рейсы в этот город", url=search_url)])
+    from bot.handlers.travel import _ground_url
+    if _ground_url(search_url):
+        rows.append([InlineKeyboardButton(text="Все рейсы в этот город", url=_ground_url(search_url))])
 
     country_code = str((offer.get("_discovery") or {}).get("country_code") or "").upper()
     if len(country_code) == 2:
