@@ -116,7 +116,8 @@ jobs:
               print("PLANNER_RESULT",day,"count",len(routes),"partial",partial)
               for route in routes:
                   print("PLANNER_ROUTE",route["hub"],route["price"],route["wait_min"],route["duration_min"])
-                  assert 180<=route["wait_min"]<=720
+                  assert route["minimum_wait_min"]<=route["wait_min"]<=720
+                  print("TRANSFER_BUDGET",route["transfer_min"],route["minimum_wait_min"],route["extra_reserve_min"],route["transfer_source"])
                   for leg in route["legs"]:
                       print("PLANNER_LEG",leg["mode"],leg["origin"],leg["destination"],leg["day"],
                             leg["offer"].get("departure_at"),leg["offer"].get("arrival_at"))
@@ -170,7 +171,8 @@ jobs:
                   modes=tuple(leg["mode"] for leg in route["legs"])
                   assert modes in MODE_PAIRS
                   minimum=360 if modes[0]=="avia" else 300 if modes[1]=="avia" else 180
-                  assert minimum<=route["wait_min"]<=MAX_WAIT
+                  assert minimum<=route["minimum_wait_min"]<=route["wait_min"]<=MAX_WAIT
+                  print("BUS_TRANSFER_BUDGET",route["transfer_min"],route["minimum_wait_min"],route["extra_reserve_min"],route["transfer_source"])
                   print("BUS_PLANNER_ROUTE",route["hub"],modes,route["price"],route["wait_min"],route["duration_min"])
                   for leg in route["legs"]:
                       print("BUS_PLANNER_LEG",leg["mode"],leg["origin"],leg["destination"],leg["day"],
