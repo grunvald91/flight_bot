@@ -202,6 +202,8 @@ async def _run_discovery(message: Message, origin: str, departure_date: str,
 async def discovery_page(callback: CallbackQuery):
     try:
         _, search_key, raw_index = (callback.data or "").split(":", 2)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",search_key) or not re.fullmatch(r"[0-9]{1,5}",raw_index):
+            raise ValueError
         index = int(raw_index)
     except (TypeError, ValueError):
         await callback.answer("Некорректная страница", show_alert=True)
@@ -221,10 +223,23 @@ async def discovery_page(callback: CallbackQuery):
     if not payload or not payload.get("offers"):
         await callback.answer("Результаты поиска не найдены.", show_alert=True)
         return
-    if not can_open_result(payload, callback):
-        await callback.answer("Этот поиск доступен только его автору.", show_alert=True)
+    # Old display-only archives did not have a kind; keep those readable.
+    meta=payload.get("meta") or {}
+    message=getattr(callback,"message",None)
+    markup=getattr(message,"reply_markup",None)
+    if (not message or meta.get("kind") not in (None,"discover")
+            or not can_open_result(payload,callback)
+            or (markup and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row))
+            or not 0<=index<len(offers)):
+        await callback.answer("Карточка устарела или поиск недоступен.",show_alert=True)
         return
-    index = max(0, min(index, len(offers) - 1))
+    if isinstance(message,Message) and not markup:
+        await callback.answer("Карточка устарела.",show_alert=True)
+        return
+    lock=(getattr(getattr(callback,"from_user",None),"id",None),getattr(getattr(message,"chat",None),"id",None),getattr(message,"message_id",None))
+    if lock in _ACTIVE_DISCOVERY_CHECKOUT:
+        await callback.answer("Проверяю выбранный рейс…")
+        return
     card = _format_discovery_card(offers[index], index, len(offers))
     if archived:
         card += ("\n\n⚠️ Это сохранённые результаты. Цена и доступность "
@@ -274,7 +289,7 @@ async def _selected_discovery_offer(callback: CallbackQuery) -> tuple[dict,dict]
     if (not payload or not message or meta.get("kind")!="discover"
             or meta.get("owner_id")!=callback.from_user.id or meta.get("chat_id")!=message.chat.id
             or not can_open_result(payload,callback)
-            or (markup and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row))):
+            or not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row)):
         await callback.answer("Поиск недоступен или карточка устарела. Повторите поиск.",show_alert=True)
         return None
     offers=payload.get("offers") or []
@@ -361,8 +376,9 @@ def _discovery_keyboard(
 ) -> InlineKeyboardMarkup:
     offer = offers[index]
     rows: list[list[InlineKeyboardButton]] = []
-    checkout_ref = offer.get("checkout_ref") or {}
-    if checkout_ref or offer.get("search_results_url") or offer.get("offer_id"):
+    checkout_ref = offer.get("checkout_ref")
+    checkout_ref = checkout_ref if isinstance(checkout_ref,dict) else {}
+    if checkout_ref or offer.get("offer_id"):
         rows.append([InlineKeyboardButton(text="Купить билет",style="success",
             callback_data=f"discbuy:{search_key}:{index}")])
         rows.append([InlineKeyboardButton(text="Оформить на сайте Туту",
