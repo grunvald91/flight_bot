@@ -136,3 +136,63 @@ async def test_mixed_recheck_and_separate_checkout(monkeypatch):
     opener.assert_awaited_once()
     assert opener.await_args.args[2]=="avia"
     assert opener.await_args.args[3]["destination"]=="Москва"
+
+
+def bus_row(dep,arr,src,dst,key="bus"):
+    r=row("bus",dep,arr,src,dst,key)
+    ref=r["checkout_ref"]
+    ref.update(departure_id="route-dep",arrival_id="route-arr",passengers=1,passengers_adult=1,passengers_child=0,
+               departure_stop_id="11",arrival_stop_id="22")
+    seg=r["legs"][0]["segments"][0]
+    seg.update(voyage_no=None,carrier="TEST-BUS",from_geo_point_id=11,to_geo_point_id=22)
+    return r
+
+@pytest.mark.parametrize("first,second,gap,ok",[
+    ("avia","bus",359,False),("avia","bus",360,True),("bus","avia",299,False),("bus","avia",300,True),
+    ("railway","bus",179,False),("railway","bus",180,True),("bus","railway",180,True),
+    ("bus","railway",721,False)])
+def test_bus_combinations_and_buffer(first,second,gap,ok):
+    dep=START+timedelta(hours=2,minutes=gap)
+    a=bus_row(START,START+timedelta(hours=2),"A","Москва") if first=="bus" else row(first,START,START+timedelta(hours=2),"A","Москва")
+    b=bus_row(dep,dep+timedelta(hours=4),"Москва","B") if second=="bus" else row(second,dep,dep+timedelta(hours=4),"Москва","B")
+    route=combine(a,b,first,second,"A","Москва","B",DAY,dep.date().isoformat())
+    assert bool(route)==ok
+    if route:
+        assert route["price"]=="2000"
+        assert "Автобус" in travel._mixed_text(route)
+        assert "TEST-BUS" in travel._mixed_text(route)
+
+@pytest.mark.parametrize("bad",["party","stop","carrier"])
+def test_bus_leg_with_unconfirmed_identity_is_rejected(bad):
+    dep=START+timedelta(hours=8)
+    a=row("avia",START,START+timedelta(hours=2),"A","Москва")
+    b=bus_row(dep,dep+timedelta(hours=4),"Москва","B")
+    if bad=="party":
+        b["checkout_ref"].update(passengers=2,passengers_adult=1,passengers_child=1)
+    elif bad=="stop":
+        b["checkout_ref"]["departure_stop_id"]="other"
+    else:
+        b["legs"][0]["segments"][0].pop("carrier")
+    assert combine(a,b,"avia","bus","A","Москва","B",DAY,dep.date().isoformat()) is None
+
+@pytest.mark.asyncio
+async def test_four_hubs_cached_bus_search_and_request_budget():
+    from bot.services.connection_planner import HUBS,MAX_SEARCH_CALLS
+    dep=START+timedelta(hours=9)
+    a=row("avia",START,START+timedelta(hours=2),"A","Казань")
+    b=bus_row(dep,dep+timedelta(hours=4),"Казань","B")
+    ids={name:hid for name,hid,_ in HUBS}
+    calls=[]
+    async def lookup(mode,src,dst,d,**kw):
+        calls.append((mode,src,dst,d))
+        meta={"has_more":False,"from":{"geo_id":ids.get(src,"origin")},"to":{"geo_id":ids.get(dst,"destination")}}
+        items=[a] if (mode,src,dst,d)==("avia","A","Казань",DAY) else [b] if (mode,src,dst,d)==("bus","Казань","B",DAY) else []
+        return {"offers":items,"meta":meta}
+    client=SimpleNamespace(search_avia=lambda *a,**kw:lookup("avia",*a,**kw),
+        search_rail=lambda *a,**kw:lookup("railway",*a,**kw),
+        search_bus=lambda *a,**kw:lookup("bus",*a,**kw))
+    routes,partial=await search_combined(client,"A","B",DAY)
+    assert len(routes)==1 and routes[0]["hub"]=="Казань"
+    assert routes[0]["legs"][1]["mode"]=="bus"
+    assert not partial
+    assert len(calls)==len(set(calls))<=MAX_SEARCH_CALLS
