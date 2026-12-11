@@ -426,7 +426,8 @@ def _detail_card(key, payload, index, mode, sort, page):
     if type(duration) is int and 0 < duration < 10000:
         lines.append(f"⏱ В пути: {duration//60} ч {duration%60} мин")
     lines.extend(["", "<i>Цена из Aviasales. Проверьте наличие, тариф и багаж перед покупкой.</i>"])
-    rows = [[_btn("Проверить и купить", f"fare:{key}:buy:{index}", style="success") if specific else _btn("Проверить рейсы на Aviasales", url=link, style="success")],
+    rows = [[_btn("Найти рейсы на Туту", f"fare:{key}:tutu:{index}", style="success")],
+            [_btn("Проверить на Aviasales", f"fare:{key}:buy:{index}") if specific else _btn("Проверить рейсы на Aviasales", url=link)],
             [watch_price_button(origin,destination,departure,label="🔔 Следить за ценой"),
              _btn("⭐ Избранное", f"fav:{origin}:{destination}")],
             [_btn("‹ К списку рейсов", f"fare:{key}:l:{mode}:{sort}:{page}")]]
@@ -560,6 +561,25 @@ async def _fare_card_action(callback: CallbackQuery):
     markup=getattr(callback.message,"reply_markup",None)
     if markup and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
         await callback.answer("Карточка уже изменилась. Выберите актуальную кнопку.",show_alert=True)
+        return
+    if action=="tutu" and len(args)==1:
+        if (not args[0].isascii() or not args[0].isdigit() or len(args[0])>5
+                or not 0<=int(args[0])<len(payload["options"])):
+            await callback.answer("Билет недоступен.",show_alert=True)
+            return
+        day=_day(payload["options"][int(args[0])].get("departure_at"))
+        if not day or day<date.today().isoformat():
+            await callback.answer("Дата рейса прошла. Повторите поиск.",show_alert=True)
+            return
+        if not all(isinstance(meta.get(k),str) and _IATA.fullmatch(meta[k]) for k in ("origin","destination")) or meta["origin"]==meta["destination"]:
+            await callback.answer("Маршрут недоступен.",show_alert=True)
+            return
+        await callback.answer()
+        # Indicative fares are not exact Tutu offers; open a fresh route/date
+        # search, not an automatically substituted flight or checkout link.
+        await callback.message.answer("Проверим актуальные рейсы на эту дату в Туту. Цена и рейс из Aviasales не гарантированы.")
+        await _do_search(callback.message,meta["origin"],meta["destination"],day,
+            owner_id=callback.from_user.id,replace=False,prefer_tutu=True)
         return
     if action=="buy" and len(args)==1:
         if not args[0].isascii() or not args[0].isdigit() or len(args[0])>5:
