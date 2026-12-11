@@ -948,8 +948,13 @@ async def test_complex_flights_fresh_hash_and_return_date(monkeypatch):
     _,_,snapshot=web._booking_selection(profiles,data,payload)
     fresh=deepcopy(item)
     fresh["checkout_ref"]["offer_hash"]="fresh-hash"
-    mock=AsyncMock(return_value={"offers":[fresh]})
+    mock=AsyncMock(return_value={"offers":[fresh],"meta":{"complete":False}})
     monkeypatch.setattr(web.tutu_mcp,"search_avia_all",mock)
+    # A rotating hash cannot establish uniqueness from incomplete results.
+    with pytest.raises(HTTPException) as incomplete:
+        await web._recheck_group_avia(snapshot)
+    assert incomplete.value.status_code==409
+    mock.return_value["meta"]["complete"]=True
     assert (await web._recheck_group_avia(snapshot))["offer_hash"]=="fresh-hash"
     assert mock.await_args.kwargs["return_date"]==return_day
     assert _checkout_hash(payload)==_checkout_hash({**payload,"checkout_ref":fresh["checkout_ref"]})
