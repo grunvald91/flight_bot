@@ -1008,6 +1008,8 @@ def _rich_compare(origin, destination, date_value, variants, meta):
                        compact_table_block(("№","Транспорт","Выезд","Цена"), options, right=(3,))])
     if meta.get("unavailable"):
         blocks.append({"type":"paragraph","text":"Часть источников Туту временно недоступна."})
+    if meta.get("connection_filtered"):
+        blocks.append({"type":"paragraph","text":"Длительные и рискованные авиастыковки скрыты. Цены перелётов — среди показанных вариантов."})
     blocks.append({"type":"footer","text":"Проверьте цену и наличие перед оформлением."})
     return InputRichMessage(blocks=blocks, skip_entity_detection=True)
 
