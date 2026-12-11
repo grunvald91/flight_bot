@@ -11,7 +11,9 @@ from decimal import Decimal, InvalidOperation
 # Known city IDs verified by the provider's public search responses.
 # The list is deliberately small; never claim an exhaustive network search.
 HUBS = (("Москва", "2657260", {"Москва","MOW","SVO","DME","VKO","ZIA","Moscow"}),
-        ("Минск", "2657137", {"Минск","MSQ","Minsk"}))
+        ("Минск", "2657137", {"Минск","MSQ","Minsk"}),
+        ("Санкт-Петербург", "2656915", {"Санкт-Петербург","Санкт Петербург","Питер","СПб","LED","Saint Petersburg","St Petersburg"}),
+        ("Казань", "2656873", {"Казань","Kazan","KZN"}))
 MAX_WAIT = 12 * 60
 MODE_PAIRS = (("avia","railway"),("avia","bus"),("railway","avia"),("bus","avia"),("railway","bus"),("bus","railway"))
 MAX_SEARCH_CALLS = 36
