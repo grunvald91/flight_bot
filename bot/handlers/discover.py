@@ -386,25 +386,24 @@ def _discovery_keyboard(
 
     previous_cb = f"discpage:{search_key}:{index - 1}" if index > 0 else "calnoop"
     next_cb = f"discpage:{search_key}:{index + 1}" if index + 1 < len(offers) else "calnoop"
-    rows.append([
-        InlineKeyboardButton(text="◀️", callback_data=previous_cb),
-        InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", callback_data="calnoop"),
-        InlineKeyboardButton(text="▶️", callback_data=next_cb),
-    ])
+    if len(offers)>1:
+        rows.append([
+            InlineKeyboardButton(text="◀️", callback_data=previous_cb),
+            InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", callback_data="calnoop"),
+            InlineKeyboardButton(text="▶️", callback_data=next_cb),
+        ])
 
     search_url = offer.get("search_results_url") or checkout_ref.get("search_results_url")
     from bot.handlers.travel import _ground_url
+    extras=[]
     if _ground_url(search_url):
-        rows.append([InlineKeyboardButton(text="Все рейсы в этот город", url=_ground_url(search_url))])
+        extras.append(InlineKeyboardButton(text="Все рейсы", url=_ground_url(search_url)))
 
     country_code = str((offer.get("_discovery") or {}).get("country_code") or "").upper()
-    if len(country_code) == 2:
-        rows.append([
-            InlineKeyboardButton(
-                text="ℹ️ Виза и документы",
-                callback_data=f"entry:{country_code}",
-            )
-        ])
+    if re.fullmatch(r"[A-Z]{2}",country_code):
+        extras.append(InlineKeyboardButton(text="Виза и документы",callback_data=f"entry:{country_code}"))
+    if extras:
+        rows.append(extras)
 
     rows.append([
         InlineKeyboardButton(text="Новый поиск", callback_data="menu:discover")

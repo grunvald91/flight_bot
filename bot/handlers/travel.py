@@ -1239,6 +1239,8 @@ def _ground_card(key,payload):
             lines.append("Возрастные условия детского тарифа зависят от перевозчика. Проверьте их перед оформлением с профилем.")
     else: lines.append("Цены за один билет, не за всю группу.")
     rows=[]
+    details=[]
+    actions=[]
     selected_rail = bool(meta.get("selected_rail"))
     from bot.handlers.rail_seats import rail_selection_refs
     for i,item in enumerate(payload["offers"]):
@@ -1259,8 +1261,8 @@ def _ground_card(key,payload):
         url=_ground_url(item.get("checkout_url")) or _ground_url(item.get("search_results_url"))
         rail_ready = mode=="railway" and rail_selection_refs(item)
         if rail_ready and not selected_rail:
-            rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
-                         InlineKeyboardButton(text=f"{i+1}. Места",callback_data=f"railopen:{key}:{i}")])
+            details.append(InlineKeyboardButton(text=str(i+1),callback_data=f"groundview:{key}:{i}"))
+            actions.append(InlineKeyboardButton(text=f"{i+1} · Места",callback_data=f"railopen:{key}:{i}",style="success"))
             continue
         if rail_ready:
             rows.append([InlineKeyboardButton(text="Выбрать вагон и места",callback_data=f"railopen:{key}:{i}")])
@@ -1268,21 +1270,30 @@ def _ground_card(key,payload):
             if item.get("checkout_ref") or url:
                 rows.append([InlineKeyboardButton(text="Оформить на сайте Туту", callback_data=f"groundsite:{key}:{i}")])
             continue
+        details.append(InlineKeyboardButton(text=str(i+1),callback_data=f"groundview:{key}:{i}"))
         if item.get("checkout_ref") or url:
-            label=f"{i+1}. "+("Расписание" if mode=="etrain" else "Оформить билет")
-            rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}"),
-                         InlineKeyboardButton(text=label,callback_data=f"groundbuy:{key}:{i}")])
-        else:
-            rows.append([InlineKeyboardButton(text=f"{i+1}. Карточка",callback_data=f"groundview:{key}:{i}")])
+            label="Расписание" if mode=="etrain" else "Купить" if item.get("checkout_ref") else "Проверить"
+            actions.append(InlineKeyboardButton(text=f"{i+1} · {label}",callback_data=f"groundbuy:{key}:{i}",style="success"))
     if not payload["offers"]: lines.append("В полученной выдаче нет подтверждённых вариантов для выбранного состава.")
     if selected_rail:
         lines.append("Выберите вагон и места, затем проверьте пассажиров в защищённой форме. Цена уточняется при выборе мест.")
         return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=rows)
+    if len(details)==1:
+        details[0].text="Подробнее"
+        if actions:
+            actions[0].text=actions[0].text.split(" · ",1)[-1]
+    if actions:
+        rows.extend(actions[i:i+2] for i in range(0,len(actions),2))
+    if details:
+        if len(details)>1:
+            lines.append("Подробнее — выберите номер рейса.")
+        rows.extend(details[i:i+5] for i in range(0,len(details),5))
     nav=[]
     if meta["page"]>1: nav.append(InlineKeyboardButton(text="← Назад",callback_data=f"groundpage:{key}:prev"))
     if meta["has_next"]: nav.append(InlineKeyboardButton(text="Далее →",callback_data=f"groundpage:{key}:next"))
     if nav: rows.append(nav)
-    rows.append([InlineKeyboardButton(text="По цене",callback_data=f"groundpage:{key}:price"),InlineKeyboardButton(text="По времени в пути",callback_data=f"groundpage:{key}:duration")])
+    if len(payload["offers"])>1 or meta["page"]>1 or meta["has_next"]:
+        rows.append([InlineKeyboardButton(text="По цене",callback_data=f"groundpage:{key}:price",style="primary" if meta.get("sort")=="price_asc" else None),InlineKeyboardButton(text="По времени в пути",callback_data=f"groundpage:{key}:duration",style="primary" if meta.get("sort")=="duration_asc" else None)])
     if sum(party.values())==1:
         rows.append([InlineKeyboardButton(text="🔔 Следить за ценой",callback_data=f"groundwatch:{key}:{mode}")])
     rows.append([InlineKeyboardButton(text="🔍 Новый поиск",callback_data="menu:search")])
@@ -1726,10 +1737,11 @@ async def ground_view(callback: CallbackQuery):
         if meta["mode"]=="railway" and rail_selection_refs(item):
             rows.append([InlineKeyboardButton(text="Оформить на сайте Туту",callback_data=f"groundsite:{key}:{index}")])
         else:
-            rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Оформить билет",callback_data=f"groundbuy:{key}:{index}")])
-    rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
-                 InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
-                 InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
+            rows.append([InlineKeyboardButton(text="Расписание" if meta["mode"]=="etrain" else "Купить билет" if item.get("checkout_ref") else "Проверить на Туту",callback_data=f"groundbuy:{key}:{index}",style="success")])
+    if len(data["offers"])>1:
+        rows.append([InlineKeyboardButton(text="‹",callback_data=f"groundview:{key}:{index-1}" if index else "calnoop"),
+                     InlineKeyboardButton(text=f"{index+1}/{len(data['offers'])}",callback_data="calnoop"),
+                     InlineKeyboardButton(text="›",callback_data=f"groundview:{key}:{index+1}" if index+1<len(data["offers"]) else "calnoop")])
     rows.append([InlineKeyboardButton(text="Все рейсы",callback_data=f"groundlist:{key}")])
     keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
     ctx = ticket_context(meta["owner_id"],meta["chat_id"],meta["mode"],meta["origin"],meta["destination"],meta["departure_date"],meta.get("party"))

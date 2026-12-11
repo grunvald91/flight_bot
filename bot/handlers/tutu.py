@@ -14,7 +14,6 @@ from database.crud import save_air_route_search
 import re
 
 from bot.services.tutu_mcp import (
-    tutu_checkout_cache,
     tutu_mcp,
     tutu_search_cache,
 )
@@ -524,6 +523,7 @@ async def _direct_booking_url(offer: dict, owner_id: int | None, chat) -> str | 
     try:
         token = await create_web_launch(owner_id, "booking", payload={
             "checkout_ref": offer["checkout_ref"],
+            "require_live_avia":True,
             "offer_summary": _with_avia_party(offer.get("booking_summary") or _booking_summary(offer),offer["checkout_ref"]),
         })
     except Exception:
@@ -542,7 +542,8 @@ def _carousel_keyboard(
     offer = offers[index]
     rows: list[list[InlineKeyboardButton]] = []
 
-    checkout_ref = offer.get("checkout_ref") or {}
+    checkout_ref = offer.get("checkout_ref")
+    checkout_ref = checkout_ref if isinstance(checkout_ref,dict) else {}
     if checkout_ref:
         if booking_url:
             rows.append([InlineKeyboardButton(text="🎟 Купить билет", style="success", web_app=WebAppInfo(url=booking_url))])
@@ -555,20 +556,26 @@ def _carousel_keyboard(
 
     previous_cb = f"tutupage:{search_key}:{index - 1}:{sort_mode}" if index > 0 else "tutunoop"
     next_cb = f"tutupage:{search_key}:{index + 1}:{sort_mode}" if index + 1 < len(offers) else "tutunoop"
-    rows.append([
-        InlineKeyboardButton(text="◀", **({"disabled":DisabledButton()} if previous_cb=="tutunoop" else {"callback_data":previous_cb})),
-        InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", disabled=DisabledButton()),
-        InlineKeyboardButton(text="▶", **({"disabled":DisabledButton()} if next_cb=="tutunoop" else {"callback_data":next_cb})),
-    ])
+    if len(offers)>1:
+        rows.append([
+            InlineKeyboardButton(text="◀", **({"disabled":DisabledButton()} if previous_cb=="tutunoop" else {"callback_data":previous_cb})),
+            InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", disabled=DisabledButton()),
+            InlineKeyboardButton(text="▶", **({"disabled":DisabledButton()} if next_cb=="tutunoop" else {"callback_data":next_cb})),
+        ])
 
-    if booking_url:
-        rows[-1].append(InlineKeyboardButton(text="🔄", callback_data=f"tutunew:{search_key}:{index}:{sort_mode}"))
+    if booking_url and checkout_ref:
+        refresh=InlineKeyboardButton(text="🔄" if len(offers)>1 else "Обновить оформление", callback_data=f"tutunew:{search_key}:{index}:{sort_mode}")
+        if len(offers)>1:
+            rows[-1].append(refresh)
+        else:
+            rows.append([refresh])
     source_index = offer.get("_source_index")
     offer_token = str(source_index) if type(source_index) is int and source_index >= 0 else str(offer.get("offer_id") or "")[:12]
-    rows.append([InlineKeyboardButton(
-        text=label, style="primary" if sort_mode==sort else None,
-        callback_data=f"tutusort:{search_key}:{offer_token}:{sort}",
-    ) for sort,label in (("price","Цена"),("time","Время"),("stops","Пересадки"))])
+    if len(offers)>1:
+        rows.append([InlineKeyboardButton(
+            text=label, style="primary" if sort_mode==sort else None,
+            callback_data=f"tutusort:{search_key}:{offer_token}:{sort}",
+        ) for sort,label in (("price","Цена"),("time","Время"),("stops","Пересадки"))])
 
     legs=offer.get("legs") or []
     if isinstance(legs,list) and all(isinstance(leg,dict) and isinstance(leg.get("segments"),list) for leg in legs):
@@ -579,13 +586,14 @@ def _carousel_keyboard(
             target="detailed" if mode=="compact" else "compact"
             rows.append([InlineKeyboardButton(text="Подробнее" if target=="detailed" else "Свернуть",callback_data=f"tutuview:{search_key}:{index}:{sort_mode}:{target}")])
     list_button = InlineKeyboardButton(text="Все рейсы", callback_data=f"tutulist:{search_key}:{sort_mode}:{index // 8}")
-    if rows[-1][0].callback_data and rows[-1][0].callback_data.startswith("tutuview:"):
-        rows[-1].append(list_button)
-    else:
-        rows.append([list_button])
+    if len(offers)>1:
+        if rows and rows[-1][0].callback_data and rows[-1][0].callback_data.startswith("tutuview:"):
+            rows[-1].append(list_button)
+        else:
+            rows.append([list_button])
     if checkout_ref:
         return_button = InlineKeyboardButton(text="Обратная дата" if checkout_ref.get("return_departure_at") else "Туда-обратно",callback_data=f"tuturet:{search_key}:start")
-        if len(rows[-1])==1:
+        if rows and len(rows[-1])==1 and not (rows[-1][0].web_app or rows[-1][0].style=="success"):
             rows[-1].append(return_button)
         else:
             rows.append([return_button])
@@ -593,11 +601,11 @@ def _carousel_keyboard(
         rows.append([InlineKeyboardButton(text=f"{format_date_short(day)} · {price}", callback_data=f"tutudate:{search_key}:{day}") for day, price in nearby])
     providers=[]
     if compare_fares:
-        providers.append(InlineKeyboardButton(text="Aviasales", callback_data=f"tutufare:{search_key}"))
+        providers.append(InlineKeyboardButton(text="Сравнить цены", callback_data=f"tutufare:{search_key}"))
     from bot.handlers.travel import _ground_url
     search_url = _ground_url(offer.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
     if search_url:
-        providers.append(InlineKeyboardButton(text="На Туту", url=search_url))
+        providers.append(InlineKeyboardButton(text="Поиск на Туту", url=search_url))
     if providers:
         rows.append(providers)
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -614,7 +622,7 @@ async def _selected_saved_tutu_offer(callback: CallbackQuery) -> dict | None:
         await callback.answer("Некорректная сортировка", show_alert=True)
         return None
     markup = getattr(callback.message, "reply_markup", None)
-    if markup and not any(b.callback_data == callback.data for row in markup.inline_keyboard for b in row):
+    if not markup or not any(b.callback_data == callback.data for row in markup.inline_keyboard for b in row):
         await callback.answer("Карточка уже изменилась.", show_alert=True)
         return None
     try:
@@ -680,13 +688,9 @@ async def cb_tutu_saved_profile(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("tutubuy:"))
 async def cb_tutu_buy(callback: CallbackQuery):
-    key = callback.data.split(":", 1)[1]
-    checkout_ref = tutu_checkout_cache.get(key)
-    if not checkout_ref:
-        await callback.answer("Код из старого сообщения недоступен. Откройте новый результат поиска.", show_alert=True)
-        return
-
-    await _send_checkout_link(callback, checkout_ref)
+    # Old cache keys carried no owner/chat scope. Do not recover a booking link
+    # from an unverifiable callback; a fresh search supplies scoped results.
+    await callback.answer("Это старое предложение. Откройте новый поиск.",show_alert=True)
 
 
 async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, offer=None, acknowledge=True, schedule_followup=True):
