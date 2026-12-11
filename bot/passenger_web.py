@@ -666,7 +666,8 @@ def _booking_snapshot(profile: dict, payload: dict) -> dict:
         names = {key: names.get(key) for key in ("first_name", "last_name", "middle_name")}
         passenger.update(names)
         customer.update(names)
-    return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary}
+    return {"passenger": passenger, "customer": customer, "offer": offer, "summary": summary,
+            **({"live_avia":True} if not rail and payload.get("require_live_avia") is True else {})}
 
 
 def _validate_group_avia_itinerary(ref, summary):
@@ -888,6 +889,12 @@ async def _recheck_group_avia(snapshot):
     summary=snapshot["summary"]
     a,c,i=avia_party_counts(ref)
     try:
+        from bot.services.travel_checkout import valid_date
+        if not valid_date({"departure_at":ref["departure_at"]},ref["departure_at"][:10]):
+            raise ValueError("Departure passed")
+        expected_price=Decimal(str(summary["price_amount"]))
+        if summary.get("price_currency")!="RUB" or not expected_price.is_finite() or not 0<expected_price<=10_000_000:
+            raise ValueError("Unconfirmed price")
         def query_place(value):
             codes={a or b for a,b in re.findall(r"\(([A-Z]{3})\)|,\s*([A-Z]{3})(?:\s|,|$)",value)}
             return next(iter(codes)) if len(codes)==1 else value
@@ -909,15 +916,15 @@ async def _recheck_group_avia(snapshot):
                 continue
             if any(now.get(k)!=summary.get(k) for k in ("from","to","departure_at","arrival_at","segments","service_class","fare_family","baggage","price_currency","self_transfer","return_departure_at","return_arrival_at","fare_conditions")):
                 continue
-            if current.get("offer_hash")!=ref.get("offer_hash") and not summary.get("fare_conditions"):
+            if current.get("offer_hash")!=ref.get("offer_hash") and (not summary.get("fare_conditions") or (raw.get("meta") or {}).get("complete") is not True):
                 continue
-            if Decimal(str(now["price_amount"]))==Decimal(str(summary["price_amount"])):
+            if Decimal(str(now["price_amount"]))==expected_price:
                 matches.append(current)
         if len(matches)!=1:
             raise ValueError("Offer changed or not unique")
         return matches[0]
     except Exception:
-        raise HTTPException(409,"Не удалось подтвердить тот же авиабилет и цену всей группы. Повторите поиск.") from None
+        raise HTTPException(409,"Не удалось подтвердить тот же авиабилет и его цену. Повторите поиск.") from None
 
 
 def _selection_fingerprint(snapshot,ids,owner):
@@ -1525,7 +1532,7 @@ async def _prepare_saved_booking(data: BookingPrepare, session: dict):
     profile=profiles[0]
     await _quote_family_rail(snapshot,session["payload"])
     snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
-    if snapshot.get("group_avia"):
+    if snapshot.get("group_avia") or snapshot.get("live_avia"):
         await _recheck_group_avia(snapshot)
     elif not snapshot.get("family_rail"):
         await _recheck_ground(session["payload"])
@@ -1704,7 +1711,7 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
             raise HTTPException(409, "Полные данные отличаются от профиля. Исправьте профиль и подтвердите заново.")
     await _quote_family_rail(snapshot,session["payload"])
     snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
-    if snapshot.get("group_avia"):
+    if snapshot.get("group_avia") or snapshot.get("live_avia"):
         fresh_ref = await _recheck_group_avia(snapshot)
     else:
         fresh_ref = None if snapshot.get("family_rail") else await _recheck_ground(session["payload"])
