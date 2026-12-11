@@ -80,19 +80,22 @@ jobs:
                      call("search_multitransport","Сочи","Брест",day,optimize_for="time"),
                      call("search_avia","Сочи","Минск",day,sort="departure_asc",direct_only=True),
                      call("search_rail","Минск","Брест",day,sort="departure_asc",direct_only=True),
-                     call("search_rail","Минск","Брест",next_day,sort="departure_asc",direct_only=True)]
+                     call("search_rail","Минск","Брест",next_day,sort="departure_asc",direct_only=True),
+                     call("search_avia","Сочи","Москва",day,sort="departure_asc",direct_only=True),
+                     call("search_rail","Москва","Брест",day,sort="departure_asc",direct_only=True),
+                     call("search_rail","Москва","Брест",next_day,sort="departure_asc",direct_only=True)]
               results=await asyncio.gather(*tasks)
               candidates=[]
-              for a in results[3]:
+              for a in results[6]:
                   aa=segs(a)
                   if len(aa)!=1: continue
-                  for b in results[4]+results[5]:
+                  for b in results[7]+results[8]:
                       bb=segs(b)
                       if len(bb)!=1: continue
                       wait=gap(aa[0],bb[0])
                       if wait is not None and 360<=wait<=720 and a.get("checkout_ref") and b.get("checkout_ref"):
                           candidates.append((wait,compact(a),compact(b)))
-              print("AIR_RAIL_CANDIDATES",len(candidates))
+              print("AIR_RAIL_CANDIDATES_VIA_MOSCOW",len(candidates))
               for c in sorted(candidates,key=lambda x:x[0])[:3]: print("AIR_RAIL",json.dumps(c,ensure_ascii=False))
           asyncio.run(main())
           PY
