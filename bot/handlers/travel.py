@@ -330,7 +330,7 @@ async def _run_compare(
         key=tutu_search_cache.put({"meta":{"kind":"multitransport","owner_id":owner_id,"chat_id":message.chat.id,
             "origin":origin,"destination":destination,"departure_date":departure_date},"offers":[]})
         await status.edit_text("На эту дату варианты транспорта не найдены. Можно проверить комбинированную поездку.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{key}")]]))
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Комбинированные маршруты",callback_data=f"mixfind:{key}")]]))
         return
 
     meta = _compare_meta(payloads, variants)
@@ -350,7 +350,7 @@ async def _run_compare(
     })
     keyboard = _transport_keyboard(key, variants[:6], meta.get("modes_summary") or {})
     if message.chat.type=="private" and message.chat.id==owner_id:
-        keyboard.inline_keyboard.insert(-1,[InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{key}")])
+        keyboard.inline_keyboard.insert(-1,[InlineKeyboardButton(text="Комбинированные маршруты",callback_data=f"mixfind:{key}")])
     rendered = False
     if isinstance(status, Message):
         from bot.services.ticket_presentation import replace_rich
@@ -610,18 +610,20 @@ def _mixed_leg_text(leg):
     if details is None:
         raise ValueError("Invalid leg")
     dep,arr,seg=details
-    name="Самолёт" if leg["mode"]=="avia" else "Поезд"
-    number=seg.get("voyage_no") or seg.get("train_number") or ""
+    name={"avia":"Самолёт","railway":"Поезд","bus":"Автобус"}[leg["mode"]]
+    number=seg.get("voyage_no") or seg.get("train_number") or seg.get("carrier") or ""
     return (f"<b>{name} {html.escape(str(number))}</b> · от {_money(float(price(leg['offer'])))}\n"
             f"{html.escape(str(seg['from']))} → {html.escape(str(seg['to']))}\n"
             f"{dep:%d.%m %H:%M} → {arr:%d.%m %H:%M}")
 
 
 def _mixed_text(route):
-    return ("<b>Самолёт + поезд</b>\n"
+    names={"avia":"Самолёт","railway":"Поезд","bus":"Автобус"}
+    title=" + ".join(names[l["mode"]] for l in route["legs"])
+    return (f"<b>{title}</b>\n"
             +_mixed_leg_text(route["legs"][0])
             +f"\n\n⏱ Пересадка в {html.escape(route['hub'])}: {_duration(route['wait_min'])}\n"
-            +"Переезд между аэропортом и вокзалом входит в этот интервал.\n\n"
+            +"Переезд между транспортными узлами входит в этот интервал.\n\n"
             +_mixed_leg_text(route["legs"][1])
             +f"\n\n<b>Билеты от {_money(float(route['price']))} · в пути {_duration(route['duration_min'])}</b>\n"
             +"Два отдельных билета. Переезд не включён в цену. Стыковка не гарантирована; проверьте время переезда, регистрацию и риск задержки.")
@@ -643,22 +645,23 @@ async def cb_mixed_find(callback: CallbackQuery):
     try:
         await callback.answer("Проверяю пересадки…")
         meta=data["meta"]
-        status=await callback.message.answer("Ищу самолёт + поезд через Москву и Минск…")
+        status=await callback.message.answer("Ищу комбинации самолётов, поездов и автобусов…")
         routes,partial=await search_combined(tutu_mcp,meta["origin"],meta["destination"],meta["departure_date"])
         if not routes:
-            await status.edit_text("В проверенных вариантах через Москву и Минск нет подходящей стыковки. Это не означает, что других маршрутов нет.")
+            await status.edit_text("В проверенных вариантах нет подходящей стыковки. Это не означает, что других маршрутов нет." + (" Часть поиска ограничена по времени или выдаче." if partial else ""))
             return
         scope={"kind":"mixed","owner_id":owner,"chat_id":callback.message.chat.id,
             "origin":meta["origin"],"destination":meta["destination"],"departure_date":meta["departure_date"]}
         key=tutu_search_cache.put({"meta":scope,"routes":routes})
         lines=[f"<b>{html.escape(meta['origin'])} → {html.escape(meta['destination'])}</b>",
-               "Самолёт + поезд · 1 взрослый"]
+               "Комбинированные маршруты · 1 взрослый"]
         rows=[]
         for i,r in enumerate(routes):
-            label="✈️ → 🚆" if r["legs"][0]["mode"]=="avia" else "🚆 → ✈️"
+            icons={"avia":"✈️","railway":"🚆","bus":"🚌"}
+            label=" → ".join(icons[l["mode"]] for l in r["legs"])
             lines.append(f"{i+1}. {label} · через {html.escape(r['hub'])} · от {_money(float(r['price']))} · {_duration(r['duration_min'])}; пересадка {_duration(r['wait_min'])}")
             rows.append([InlineKeyboardButton(text=f"{i+1}. Подробнее",callback_data=f"mixroute:{key}:{i}")])
-        lines.append("Отдельные билеты, цены предварительные. Поиск ограничен двумя городами"+("; часть выдачи неполная." if partial else "."))
+        lines.append("Отдельные билеты, цены предварительные. Поиск по выбранным пересадочным узлам, не по всем городам"+("; часть выдачи неполная." if partial else "."))
         await status.edit_text("\n\n".join(lines),reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     finally:
         _active_mixed.discard(owner)
@@ -717,7 +720,7 @@ async def cb_mixed_check(callback: CallbackQuery):
         key=tutu_search_cache.put({"meta":dict(data["meta"]),"routes":[checked],"checked":True})
         rows=[]
         for i,l in enumerate(checked["legs"]):
-            label="авиабилет" if l["mode"]=="avia" else "поезд"
+            label={"avia":"авиабилет","railway":"поезд","bus":"автобус"}[l["mode"]]
             rows.append([InlineKeyboardButton(text=f"{i+1}. Оформить {label}",style="success" if i==0 else None,callback_data=f"mixleg:{key}:0:{i}")])
         await callback.message.answer(("Цена изменилась. Сверьте новые суммы.\n\n" if changed else "")
             +_mixed_text(checked)+"\n\nОформите билеты отдельно по порядку. Перед каждым оформлением будет ещё одна проверка. Нажатие не означает покупку обоих билетов.",
