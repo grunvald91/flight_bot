@@ -542,7 +542,8 @@ def _carousel_keyboard(
     offer = offers[index]
     rows: list[list[InlineKeyboardButton]] = []
 
-    checkout_ref = offer.get("checkout_ref") or {}
+    checkout_ref = offer.get("checkout_ref")
+    checkout_ref = checkout_ref if isinstance(checkout_ref,dict) else {}
     if checkout_ref:
         if booking_url:
             rows.append([InlineKeyboardButton(text="🎟 Купить билет", style="success", web_app=WebAppInfo(url=booking_url))])
@@ -555,17 +556,23 @@ def _carousel_keyboard(
 
     previous_cb = f"tutupage:{search_key}:{index - 1}:{sort_mode}" if index > 0 else "tutunoop"
     next_cb = f"tutupage:{search_key}:{index + 1}:{sort_mode}" if index + 1 < len(offers) else "tutunoop"
-    rows.append([
+    if len(offers)>1:
+        rows.append([
         InlineKeyboardButton(text="◀", **({"disabled":DisabledButton()} if previous_cb=="tutunoop" else {"callback_data":previous_cb})),
         InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", disabled=DisabledButton()),
         InlineKeyboardButton(text="▶", **({"disabled":DisabledButton()} if next_cb=="tutunoop" else {"callback_data":next_cb})),
     ])
 
     if booking_url:
-        rows[-1].append(InlineKeyboardButton(text="🔄", callback_data=f"tutunew:{search_key}:{index}:{sort_mode}"))
+        refresh=InlineKeyboardButton(text="🔄" if len(offers)>1 else "Обновить оформление", callback_data=f"tutunew:{search_key}:{index}:{sort_mode}")
+        if len(offers)>1:
+            rows[-1].append(refresh)
+        else:
+            rows.append([refresh])
     source_index = offer.get("_source_index")
     offer_token = str(source_index) if type(source_index) is int and source_index >= 0 else str(offer.get("offer_id") or "")[:12]
-    rows.append([InlineKeyboardButton(
+    if len(offers)>1:
+        rows.append([InlineKeyboardButton(
         text=label, style="primary" if sort_mode==sort else None,
         callback_data=f"tutusort:{search_key}:{offer_token}:{sort}",
     ) for sort,label in (("price","Цена"),("time","Время"),("stops","Пересадки"))])
@@ -579,13 +586,14 @@ def _carousel_keyboard(
             target="detailed" if mode=="compact" else "compact"
             rows.append([InlineKeyboardButton(text="Подробнее" if target=="detailed" else "Свернуть",callback_data=f"tutuview:{search_key}:{index}:{sort_mode}:{target}")])
     list_button = InlineKeyboardButton(text="Все рейсы", callback_data=f"tutulist:{search_key}:{sort_mode}:{index // 8}")
-    if rows[-1][0].callback_data and rows[-1][0].callback_data.startswith("tutuview:"):
-        rows[-1].append(list_button)
-    else:
-        rows.append([list_button])
+    if len(offers)>1:
+        if rows and rows[-1][0].callback_data and rows[-1][0].callback_data.startswith("tutuview:"):
+            rows[-1].append(list_button)
+        else:
+            rows.append([list_button])
     if checkout_ref:
         return_button = InlineKeyboardButton(text="Обратная дата" if checkout_ref.get("return_departure_at") else "Туда-обратно",callback_data=f"tuturet:{search_key}:start")
-        if len(rows[-1])==1:
+        if rows and len(rows[-1])==1 and not (rows[-1][0].web_app or rows[-1][0].style=="success"):
             rows[-1].append(return_button)
         else:
             rows.append([return_button])
@@ -593,11 +601,11 @@ def _carousel_keyboard(
         rows.append([InlineKeyboardButton(text=f"{format_date_short(day)} · {price}", callback_data=f"tutudate:{search_key}:{day}") for day, price in nearby])
     providers=[]
     if compare_fares:
-        providers.append(InlineKeyboardButton(text="Aviasales", callback_data=f"tutufare:{search_key}"))
+        providers.append(InlineKeyboardButton(text="Сравнить цены", callback_data=f"tutufare:{search_key}"))
     from bot.handlers.travel import _ground_url
     search_url = _ground_url(offer.get("search_results_url")) or _ground_url(checkout_ref.get("search_results_url"))
     if search_url:
-        providers.append(InlineKeyboardButton(text="На Туту", url=search_url))
+        providers.append(InlineKeyboardButton(text="Поиск на Туту", url=search_url))
     if providers:
         rows.append(providers)
     return InlineKeyboardMarkup(inline_keyboard=rows)
