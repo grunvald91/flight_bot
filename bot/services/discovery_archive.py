@@ -125,7 +125,7 @@ def _display_offer(offer: dict, summary: dict | None = None) -> dict:
         "offer_id": offer.get("offer_id"),
         "_source_index": offer.get("_source_index"),
         "price": {"amount": price.get("amount"), "currency": price.get("currency")},
-        "_discovery": {"city": discovery.get("city"), "country": discovery.get("country"),
+        "_discovery": {"destination_code": _scalar(discovery.get("destination_code")), "city": discovery.get("city"), "country": discovery.get("country"),
                        "country_code": discovery.get("country_code")},
         "search_results_url": _scalar(offer.get("search_results_url")),
         "review_summary": {"label": review.get("label")},

@@ -157,7 +157,7 @@ async def test_action_keyboard_routes_to_existing_handlers(monkeypatch):
     assert len(sent) == 1
     keys = [item.callback_data for row in sent[0][2].inline_keyboard for item in row]
     assert "discbuy:testkey:0" in keys
-    assert "discbook:testkey:0" in keys
+    assert "discsite:testkey:0" in keys
     await ow.send_offer_actions(FakeBot(), 99, "testkey", 0, "discover")
     assert len(sent) == 1
 

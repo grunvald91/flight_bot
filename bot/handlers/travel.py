@@ -458,7 +458,7 @@ async def _run_trip(
 
 @router.callback_query(F.data.startswith("travelbuy:"))
 async def cb_travel_buy(callback: CallbackQuery):
-    from bot.services.travel_checkout import mode_of, unwrap, refresh_offer, valid_date
+    from bot.services.travel_checkout import mode_of
     try:
         _, key, raw_index = (callback.data or "").split(":", 2)
         index = int(raw_index)
@@ -506,6 +506,13 @@ async def cb_travel_buy(callback: CallbackQuery):
         route.update(origin=meta.get("destination"), destination=meta.get("origin"),
                      departure_date=meta.get("return_date"))
     route.update(mode=mode, party={"adults": 1, "children": 0, "infants": 0})
+    await open_selected_travel_offer(callback, original, mode, route)
+
+
+async def open_selected_travel_offer(callback, original, mode, route, *, use_profile=True):
+    """Shared fresh exact-offer checkout for comparison and discovery entry points."""
+    from bot.services.travel_checkout import unwrap, refresh_offer, valid_date
+    message=callback.message
     day = route.get("departure_date")
     if not _ground_day(day):
         await callback.answer("Дата поездки прошла. Повторите поиск.", show_alert=True)
@@ -532,7 +539,7 @@ async def cb_travel_buy(callback: CallbackQuery):
         await message.answer(f"Цена изменилась: {_money(old_price)} → {_money(new_price)}. "
                              "Проверьте новую цену перед оформлением.")
 
-    if mode == "avia" and _private_callback(callback):
+    if mode == "avia" and use_profile and _private_callback(callback):
         from bot.handlers.tutu import _direct_booking_url, _supports_saved_checkout
         if _supports_saved_checkout(fresh):
             url = await _direct_booking_url(fresh, callback.from_user.id, message.chat)
@@ -550,11 +557,11 @@ async def cb_travel_buy(callback: CallbackQuery):
                                  "и email или повторите поиск позже.")
             return
 
-    if mode == "railway" and _private_callback(callback):
+    if mode == "railway" and use_profile and _private_callback(callback):
         if await _open_rail_checkout(callback, fresh, route):
             return
 
-    if mode == "bus" and _private_callback(callback):
+    if mode == "bus" and use_profile and _private_callback(callback):
         data = {"offers": [fresh], "meta": {**route, "owner_id": callback.from_user.id,
                 "chat_id": message.chat.id, "message_id": message.message_id}}
         ground_key = tutu_search_cache.put(data)
