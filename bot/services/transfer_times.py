@@ -1,9 +1,9 @@
 """Node-specific reference times; estimates, not a live traffic or timetable API.
 
-Source snapshots checked 2026-12-11. The Aeroexpress/Yandex public route
-descriptions give typical travel time from the airport to a named terminal.
-Use only exact terminal labels within the verified city. No reverse travel time
-or transport operating hours are inferred from these one-direction sources.
+Source snapshots checked 2026-12-11. Public airport/operator references give
+typical travel time between named terminals. Use only exact terminal labels
+within the verified city. No reverse travel time or operating hours are
+inferred from one-direction sources.
 """
 import re
 
@@ -67,12 +67,26 @@ def transfer_budget(hub,mode1,mode2,arrival_segment,departure_segment):
     if hub=="Москва" and mode1=="avia" and mode2 in ("railway","bus"):
         reference=_AEROEXPRESS.get((_airport(arrival_segment,"to"),mode2,
                                     _moscow_terminal(departure_segment,mode2,"from")))
+    if hub=="Минск" and {mode1,mode2}=={"avia","bus"}:
+        airport=_airport(arrival_segment,"to") if mode1=="avia" else _airport(departure_segment,"from")
+        ground=departure_segment if mode1=="avia" else arrival_segment
+        terminal=_label(ground.get("from" if mode1=="avia" else "to"))
+        terminal=terminal.replace("«","").replace("»","").replace('"',"")
+        # Minsk Airport publishes the connection in both directions.
+        if airport=="MSQ" and terminal in {"автовокзал центральный","минск — автовокзал центральный"}:
+            reference=(60,"https://minskairport.com/transportation/")
+    if hub=="Казань" and mode1=="railway" and mode2=="avia":
+        # The city tourism portal identifies Kazan-1 and the station code
+        # in its official timetable link; do not confuse Kazan-2 with Kazan-1.
+        terminal=_label(arrival_segment.get("to"))
+        if re.search(r"\(2060500\)$",terminal) and _airport(departure_segment,"from")=="KZN":
+            reference=(30,"https://go.kzn.ru/reminder")
     if reference:
         minutes,source=reference
-        # 4h for possible flight delay, baggage and boarding, plus a separate
-        # 60 min for local transport intervals/terminal movement. The known
-        # route may increase, but never lower, the existing six-hour minimum.
-        reserve=240+60
+        # Four hours after a flight for delay, baggage and onward boarding,
+        # or three hours before a flight for onward airport procedures, plus
+        # a separate hour for local transport intervals and terminal movement.
+        reserve=(240 if mode1=="avia" else 180)+60
         return {"minutes":minutes,"minimum":max(base,reserve+minutes),
                 "source":source,"kind":"reference"}
     # No exact transfer estimate: reserve an extra hour and disclose the gap.
