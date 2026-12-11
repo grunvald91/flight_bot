@@ -84,3 +84,17 @@ async def test_fare_tutu_denies_stale_date(monkeypatch):
     monkeypatch.setattr(travel,"start_party_search",party)
     await search._fare_card_action(callback,state())
     party.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_direct_fare_tutu_preserves_direct_only(monkeypatch):
+    callback=cb("fare:abcdefghi:tutu:0")
+    payload={"options":[{"departure_at":DAY+"T10:00:00+03:00","transfers":0}],
+        "meta":{"kind":"fare","owner_id":7,"chat_id":7,"message_id":1,
+            "origin":"MOW","destination":"LED"}}
+    monkeypatch.setattr(search,"_load_result",lambda k:payload)
+    party=AsyncMock()
+    monkeypatch.setattr(travel,"start_party_search",party)
+    s=state()
+    await search._fare_card_action(callback,s)
+    party.assert_awaited_once_with(callback.message,s,"avia","MOW","LED",DAY,7,direct_only=True)

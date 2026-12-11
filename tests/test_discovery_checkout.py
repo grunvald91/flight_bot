@@ -31,7 +31,7 @@ def payload():
 def callback(data="discbuy:abc:0",owner=7,chat=7):
     return SimpleNamespace(data=data,from_user=SimpleNamespace(id=owner),answer=AsyncMock(),
         message=SimpleNamespace(chat=SimpleNamespace(id=chat,type="private"),
-            message_id=1,reply_markup=None,answer=AsyncMock()))
+            message_id=1,reply_markup=SimpleNamespace(inline_keyboard=[[SimpleNamespace(callback_data=data)]]),answer=AsyncMock(),edit_text=AsyncMock()))
 
 
 @pytest.mark.asyncio
@@ -104,3 +104,25 @@ async def test_discovery_rejects_stale_markup(monkeypatch):
     cb.message.reply_markup=SimpleNamespace(inline_keyboard=[[SimpleNamespace(callback_data="discpage:abc:1")]])
     await discover.discovery_buy_link(cb)
     gateway.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_discovery_without_active_keyboard_cannot_open_checkout(monkeypatch):
+    monkeypatch.setattr(discover,"tutu_search_cache",SimpleNamespace(get=lambda k:payload()))
+    gateway=AsyncMock()
+    monkeypatch.setattr(travel,"open_selected_travel_offer",gateway)
+    cb=callback()
+    cb.message.reply_markup=None
+    await discover.discovery_buy_link(cb)
+    gateway.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,index",[("tutu",0),("discover",9),("discover",-1)])
+async def test_discovery_navigation_rejects_wrong_kind_or_index(monkeypatch,kind,index):
+    p=payload()
+    p["meta"]["kind"]=kind
+    monkeypatch.setattr(discover,"tutu_search_cache",SimpleNamespace(get=lambda k:p))
+    cb=callback(f"discpage:abc:{index}")
+    await discover.discovery_page(cb)
+    cb.message.edit_text.assert_not_awaited()

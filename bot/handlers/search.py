@@ -426,7 +426,8 @@ def _detail_card(key, payload, index, mode, sort, page):
     if type(duration) is int and 0 < duration < 10000:
         lines.append(f"⏱ В пути: {duration//60} ч {duration%60} мин")
     lines.extend(["", "<i>Цена из Aviasales. Проверьте наличие, тариф и багаж перед покупкой.</i>"])
-    rows = [[_btn("Найти рейсы на Туту", f"fare:{key}:tutu:{index}", style="success")],
+    tutu_label="Найти прямые рейсы на Туту" if type(row.get("transfers")) is int and row["transfers"]==0 else "Найти рейсы на Туту"
+    rows = [[_btn(tutu_label, f"fare:{key}:tutu:{index}", style="success")],
             [_btn("Проверить на Aviasales", f"fare:{key}:buy:{index}") if specific else _btn("Проверить рейсы на Aviasales", url=link)],
             [watch_price_button(origin,destination,departure,label="🔔 Следить за ценой"),
              _btn("⭐ Избранное", f"fav:{origin}:{destination}")],
@@ -567,7 +568,9 @@ async def _fare_card_action(callback: CallbackQuery, state: FSMContext = None):
                 or not 0<=int(args[0])<len(payload["options"])):
             await callback.answer("Билет недоступен.",show_alert=True)
             return
-        day=_day(payload["options"][int(args[0])].get("departure_at"))
+        selected=payload["options"][int(args[0])]
+        day=_day(selected.get("departure_at"))
+        direct_only=type(selected.get("transfers")) is int and selected["transfers"]==0
         if not day or day<date.today().isoformat():
             await callback.answer("Дата рейса прошла. Повторите поиск.",show_alert=True)
             return
@@ -582,10 +585,11 @@ async def _fare_card_action(callback: CallbackQuery, state: FSMContext = None):
             from bot.handlers.travel import start_party_search
             await state.clear()
             await start_party_search(callback.message,state,"avia",meta["origin"],meta["destination"],day,
-                                     callback.from_user.id)
+                                     callback.from_user.id,**({"direct_only":True} if direct_only else {}))
         else:
             await _do_search(callback.message,meta["origin"],meta["destination"],day,
-                owner_id=callback.from_user.id,replace=False,prefer_tutu=True)
+                owner_id=callback.from_user.id,replace=False,prefer_tutu=True,
+                **({"direct_only":True} if direct_only else {}))
         return
     if action=="buy" and len(args)==1:
         if not args[0].isascii() or not args[0].isdigit() or len(args[0])>5:
