@@ -14,7 +14,6 @@ from database.crud import save_air_route_search
 import re
 
 from bot.services.tutu_mcp import (
-    tutu_checkout_cache,
     tutu_mcp,
     tutu_search_cache,
 )
@@ -524,6 +523,7 @@ async def _direct_booking_url(offer: dict, owner_id: int | None, chat) -> str | 
     try:
         token = await create_web_launch(owner_id, "booking", payload={
             "checkout_ref": offer["checkout_ref"],
+            "require_live_avia":True,
             "offer_summary": _with_avia_party(offer.get("booking_summary") or _booking_summary(offer),offer["checkout_ref"]),
         })
     except Exception:
@@ -622,7 +622,7 @@ async def _selected_saved_tutu_offer(callback: CallbackQuery) -> dict | None:
         await callback.answer("Некорректная сортировка", show_alert=True)
         return None
     markup = getattr(callback.message, "reply_markup", None)
-    if markup and not any(b.callback_data == callback.data for row in markup.inline_keyboard for b in row):
+    if not markup or not any(b.callback_data == callback.data for row in markup.inline_keyboard for b in row):
         await callback.answer("Карточка уже изменилась.", show_alert=True)
         return None
     try:
@@ -688,13 +688,9 @@ async def cb_tutu_saved_profile(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("tutubuy:"))
 async def cb_tutu_buy(callback: CallbackQuery):
-    key = callback.data.split(":", 1)[1]
-    checkout_ref = tutu_checkout_cache.get(key)
-    if not checkout_ref:
-        await callback.answer("Код из старого сообщения недоступен. Откройте новый результат поиска.", show_alert=True)
-        return
-
-    await _send_checkout_link(callback, checkout_ref)
+    # Old cache keys carried no owner/chat scope. Do not recover a booking link
+    # from an unverifiable callback; a fresh search supplies scoped results.
+    await callback.answer("Это старое предложение. Откройте новый поиск.",show_alert=True)
 
 
 async def _send_checkout_link(callback: CallbackQuery, checkout_ref: dict, *, offer=None, acknowledge=True, schedule_followup=True):
