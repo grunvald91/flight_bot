@@ -180,6 +180,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             long_offers.append(offer)
         elif quality=="ok" or (quality=="unknown" and _transfer_count(offer)==0):
             normal.append(offer)
+    excluded_count=len(offers)-len(normal)-len(long_offers)
     offers=normal
     long_key=None
     scope={"owner_id":owner_id if owner_id is not None else getattr(getattr(message,"from_user",None),"id",None),
@@ -202,11 +203,26 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         rows=[[InlineKeyboardButton(text=f"Длительные пересадки ({len(long_offers)})",callback_data=f"tutulist:{long_key}:price:0")]]
         if not group and not return_date and scope["owner_id"]==scope["chat_id"]:
             rows.append([InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{long_key}")])
-        text="Удобных стыковок не найдено. Есть маршруты с ожиданием более 12 часов. Откройте их отдельно или проверьте комбинированную поездку."
+        text="Удобных стыковок не найдено. Есть маршруты с ожиданием более 12 часов. Откройте их отдельно."
+        if len(rows)>1:
+            text+=" Или проверьте комбинированную поездку."
         if progress_message is not None:
             await progress_message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         else:
             await message.answer(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        return True
+    if not offers and excluded_count:
+        text="В полученной выдаче нет маршрутов с подтверждённым допустимым временем пересадки."
+        if not group and not return_date and not direct_only and scope["owner_id"]==scope["chat_id"]:
+            key=tutu_search_cache.put({"offers":[],"meta":{**scope,"kind":"tutu","origin":origin,"destination":destination,
+                "departure_date":departure_date,"party":party,"direct_only":False}})
+            keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{key}")]])
+        else:
+            keyboard=None
+        if progress_message is not None:
+            await progress_message.edit_text(text,reply_markup=keyboard)
+        else:
+            await message.answer(text,reply_markup=keyboard)
         return True
     if not offers:
         note = meta.get("airport_note") or meta.get("upstream_note")
@@ -1128,6 +1144,8 @@ def _tutu_rich_list(payload, sort_mode, page):
             compact_table_block(("№", "Вылет", "Прилёт", "Пер.", "Цена ₽"), rows, right=(4,))]
     if not rows:
         blocks=[blocks[0], {"type":"paragraph", "text":"Варианты не найдены."}]
+    if meta.get("long_connections"):
+        blocks.append({"type":"paragraph","text":"⚠️ Длительные пересадки: ожидание более 12 часов."})
     if meta.get("return_date"):
         blocks.append({"type":"paragraph", "text":"Время указано для перелёта туда, пересадки и цена — за весь маршрут."})
     if _nearby_rows(meta):
@@ -1193,6 +1211,8 @@ def _visual_caption(meta, index, total):
     if party:
         text += f" · {sum(party.values())} пасс."
     text += "\nПроверьте итоговую цену перед оплатой."
+    if meta.get("long_connections"):
+        text += "\n⚠️ Длительная пересадка: более 12 часов."
     if _nearby_rows(meta):
         text += "\nСоседние даты — ориентировочные цены Aviasales за 1 взрослого."
     return text
