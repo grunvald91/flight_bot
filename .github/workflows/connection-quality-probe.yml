@@ -179,3 +179,35 @@ jobs:
                             leg["offer"].get("departure_at"),leg["offer"].get("arrival_at"))
           asyncio.run(main())
           PY
+      - name: Target actual bus connection and read-only revalidation
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date,timedelta
+          from bot.services import connection_planner as p
+          from bot.services.tutu_mcp import TutuMCPClient
+          from bot.services.travel_checkout import refresh_offer
+          async def main():
+              client=TutuMCPClient()
+              day=(date.today()+timedelta(days=7)).isoformat()
+              # Probe only air-to-bus through a verified hub. The actual
+              # production search still compares all modes and hubs.
+              p.HUBS=p.HUBS[:1]
+              p.MODE_PAIRS=(("avia","bus"),)
+              routes,partial=await p.search_combined(client,"Сочи","Тула",day)
+              print("TARGETED_BUS_RESULT",len(routes),"partial",partial)
+              if not routes:
+                  print("TARGETED_BUS_UNAVAILABLE")
+                  return
+              r=routes[0]
+              print("TARGETED_BUS_ROUTE",r["hub"],r["price"],r["wait_min"],r["minimum_wait_min"])
+              for l in r["legs"]:
+                  try:
+                      fresh=await asyncio.wait_for(refresh_offer(client,l["offer"],l["mode"],l["origin"],l["destination"],l["day"]),timeout=40)
+                      print("TARGETED_REFRESH",l["mode"],bool(fresh))
+                  except Exception as exc:
+                      print("TARGETED_REFRESH_UNAVAILABLE",l["mode"],type(exc).__name__)
+          asyncio.run(main())
+          PY
