@@ -8,7 +8,6 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.config import PASSENGER_WEBAPP_URL
 from bot.services.passenger_profile_store import create_web_launch, has_passenger_profile
-from bot.services.tutu_mcp import passenger_booking_cache
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -50,20 +49,13 @@ async def cb_profile_open(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("tutubook:"))
 async def cb_book_with_profile(callback: CallbackQuery):
-    if not callback.message or callback.message.chat.type != "private":
-        await callback.answer("Защищённая форма доступна только в личном чате с ботом.", show_alert=True)
-        return
-    key = (callback.data or "").split(":", 1)[1]
-    bundle = passenger_booking_cache.get(key)
-    if not bundle:
-        await callback.answer("Код из старого сообщения недоступен. Откройте новый результат поиска.", show_alert=True)
-        return
-    await _book_with_profile(callback, bundle)
+    # Legacy cache entries do not prove ownership of the original result.
+    await callback.answer("Это старое предложение. Откройте новый поиск.",show_alert=True)
 
 
 async def _book_with_profile(callback: CallbackQuery, bundle: dict):
     """Start a new short-lived, one-use protected form for a selected offer."""
-    if not callback.message or callback.message.chat.type != "private":
+    if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id!=callback.from_user.id:
         await callback.answer("Защищённая форма доступна только в личном чате с ботом.", show_alert=True)
         return
     checkout_ref = bundle.get("checkout_ref") or {}
@@ -82,6 +74,7 @@ async def _book_with_profile(callback: CallbackQuery, bundle: dict):
             "booking",
             payload={
                 "checkout_ref": checkout_ref,
+                "require_live_avia":True,
                 "offer_summary": _with_avia_party(bundle.get("offer_summary") or {},checkout_ref),
             },
             ttl_minutes=10,
