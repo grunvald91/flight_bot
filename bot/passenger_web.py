@@ -132,6 +132,7 @@ class BookingRecovery(BaseModel):
 class BookingPrepare(ProfileSelection):
     profile_ids: list[str] | None = None
     family_review: bool = False
+    bus_child_fare_confirmed: bool = False
     birth_citizenship_confirmed: bool = False
     rail_infant: bool = False
     review_full: bool = False
@@ -141,6 +142,7 @@ class BookingPrepare(ProfileSelection):
 class BookingConfirmation(ProfileSelection):
     profile_ids: list[str] | None = None
     family_review: bool = False
+    bus_child_fare_confirmed: bool = False
     birth_citizenship_confirmed: bool = False
     rail_infant: bool = False
     confirmed: bool
@@ -494,7 +496,7 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int, l
         raise HTTPException(409, "Список изменился. Откройте форму заново.") from None
 
 
-def _validate_booking_passenger(profile: dict, payload: dict, *, allow_rail_minor=False) -> None:
+def _validate_booking_passenger(profile: dict, payload: dict, *, allow_rail_minor=False, allow_bus_minor=False) -> None:
     if payload.get("product") not in ("rail", "bus"):
         return _validate_air_passenger(profile, payload)
     _validate_saved_profile(profile)
@@ -507,9 +509,11 @@ def _validate_booking_passenger(profile: dict, payload: dict, *, allow_rail_mino
         age = _age_on(birthday, departure)
         if age < 0:
             raise ValueError("Invalid age")
-        if age < 18 and not (allow_rail_minor and payload.get("product") == "rail"):
+        minor_allowed = (allow_rail_minor and payload.get("product") == "rail") or (
+            allow_bus_minor and payload.get("product") == "bus" and payload.get("family_bus") is True)
+        if age < 18 and not minor_allowed:
             raise ValueError("Adult only")
-        if _document_type(profile) == "BIRTH_CERTIFICATE" and not (allow_rail_minor and payload.get("product") == "rail" and age < 14):
+        if _document_type(profile) == "BIRTH_CERTIFICATE" and not (minor_allowed and age < 14):
             raise ValueError("Unsupported birth certificate for this passenger")
         if expires and date.fromisoformat(expires) <= max(departure, arrival):
             raise ValueError("Document expires")
@@ -801,9 +805,20 @@ def _booking_selection(collection, data, payload):
     if ages[0]<18:
         raise HTTPException(422,"Первым выберите взрослого получателя билетов.")
     family_rail=mode=="rail" and (infant or any(age<18 for age in ages))
+    ref=checked_ground_payload(payload)
+    family_bus=mode=="bus" and ref["passengers_child"]>0
+    if family_bus:
+        if not data.family_review or not data.bus_child_fare_confirmed:
+            raise HTTPException(422,"Подтвердите, что проверили возрастные условия детского тарифа у перевозчика.")
+        # Adult/minor is a conservative document/party guard, NOT a carrier's child-fare age limit.
+        # The user explicitly selects the priced child slots; never infer or switch a tariff.
+        adult_count=ref["passengers_adult"]
+        if any(age<18 for age in ages[:adult_count]) or any(not 0<=age<18 for age in ages[adult_count:]):
+            raise HTTPException(422,"Выберите сначала взрослых, затем детей по детским тарифам. Проверьте возраст на дату поездки.")
     documents=set()
-    for profile in profiles:
-        _validate_booking_passenger(profile,payload,allow_rail_minor=family_rail)
+    for i,profile in enumerate(profiles):
+        _validate_booking_passenger(profile,payload,allow_rail_minor=family_rail,
+                                    allow_bus_minor=family_bus and i>=ref["passengers_adult"])
         doc=profile["passenger"]["document"]
         identity=(doc["document_type"], re.sub(r"[\s-]+","",doc["number"]).upper())
         if identity in documents:
@@ -812,6 +827,11 @@ def _booking_selection(collection, data, payload):
     snapshot={"product":mode,"offer":checked_ground_payload(payload),
               "summary":payload["offer_summary"],"passengers":[{**p["passenger"],"voyager_type":"ADULT"} for p in profiles],
               "customer":dict(profiles[0]["customer"])}
+    if family_bus:
+        snapshot["family_bus"]=True
+        snapshot["bus_child_fare_confirmed"]=True
+        for passenger in snapshot["passengers"][ref["passengers_adult"]:]:
+            passenger["voyager_type"]="CHILD"
     if family_rail:
         if not data.family_review:
             raise HTTPException(409,"Обновите форму, чтобы увидеть детский тариф и подтвердить все места.")
@@ -1445,6 +1465,12 @@ async def api_booking_site_link(request: Request):
             raise HTTPException(409, "Предложение устарело.") from None
     else:
         _safe_avia_offer(ref,group=True)
+    family_bus=session["payload"].get("family_bus") is True
+    if family_bus:
+        fresh=await _recheck_ground(session["payload"])
+        if not isinstance(fresh,dict):
+            raise HTTPException(409,"Не удалось подтвердить выбранный автобус. Повторите поиск.")
+        ref={"transport":"bus",**fresh}
     async def followup():
         from bot.services.purchase_followup import safe_schedule
         payload = session["payload"]
@@ -1453,6 +1479,8 @@ async def api_booking_site_link(request: Request):
     try:
         result = await tutu_mcp.create_checkout_link(ref)
         if result.get("kind")=="deeplink_parts":
+            if family_bus:
+                raise ValueError("Unexpected split family bus checkout")
             parts=result.get("checkout_parts") or []
             expected=ref.get("checkout_parts")
             if not isinstance(parts,list) or len(parts)<2 or (isinstance(expected,list) and len(expected)!=len(parts)):
@@ -1467,8 +1495,10 @@ async def api_booking_site_link(request: Request):
         url = _validate_payment_url(str(result.get("checkout_url") or result.get("search_results_url") or ""))
     except Exception:
         raise HTTPException(502, "Не удалось получить ссылку. Повторите поиск.") from None
-    redirect = result.get("kind") in ("search_redirect", "deeplink_parts") or not result.get("checkout_url")
-    if not redirect:
+    redirect = (result.get("kind") in ("search_redirect", "deeplink_parts")
+                or not result.get("checkout_url")
+                or result.get("checkout_url")==result.get("search_results_url"))
+    if not redirect and not family_bus:
         await followup()
     return {"url": url, "search_redirect": redirect}
 
@@ -1515,6 +1545,9 @@ async def _prepare_saved_booking(data: BookingPrepare, session: dict):
         review["voyager_type"]=passengers[i]["voyager_type"]
         if snapshot.get("family_rail"):
             review["seat_price"]=snapshot["summary"]["seat_prices"][i]
+        if snapshot.get("family_bus"):
+            review["age_on_departure"]=_age_on(date.fromisoformat(passengers[i]["birthday"]),
+                date.fromisoformat(snapshot["offer"]["departure_at"][:10]))
     return {
         "booking_state":"READY",
         "profile_masked":_mask_profile(profile),
@@ -1685,6 +1718,8 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
     else:
         product=snapshot.get("product","avia")
         transport_offer={f"{product}_offer":fresh_ref if isinstance(fresh_ref,dict) and product in ("bus","avia") else snapshot["offer"]}
+    if snapshot.get("family_bus") and not isinstance(fresh_ref,dict):
+        raise HTTPException(409,"Не удалось подтвердить актуальное семейное предложение. Повторите поиск.")
     started = await begin_booking_invocation(
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,

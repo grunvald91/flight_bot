@@ -54,8 +54,9 @@ def main():
                     "document_type":profile["document_type"],"document_number":"SYNTHETIC",
                     "email":"synthetic@example.invalid","phone":"+70000000000",
                     "buyer":i==0,"seat_number":"12" if i==0 else None,
-                    "voyager_type":"ADULT" if i==0 else "INFANT",
-                    "seat_price":"1000" if i==0 else "0"})
+                    "voyager_type":"ADULT" if i==0 else "CHILD" if summary["product"] in ("bus","avia") else "INFANT",
+                    **({"age_on_departure":3 if key=="baby" else 36} if summary["product"]=="bus" else
+                       {"seat_price":"1000" if i==0 else "0"})})
             data={"confirmation_token":"synthetic-token","review":reviews[0],"reviews":reviews,
                   "offer_summary":{**summary,"price_basis":"selected_passengers"}}
         elif path=="/api/booking/confirm":
@@ -146,6 +147,49 @@ def main():
             assert not confirm["rail_infant"]
             assert not errors,errors
             print("PASS: aviation family document confirmation, return and self-transfer review")
+            summary.clear()
+            summary.update({"product":"bus","from":"Москва","to":"Тула","service":"TEST",
+                "carrier":"TEST","departure_at":DEPARTURE,"arrival_at":ARRIVAL,
+                "passenger_count":2,"passengers_adult":1,"passengers_child":1,
+                "child_fare_requires_confirmation":True,"price_amount":"2400",
+                "price_currency":"RUB","price_preliminary":True})
+            page.reload()
+            expect(page.locator("#busChildFareField")).to_be_visible()
+            expect(page.locator("#railInfantField")).to_be_hidden()
+            expect(page.locator("#tripSummary")).to_contain_text("1 взрослых · 1 детских с местом")
+            selectors=page.locator("#groupPassengers select")
+            expect(selectors).to_have_count(2)
+            expect(page.locator("#groupPassengers")).to_contain_text("Взрослый 1")
+            expect(page.locator("#groupPassengers")).to_contain_text("Ребёнок 1")
+            selectors.nth(0).select_option("primary")
+            selectors.nth(1).select_option("baby")
+            previous_count=len(requests)
+            page.locator("#reviewProfile").click()
+            expect(page.locator("#bookingStatus")).to_contain_text("условия детского тарифа")
+            assert len(requests)==previous_count
+            page.locator("#busChildFare").check()
+            page.locator("#reviewProfile").click()
+            expect(page.locator("#passengerSummary")).to_contain_text("Детский с местом")
+            expect(page.locator("#passengerSummary")).to_contain_text("Возраст на дату поездки")
+            expect(page.locator("#bookingConsent")).to_be_enabled()
+            page.locator("#busChildFare").uncheck()
+            expect(page.locator("#bookingBtn")).to_be_disabled()
+            page.locator("#busChildFare").check()
+            selectors.nth(0).select_option("second")
+            expect(page.locator("#busChildFare")).not_to_be_checked()
+            page.locator("#busChildFare").check()
+            page.locator("#reviewProfile").click()
+            expect(page.locator("#bookingConsent")).to_be_enabled()
+            page.locator("#bookingConsent").check()
+            page.locator("#bookingBtn").click()
+            expect(page.locator("#payLink")).to_be_visible()
+            prepare=[b for kind,b in requests if kind=="prepare"][-1]
+            confirm=[b for kind,b in requests if kind=="confirm"][-1]
+            assert prepare["bus_child_fare_confirmed"] is True and confirm["bus_child_fare_confirmed"] is True
+            assert prepare["profile_ids"]==confirm["profile_ids"]==["second","baby"]
+            assert not confirm["rail_infant"] and not confirm["birth_citizenship_confirmed"]
+            assert not errors,errors
+            print("PASS: bus family tariff slots, age display, consent invalidation and payment handoff")
         finally:
             browser.close()
 
