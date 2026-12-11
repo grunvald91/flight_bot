@@ -32,10 +32,6 @@ def test_profile_callback_launch_belongs_to_clicking_user(monkeypatch):
 def test_booking_callback_from_group_does_not_create_launch(monkeypatch):
     launch = AsyncMock()
     monkeypatch.setattr(profile, "create_web_launch", launch)
-    monkeypatch.setattr(profile.passenger_booking_cache, "get", lambda _key: {
-        "checkout_ref": {"product_type": "avia", "passengers_full": 1},
-        "offer_summary": {},
-    })
     callback = SimpleNamespace(
         data="tutubook:synthetic", from_user=SimpleNamespace(id=222),
         message=SimpleNamespace(chat=SimpleNamespace(type="group"), answer=AsyncMock()),
@@ -44,3 +40,14 @@ def test_booking_callback_from_group_does_not_create_launch(monkeypatch):
     asyncio.run(profile.cb_book_with_profile(callback))
     launch.assert_not_awaited()
     callback.message.answer.assert_not_awaited()
+    callback.answer.assert_awaited_once()
+
+    # The current protected-form entry point must also refuse a group chat,
+    # even with a valid-looking reference.
+    asyncio.run(profile._book_with_profile(callback, {
+        "checkout_ref": {"product_type": "avia", "passengers_full": 1},
+        "offer_summary": {},
+    }))
+    launch.assert_not_awaited()
+    callback.message.answer.assert_not_awaited()
+    assert callback.answer.await_count == 2
