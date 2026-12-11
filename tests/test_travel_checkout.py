@@ -240,3 +240,12 @@ async def test_bus_protected_launch_failure_never_falls_through_to_checkout(monk
     monkeypatch.setattr(passenger_profile_store, "create_web_launch", AsyncMock(side_effect=RuntimeError))
     assert await travel._open_bus_profile(cb, {"meta": {"mode": "bus"}}, offer(mode="bus"), "abc", "0") is True
     assert "предыдущий заказ" in cb.message.answer.await_args.args[0]
+
+
+@pytest.mark.parametrize("price",[None,{},{"amount":1000},{"amount":1000,"currency":"USD"},
+    {"amount":0,"currency":"RUB"},{"amount":True,"currency":"RUB"},
+    {"amount":"NaN","currency":"RUB"},{"amount":"Infinity","currency":"RUB"}])
+def test_exact_avia_refresh_rejects_unconfirmed_price(price):
+    candidate=offer()
+    candidate["price"]=price
+    assert choose_exact(offer(),[candidate],"avia",DAY) is None
