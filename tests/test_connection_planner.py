@@ -164,7 +164,8 @@ def test_bus_combinations_and_buffer(first,second,gap,ok):
 
 @pytest.mark.parametrize("bad",["party","stop","carrier"])
 def test_bus_leg_with_unconfirmed_identity_is_rejected(bad):
-    dep=START+timedelta(hours=8)
+    # Use a valid connection window so only the malformed bus identity can fail.
+    dep=START+timedelta(hours=9)
     a=row("avia",START,START+timedelta(hours=2),"A","Москва")
     b=bus_row(dep,dep+timedelta(hours=4),"Москва","B")
     if bad=="party":
