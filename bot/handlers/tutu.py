@@ -211,9 +211,11 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         else:
             await message.answer(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
         return True
-    if not offers and excluded_count:
-        text="В полученной выдаче нет маршрутов с подтверждённым допустимым временем пересадки."
-        if not group and not return_date and not direct_only and scope["owner_id"]==scope["chat_id"]:
+    if not offers and (excluded_count or (not group and not return_date and not direct_only and scope["owner_id"]==scope["chat_id"] and getattr(message.chat,"type",None)=="private")):
+        text=("В полученной выдаче нет маршрутов с подтверждённым допустимым временем пересадки." if excluded_count else "В полученной выдаче Туту нет билетов на эту дату.")
+        if meta.get("complete") is False:
+            text+="\nВыдача неполная; отсутствие билетов не подтверждено."
+        if not group and not return_date and not direct_only and scope["owner_id"]==scope["chat_id"] and getattr(message.chat,"type",None)=="private":
             key=tutu_search_cache.put({"offers":[],"meta":{**scope,"kind":"tutu","origin":origin,"destination":destination,
                 "departure_date":departure_date,"party":party,"direct_only":False}})
             keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Комбинированные маршруты",callback_data=f"mixfind:{key}")]])
@@ -295,7 +297,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     ordered = _sort_offers(offers, "stops")
     # Primary search uses a single native card; optional widgets remain available
     # for the legacy Tutu entry point only.
-    if not group and not return_date and progress_message is None and archive_saved and await send_offers_widget(
+    if not group and not return_date and not long_key and (direct_only or direct_count) and progress_message is None and archive_saved and await send_offers_widget(
         message.bot, message.chat.id, search_key,
         discovery_archive.get(search_key), "tutu",
     ):
