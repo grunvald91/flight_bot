@@ -6,6 +6,7 @@ No passenger data, booking calls or Telegram dependencies belong here.
 from datetime import datetime
 import re
 import json
+from decimal import Decimal, InvalidOperation
 
 
 MODES = {"avia": "avia", "plane": "avia", "rail": "railway",
@@ -193,6 +194,18 @@ def _same_fare(left, right):
     return all(x is None or x == y for x, y in zip(a, b))
 
 
+def _confirmed_avia_price(item):
+    price=_mapping(item.get("price"))
+    amount=price.get("amount")
+    if price.get("currency")!="RUB" or type(amount) not in (int,float,str):
+        return False
+    try:
+        value=Decimal(str(amount))
+        return value.is_finite() and 0<value<=10_000_000
+    except (InvalidOperation,ValueError):
+        return False
+
+
 def choose_exact(selected, offers, mode, day):
     """Prefer stable provider identity, then a complete unique itinerary.
 
@@ -208,6 +221,8 @@ def choose_exact(selected, offers, mode, day):
         if not isinstance(candidate, dict):
             continue
         row = unwrap(candidate)
+        if mode=="avia" and not _confirmed_avia_price(row):
+            continue
         declared_mode = mode_of(row)
         if declared_mode and declared_mode != mode:
             continue
