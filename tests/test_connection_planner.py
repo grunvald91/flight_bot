@@ -262,3 +262,35 @@ def test_kazan_reference_only_correct_station_and_direction():
     r=transfer_budget("Казань","railway","avia",{"to":"Казань — Казань Пасс (2060500)"},{"from":"Казань, KZN"})
     assert r["minutes"]==30 and r["minimum"]==300
     assert transfer_budget("Казань","railway","avia",{"to":"Казань-2"},{"from":"Казань, KZN"})["minutes"] is None
+
+
+@pytest.mark.asyncio
+async def test_connection_watch_requires_explicit_owner_and_checked_route(monkeypatch):
+    from bot.services import connection_watch,flight_status
+    monkeypatch.setattr(flight_status,"enabled",lambda:True)
+    activation=AsyncMock(return_value="a"*32)
+    monkeypatch.setattr(connection_watch,"activate_watch",activation)
+    key=cached_route()
+    await travel.cb_mixed_watch(cb(f"mixwatch:{key}:0"))
+    activation.assert_not_awaited()
+    data=travel.tutu_search_cache.get(key)
+    checked=travel.tutu_search_cache.put({**data,"checked":True})
+    await travel.cb_mixed_watch(cb(f"mixwatch:{checked}:0",owner=99,chat=99))
+    activation.assert_not_awaited()
+    callback=cb(f"mixwatch:{checked}:0")
+    await travel.cb_mixed_watch(callback)
+    activation.assert_awaited_once_with(42,data["routes"][0])
+    assert "по вашему подтверждению" in callback.message.answer.await_args.args[0]
+    assert callback.message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data=="mixstop:"+"a"*32
+
+@pytest.mark.asyncio
+async def test_connection_watch_stop_is_owner_scoped(monkeypatch):
+    from bot.services import connection_watch
+    stop=AsyncMock(return_value=True)
+    monkeypatch.setattr(connection_watch,"stop_watch",stop)
+    key="b"*32
+    callback=cb(f"mixstop:{key}",owner=42,chat=99)
+    await travel.cb_mixed_stop(callback)
+    stop.assert_not_awaited()
+    await travel.cb_mixed_stop(cb(f"mixstop:{key}"))
+    stop.assert_awaited_once_with(42,key)
