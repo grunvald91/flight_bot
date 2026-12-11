@@ -3,7 +3,7 @@ import secrets
 import html
 import re
 from zoneinfo import ZoneInfo
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -1189,21 +1189,68 @@ async def alert_from_ground(callback: CallbackQuery, state: FSMContext):
 
 
 @router.callback_query(F.data.startswith("subtravel:"))
+@router.callback_query(F.data.startswith("subsearch:"))
 async def search_subscribed_transport(callback: CallbackQuery, state: FSMContext):
-    from bot.handlers.travel import _run_compare
-    try:
-        sub_id = int((callback.data or "").split(":")[1])
-    except (ValueError, IndexError):
-        await callback.answer("Неверное оповещение", show_alert=True)
+    """Start a fresh scoped search, not checkout of a cached alert price."""
+    message=callback.message
+    parts=(callback.data or "").split(":")
+    if (not message or message.chat.type!="private" or message.chat.id!=callback.from_user.id
+            or len(parts) not in (2,4) or not re.fullmatch(r"[0-9]{1,10}",parts[1])
+            or not 0<int(parts[1])<=2147483647
+            or (len(parts)==4 and (parts[0]!="subsearch" or parts[3] not in ("0","1")))):
+        await callback.answer("Оповещение недоступно.",show_alert=True)
         return
-    sub = await get_subscription(sub_id, callback.from_user.id)
-    if (not sub or getattr(sub, "transport", "avia") not in GROUND_LABELS
-            or not sub.depart_date or sub.depart_date < _alert_today()):
-        await callback.answer("Оповещение недоступно или дата прошла", show_alert=True)
+    markup=getattr(message,"reply_markup",None)
+    if not markup or not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка устарела. Откройте оповещения.",show_alert=True)
+        return
+    try:
+        sub=await get_subscription(int(parts[1]),callback.from_user.id)
+        if not sub:
+            raise ValueError
+        mode=getattr(sub,"transport","avia")
+        today=_alert_today()
+        fixed=sub.depart_date
+        ret=sub.return_date
+        if mode not in {"avia",*GROUND_LABELS} or (parts[0]=="subtravel" and mode not in GROUND_LABELS) or (parts[0]=="subsearch" and mode!="avia"):
+            raise ValueError
+        if not all(isinstance(v,str) and v.strip() and len(v)<=120 for v in (sub.origin,sub.destination)) or sub.origin==sub.destination:
+            raise ValueError
+        if mode=="avia" and not all(re.fullmatch(r"[A-Z]{3}",v) for v in (sub.origin,sub.destination)):
+            raise ValueError
+        day=date.fromisoformat(parts[2]) if len(parts)==4 else fixed
+        if len(parts)==4 and day.isoformat()!=parts[2]:
+            raise ValueError
+        if fixed and day!=fixed or (day and day<today) or (not fixed and day and day>=today+timedelta(days=30)):
+            raise ValueError
+        if ret and (mode!="avia" or not day or ret<day):
+            raise ValueError
+        if mode in GROUND_LABELS and not day:
+            raise ValueError
+        direct=False
+        if mode=="avia":
+            if len(parts)==4:
+                direct=parts[3]=="1"
+            else:
+                settings=await get_user_settings(callback.from_user.id)
+                direct=bool(settings and settings.direct_flights_only)
+    except (ValueError,TypeError,AttributeError,IndexError):
+        await callback.answer("Оповещение недоступно или дата прошла.",show_alert=True)
+        return
+    except Exception:
+        logger.warning("Could not load price alert search")
+        await callback.answer("Не удалось открыть оповещение. Попробуйте позже.",show_alert=True)
         return
     await callback.answer()
     await state.clear()
-    await _run_compare(callback.message, sub.origin, sub.destination, sub.depart_date.isoformat(), callback.from_user.id)
+    if day is None:
+        from bot.handlers.search import open_route_calendar
+        await open_route_calendar(message,state,sub.origin,sub.destination,direct_only=direct,source="alert")
+        return
+    from bot.handlers.travel import start_party_search
+    await start_party_search(message,state,mode,sub.origin,sub.destination,day.isoformat(),
+        callback.from_user.id,source="alert",direct_only=direct,
+        return_day=ret.isoformat() if ret else None)
 
 
 async def _ask_target(message: Message, state: FSMContext):
