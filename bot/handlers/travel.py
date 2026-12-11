@@ -326,6 +326,9 @@ async def _run_compare(
         return
 
     variants = _merge_variants(payloads)
+    excluded=sum(_uncomfortable_avia(v) for v in variants)
+    if excluded:
+        variants=[v for v in variants if not _uncomfortable_avia(v)]
     if not variants:
         if getattr(message.chat,"type",None)!="private" or message.chat.id!=owner_id:
             await status.edit_text("На эту дату варианты транспорта не найдены.")
@@ -337,6 +340,13 @@ async def _run_compare(
         return
 
     meta = _compare_meta(payloads, variants)
+    if excluded:
+        # Provider aggregate still includes excluded flights; use visible rows.
+        meta["modes_summary"].pop("avia",None)
+        air=[v for v in variants if v.get("transport") in ("avia","plane")]
+        if air:
+            meta["modes_summary"]["avia"]=_compare_meta([],air)["modes_summary"].get("avia",{})
+        meta["connection_filtered"]=True
     key = tutu_search_cache.put({
         "offers": variants,
         "meta": {
@@ -865,8 +875,14 @@ async def _travel_site_link(callback, item, mode, route, *, verified=True):
         await callback.message.answer("Туту не вернул ссылку. Повторите поиск.")
 
 
+def _uncomfortable_avia(item):
+    from bot.services.travel_checkout import mode_of,unwrap
+    from bot.services.connection_planner import flight_connection_status
+    return mode_of(item)=="avia" and flight_connection_status(unwrap(item)) in ("long","risky")
+
+
 def _priced_variants(payload: dict) -> list[dict]:
-    variants = [v for v in payload.get("variants") or [] if _price(v) is not None]
+    variants = [v for v in payload.get("variants") or [] if isinstance(v,dict) and _price(v) is not None and not _uncomfortable_avia(v)]
     return sorted(variants, key=lambda v: (_price(v), _duration_value(v)))
 
 
@@ -961,6 +977,8 @@ def _format_compare(origin: str, destination: str, date_value: str, variants: li
     unavailable = meta.get("unavailable") or []
     if unavailable:
         lines.append("\n⚠️ Часть источников Туту временно недоступна.")
+    if meta.get("connection_filtered"):
+        lines.append("\nАвиарейсы с длительными или рискованными стыковками скрыты. Цены на перелёты — среди показанных вариантов.")
     lines.append("\nЦена и наличие актуальны на момент поиска.")
     return "\n".join(lines)
 
