@@ -322,3 +322,11 @@ async def test_bus_without_service_number_can_refresh_only_unique_complete_ident
     assert await refresh_offer(client,a,"bus","A","B",DAY)==b
     client.search_bus.return_value["meta"]["total_matched_exact"]=False
     assert await refresh_offer(client,a,"bus","A","B",DAY) is None
+
+
+def test_long_flights_not_recommended_in_trip_planner():
+    long=connected(1085)
+    short=connected(180)
+    assert travel._uncomfortable_avia(long)
+    assert not travel._uncomfortable_avia(short)
+    assert travel._priced_variants({"variants":[long,short]})==[short]
