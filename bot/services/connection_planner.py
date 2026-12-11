@@ -1,4 +1,4 @@
-"""Conservative connection policy and bounded, independently priced air/rail search.
+"""Conservative connection policy and bounded, independently priced multimodal search.
 
 No reservations, payments, passenger data or invented schedules. Connection
 windows are product policy, not carrier guarantees.
@@ -13,6 +13,9 @@ from decimal import Decimal, InvalidOperation
 HUBS = (("Москва", "2657260", {"Москва","MOW","SVO","DME","VKO","ZIA","Moscow"}),
         ("Минск", "2657137", {"Минск","MSQ","Minsk"}))
 MAX_WAIT = 12 * 60
+MODE_PAIRS = (("avia","railway"),("avia","bus"),("railway","avia"),("bus","avia"),("railway","bus"),("bus","railway"))
+MAX_SEARCH_CALLS = 36
+SEARCH_TIMEOUT = 45
 SINGLE_ADULT = {"adults":1,"children":0,"infants":0}
 
 
@@ -124,7 +127,7 @@ def single_leg(row,mode,day):
     if (declared and declared!=mode) or (ref_mode and MODES.get(ref_mode)!=mode):
         return None
     s=segs[0]
-    if not (s.get("voyage_no") or s.get("flight_number") or s.get("train_number")):
+    if mode!="bus" and not (s.get("voyage_no") or s.get("flight_number") or s.get("train_number")):
         return None
     dep,arr=stamp(s.get("departure_at")),stamp(s.get("arrival_at"))
     if not dep or not arr or arr<=dep or dep.date().isoformat()!=day or dep<=datetime.now(dep.tzinfo):
@@ -140,13 +143,23 @@ def single_leg(row,mode,day):
     elif mode=="railway":
         if not ref.get("train_number") or not ref.get("segment_hash"):
             return None
+    elif mode=="bus":
+        from bot.services.ground_booking import bus_party_ref,ground_ref,bus_identity
+        try:
+            bus_party_ref(ref,SINGLE_ADULT)
+            ground_ref("bus",ref)
+            identity=bus_identity(row)
+            if not all(identity.get(k) for k in ("departure_stop_id","arrival_stop_id","carrier","arrival_at")):
+                return None
+        except (ValueError,TypeError,KeyError,AttributeError):
+            return None
     else:
         return None
     return dep,arr,s
 
 
 def combine(first,second,mode1,mode2,origin,hub,destination,day1,day2):
-    if {mode1,mode2}!={"avia","railway"}:
+    if (mode1,mode2) not in MODE_PAIRS:
         return None
     a,b=single_leg(first,mode1,day1),single_leg(second,mode2,day2)
     if not a or not b:
@@ -154,7 +167,7 @@ def combine(first,second,mode1,mode2,origin,hub,destination,day1,day2):
     gap=(b[0]-a[1]).total_seconds()/60
     # Six hours after flight arrival includes an estimated airport-city
     # allowance. Five hours before flight includes check-in and transfer.
-    minimum=360 if mode1=="avia" else 300
+    minimum=360 if mode1=="avia" else 300 if mode2=="avia" else 180
     if not minimum<=gap<=MAX_WAIT:
         return None
     return {"hub":hub,"wait_min":int(gap),"duration_min":int((b[1]-a[0]).total_seconds()/60),
@@ -175,8 +188,8 @@ def _norm(s):
 
 
 async def search_combined(client,origin,destination,day):
-    """At most two verified hubs, two directions, two onward dates per first leg.
-    Partial result is explicitly reported; no transfer is fabricated.
+    """Bounded search over verified city IDs; deduplicate each route/date/mode request.
+    Never report an exhaustive search. Return completed routes even on timeout.
     """
     day0=date.fromisoformat(day)
     if day0<date.today() or _norm(origin)==_norm(destination):
@@ -184,14 +197,16 @@ async def search_combined(client,origin,destination,day):
     hubs=[(name,hid) for name,hid,aliases in HUBS
           if _norm(origin) not in {_norm(x) for x in aliases}
           and _norm(destination) not in {_norm(x) for x in aliases}]
-    sem=asyncio.Semaphore(4)
+    sem=asyncio.Semaphore(6)
     partial=False
+    calls={}
+    results=[]
     async def lookup(mode,src,dst,d,side,hid):
         nonlocal partial
         try:
             async with sem:
-                fn=client.search_avia if mode=="avia" else client.search_rail
-                raw=await asyncio.wait_for(fn(src,dst,d,page_size=30),timeout=25)
+                fn=getattr(client,{"avia":"search_avia","railway":"search_rail","bus":"search_bus"}[mode])
+                raw=await asyncio.wait_for(fn(src,dst,d,page_size=30),timeout=15)
             if not isinstance(raw,dict) or not _hub_matches(raw,side,hid):
                 partial=True
                 return []
@@ -202,23 +217,55 @@ async def search_combined(client,origin,destination,day):
         except Exception:
             partial=True
             return []
+    async def cached(mode,src,dst,d,side,hid):
+        nonlocal partial
+        key=(mode,src,dst,d,side,hid)
+        if key not in calls:
+            if len(calls)>=MAX_SEARCH_CALLS:
+                partial=True
+                return []
+            calls[key]=asyncio.create_task(lookup(*key))
+        return await asyncio.shield(calls[key])
     async def through(hub,hid,m1,m2):
         nonlocal partial
-        rows=await lookup(m1,origin,hub,day,"to",hid)
+        rows=await cached(m1,origin,hub,day,"to",hid)
         arrival_days=sorted({single_leg(r,m1,day)[1].date() for r in rows})
-        # Cap onward searches; long first legs remain eligible on their actual arrival date.
         days=sorted({d+timedelta(days=n) for d in arrival_days[:2] for n in (0,1)})
         if len(arrival_days)>2:
             partial=True
-        onward=await asyncio.gather(*(lookup(m2,hub,destination,d.isoformat(),"from",hid) for d in days))
-        return [c for first in rows for d,second_rows in zip(days,onward) for second in second_rows
-                if (c:=combine(first,second,m1,m2,origin,hub,destination,day,d.isoformat()))]
-    batches=await asyncio.gather(*(through(hub,hid,m1,m2) for hub,hid in hubs for m1,m2 in (("avia","railway"),("railway","avia"))))
-    ranked=sorted((r for batch in batches for r in batch),key=lambda r:(Decimal(r["price"]),r["duration_min"],-r["wait_min"]))
+        async def onward(d):
+            second_rows=await cached(m2,hub,destination,d.isoformat(),"from",hid)
+            results.extend(c for first in rows for second in second_rows
+                           if (c:=combine(first,second,m1,m2,origin,hub,destination,day,d.isoformat())))
+        await asyncio.gather(*(onward(d) for d in days))
+    tasks=[asyncio.create_task(through(hub,hid,m1,m2)) for hub,hid in hubs for m1,m2 in MODE_PAIRS]
+    try:
+        if tasks:
+            await asyncio.wait_for(asyncio.gather(*tasks),timeout=SEARCH_TIMEOUT)
+    except TimeoutError:
+        partial=True
+    finally:
+        for task in [*tasks,*calls.values()]:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks,*calls.values(),return_exceptions=True)
+    # Prefer the desired 7–8 h air/ground or 3 h ground buffer on similar prices.
+    def rank(r):
+        first,second=(l["mode"] for l in r["legs"])
+        target=450 if first=="avia" else 360 if second=="avia" else 180
+        return (Decimal(r["price"]),r["duration_min"],abs(r["wait_min"]-target))
+    ranked=sorted(results,key=rank)
     unique=[]
     seen=set()
     for r in ranked:
         sig=tuple((l["mode"],str(l["offer"]["checkout_ref"]["offer_hash"])) for l in r["legs"])
         if sig not in seen:
             unique.append(r); seen.add(sig)
-    return unique[:5],partial
+    # Preserve the fastest and cheapest alternatives, not five copies of one pair.
+    fastest=min(unique,key=lambda r:(r["duration_min"],Decimal(r["price"])),default=None)
+    selected=unique[:4]
+    if fastest is not None and fastest not in selected:
+        selected.append(fastest)
+    elif len(unique)>4:
+        selected.append(unique[4])
+    return selected,partial
