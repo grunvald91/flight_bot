@@ -237,7 +237,8 @@ async def test_ground_notification_uses_tutu_and_route(monkeypatch):
     assert await notify_price_drop(bot,42,item,500,{"search_results_url":"https://bus.tutu.ru/"})
     kw = bot.send_message.call_args.kwargs
     assert "Автобус" in kw["text"] and "Aviasales" not in kw["text"]
-    assert kw["reply_markup"].inline_keyboard[0][0].url == "https://bus.tutu.ru/"
+    assert kw["reply_markup"].inline_keyboard[0][0].callback_data == "subtravel:7"
+    assert kw["reply_markup"].inline_keyboard[1][0].url == "https://bus.tutu.ru/"
 
 
 @pytest.mark.asyncio

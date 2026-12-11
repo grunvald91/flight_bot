@@ -1,5 +1,6 @@
 import logging
 import html
+from datetime import date
 
 from aiogram import Bot
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -14,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 async def notify_price_drop(bot: Bot, telegram_id: int, sub: PriceSubscription,
-                            current_price: int, ticket: dict):
+                            current_price: int, ticket: dict, *, direct_only: bool = False):
     """Отправляет уведомление о снижении цены."""
     mode = getattr(sub, "transport", "avia")
     if mode in {"railway", "bus", "etrain"}:
@@ -62,7 +63,18 @@ async def notify_price_drop(bot: Bot, telegram_id: int, sub: PriceSubscription,
     if depart:
         text += f"   {depart}\n"
     text += f"   {transfers}\n"
-    text += f"\n   <a href=\"{html.escape(search_link, quote=True)}\">Купить на Aviasales</a>"
+    rows = []
+    try:
+        day = date.fromisoformat(departure).isoformat()
+        rows.append([InlineKeyboardButton(text="Найти билеты на Туту", style="success",
+            callback_data=f"subsearch:{sub.id}:{day}:{int(direct_only)}")])
+    except ValueError:
+        pass
+    rows.extend([
+        [InlineKeyboardButton(text="Проверить на Aviasales", url=search_link)],
+        [InlineKeyboardButton(text="⚙️ Настроить оповещение", callback_data=f"subcard:{sub.id}")],
+        [InlineKeyboardButton(text="🔔 Все оповещения", callback_data="sublist:open")],
+    ])
 
     try:
         await bot.send_message(
@@ -70,11 +82,7 @@ async def notify_price_drop(bot: Bot, telegram_id: int, sub: PriceSubscription,
             text=text,
             parse_mode="HTML",
             disable_web_page_preview=True,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="Купить на Aviasales", url=search_link)],
-                [InlineKeyboardButton(text="⚙️ Настроить оповещение", callback_data=f"subcard:{sub.id}")],
-                [InlineKeyboardButton(text="🔔 Все оповещения", callback_data="sublist:open")],
-            ]),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
         )
         logger.info("Price drop notification sent to %d: %s-%s", telegram_id, sub.origin, sub.destination)
         return True
@@ -92,9 +100,11 @@ async def _notify_ground(bot, telegram_id, sub, current_price, ticket, mode):
             f"📅 {sub.depart_date:%d.%m.%Y}\n"
             f"Было: {old}\nСтало: <b>{format_price(current_price)}</b>\n"
             "Минимальная найденная цена маршрута на Туту для одного взрослого. Проверьте наличие перед покупкой.")
-    rows = []
+    rows = [[InlineKeyboardButton(text="Открыть расписание" if mode=="etrain" else "Найти билеты на Туту",
+        style="success",callback_data=f"subtravel:{sub.id}")]]
     ref = ticket.get("checkout_ref") or {}
-    for url in (ticket.get("search_results_url"), ticket.get("checkout_url"), ref.get("fallback_url")):
+    ref = ref if isinstance(ref,dict) else {}
+    for url in (ticket.get("search_results_url"), ref.get("search_results_url"), ref.get("fallback_url")):
         if not isinstance(url, str):
             continue
         try:
@@ -102,12 +112,11 @@ async def _notify_ground(bot, telegram_id, sub, current_price, ticket, mode):
             if parsed.scheme == "https" and not parsed.username and not parsed.password and (
                 parsed.hostname == "tutu.ru" or (parsed.hostname or "").endswith(".tutu.ru")
             ):
-                rows.append([InlineKeyboardButton(text="Проверить на Туту", url=url)])
+                rows.append([InlineKeyboardButton(text="Результаты на сайте Туту", url=url)])
                 break
         except ValueError:
             continue
     rows.extend([
-        [InlineKeyboardButton(text="🔍 Повторить поиск", callback_data=f"subtravel:{sub.id}")],
         [InlineKeyboardButton(text="⚙️ Настроить оповещение", callback_data=f"subcard:{sub.id}")],
         [InlineKeyboardButton(text="🔔 Все оповещения", callback_data="sublist:open")],
     ])

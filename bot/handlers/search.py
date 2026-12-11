@@ -112,18 +112,19 @@ async def cb_recent_route(callback: CallbackQuery, state: FSMContext):
     await open_route_calendar(callback.message, state, origin, destination)
 
 
-async def open_route_calendar(message: Message, state: FSMContext, origin: str, destination: str):
+async def open_route_calendar(message: Message, state: FSMContext, origin: str, destination: str, *, direct_only=False, source="search"):
     """Start a new dated search for a known directed route, editing the existing card."""
     origin_name = city_resolver.get_city_name(origin)
     dest_name = city_resolver.get_city_name(destination)
     await state.update_data(origin=origin, origin_name=origin_name, destination=destination,
                             dest_name=dest_name, recent_picker=None, recent_routes=[], recent_owner=None,
-                            from_recent_route=True, search_calendar_id=getattr(message, "message_id", None))
+                            from_recent_route=True, search_calendar_id=getattr(message, "message_id", None),
+                            search_direct_only=bool(direct_only), search_source=source)
     await state.set_state(SearchStates.choosing_date)
     await message.edit_text(
         f"Маршрут: <b>{html.escape(origin_name)} ({origin}) → {html.escape(dest_name)} ({destination})</b>\n\n"
         "Выберите дату вылета в календаре или введите её вручную:",
-        reply_markup=calendar_keyboard("search", include_no_date=True),
+        reply_markup=calendar_keyboard("search", include_no_date=source!="alert"),
     )
 
 
@@ -193,7 +194,8 @@ async def cb_search_calendar_date(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     if getattr(getattr(callback.message,"chat",None),"type",None)=="private" and callback.message.chat.id==callback.from_user.id:
         from bot.handlers.travel import start_party_search
-        await start_party_search(callback.message,state,"avia",origin,destination,date_str,callback.from_user.id,edit=True)
+        await start_party_search(callback.message,state,"avia",origin,destination,date_str,callback.from_user.id,edit=True,
+            **({"source":"alert","direct_only":bool(data.get("search_direct_only"))} if data.get("search_source")=="alert" else {}))
         return
     await state.clear()
     await _do_search(callback.message, origin, destination, date_str, owner_id=callback.from_user.id, replace=True, prefer_tutu=True)
@@ -206,8 +208,8 @@ async def cb_search_nodate(callback: CallbackQuery, state: FSMContext):
             data["search_calendar_id"] != getattr(callback.message, "message_id", None)):
         await callback.answer("Этот календарь устарел. Используйте последний шаг поиска.", show_alert=True)
         return
-    if not data.get("origin") or not data.get("destination"):
-        await callback.answer("Поиск устарел. Начните заново.", show_alert=True)
+    if not data.get("origin") or not data.get("destination") or data.get("search_source")=="alert":
+        await callback.answer("Выберите дату в календаре.", show_alert=True)
         return
     await callback.answer()
     await state.clear()
@@ -233,7 +235,8 @@ async def process_date(message: Message, state: FSMContext):
     data = await state.get_data()
     if getattr(message.chat,"type",None)=="private" and message.chat.id==message.from_user.id:
         from bot.handlers.travel import start_party_search
-        await start_party_search(message,state,"avia",data["origin"],data["destination"],date_str,message.from_user.id)
+        await start_party_search(message,state,"avia",data["origin"],data["destination"],date_str,message.from_user.id,
+            **({"source":"alert","direct_only":bool(data.get("search_direct_only"))} if data.get("search_source")=="alert" else {}))
         return
     await state.clear()
     await _do_search(message, data["origin"], data["destination"], date_str, prefer_tutu=True)

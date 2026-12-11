@@ -1524,7 +1524,7 @@ def _party_card(data):
         rows.append([InlineKeyboardButton(text="👥 Из сохранённых профилей",callback_data=f"party:{nonce}:saved")])
     if not data.get("party_token"):
         rows.append([InlineKeyboardButton(text=f"🔍 Найти · {sum(party.values())} пасс.",callback_data=f"party:{nonce}:go")])
-    rows.append([InlineKeyboardButton(text="⬅️ Изменить дату",callback_data=f"party:{nonce}:back")])
+    rows.append([InlineKeyboardButton(text="⬅️ К оповещениям",callback_data="sublist:open") if data.get("party_source")=="alert" else InlineKeyboardButton(text="⬅️ Изменить дату",callback_data=f"party:{nonce}:back")])
     note={"avia":"Возраст на дату вылета. Младенец без отдельного места; максимум один на взрослого. Лимит поиска бота — 9 человек.",
           "bus":"Детский тариф зависит от перевозчика и возраста на дату поездки. Каждый ребёнок занимает место. До 8 мест.",
           "railway":"API поиска принимает число взрослых мест. Детские тарифы и места без отдельного места уточняются при выборе вагона на Туту.",
@@ -1534,12 +1534,18 @@ def _party_card(data):
     if data.get("party_date_changed"): note+="\nДата изменилась: проверьте возрастные категории или выберите сохранённых пассажиров заново."
     if mode=="avia" and data.get("party_direct_only"):
         note+="\nНа выбранную дату — только прямые рейсы."
-    text=f"<b>{html.escape(data['party_origin'])} → {html.escape(data['party_destination'])}</b>\n📅 {_fmt_date(data['party_day'])}\n\n<b>Кто поедет?</b>\n{note}"
+    dates=_fmt_date(data["party_day"])
+    if data.get("party_return_day"):
+        dates+=f" · обратно {_fmt_date(data['party_return_day'])}"
+    if data.get("party_source")=="alert":
+        note+="\nЦена в оповещении — за одного взрослого; актуальные варианты и цену проверим заново."
+    text=f"<b>{html.escape(data['party_origin'])} → {html.escape(data['party_destination'])}</b>\n📅 {dates}\n\n<b>Кто поедет?</b>\n{note}"
     return text,InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-async def start_party_search(message,state,mode,origin,destination,day,owner,*,edit=False,source="search",direct_only=False):
-    if mode not in {*GROUND_MODES,"avia"} or not _ground_day(day):
+async def start_party_search(message,state,mode,origin,destination,day,owner,*,edit=False,source="search",direct_only=False,return_day=None):
+    if (mode not in {*GROUND_MODES,"avia"} or not _ground_day(day)
+            or (return_day is not None and (mode!="avia" or source!="alert" or not _ground_day(return_day) or return_day<day))):
         await message.answer("Дата поездки недоступна. Выберите новую дату.")
         return
     old=await state.get_data()
@@ -1547,7 +1553,7 @@ async def start_party_search(message,state,mode,origin,destination,day,owner,*,e
     counts=old.get("party_counts") if same_route and _party_valid(mode,old.get("party_counts")) else {"adults":1,"children":0,"infants":0}
     changed_date=bool(same_route and mode=="avia" and (old.get("party_date_changed") or (old.get("party_applied") and old.get("party_day")!=day)))
     await state.update_data(party_mode=mode,party_origin=origin,party_destination=destination,party_day=day,party_owner=owner,party_source=source,
-                            party_counts=counts,party_nonce=token_urlsafe(7),party_token=None,party_applied=bool(same_route and old.get("party_applied") and not changed_date),party_date_changed=changed_date,party_direct_only=bool(mode=="avia" and direct_only))
+                            party_counts=counts,party_nonce=token_urlsafe(7),party_token=None,party_applied=bool(same_route and old.get("party_applied") and not changed_date),party_date_changed=changed_date,party_direct_only=bool(mode=="avia" and direct_only),party_return_day=return_day)
     await state.set_state(PartySearchStates.choosing_party)
     text,markup=_party_card(await state.get_data())
     if edit:
@@ -1602,6 +1608,9 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
         await callback.message.edit_text(text,reply_markup=markup)
         return
     if parts[2]=="back" and len(parts)==3:
+        if data.get("party_source")=="alert":
+            await callback.answer("Вернитесь к оповещениям.",show_alert=True)
+            return
         await callback.answer()
         await party_back(callback.message,state,edit=True)
         return
@@ -1621,9 +1630,18 @@ async def change_party(callback: CallbackQuery,state: FSMContext):
             await callback.answer("Дата поездки прошла. Выберите новую.",show_alert=True)
             await party_back(callback.message,state,edit=True)
             return
+        return_day=data.get("party_return_day")
+        if return_day is not None and (mode!="avia" or data.get("party_source")!="alert" or not _ground_day(return_day) or return_day<data["party_day"]):
+            await callback.answer("Обратная дата недоступна. Откройте оповещение заново.",show_alert=True)
+            return
         await state.clear()
         await callback.answer()
-        if mode=="avia" and data.get("party_source")=="tutu":
+        if mode=="avia" and data.get("party_source")=="alert":
+            from bot.handlers.tutu import _run_tutu_search
+            await callback.message.edit_text("Ищу актуальные билеты на Туту…",reply_markup=None)
+            if not await _run_tutu_search(callback.message,data["party_origin"],data["party_destination"],data["party_day"],owner_id=callback.from_user.id,progress_message=callback.message,party=party,return_date=return_day,direct_only=bool(data.get("party_direct_only"))):
+                await callback.message.edit_text("Туту не вернул подтверждённые предложения на выбранные даты и состав.",reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="К оповещениям",callback_data="sublist:open")]]))
+        elif mode=="avia" and data.get("party_source")=="tutu":
             from bot.handlers.tutu import _run_tutu_search
             await callback.message.edit_text("Ищу билеты на Туту…",reply_markup=None)
             if not await _run_tutu_search(callback.message,data["party_origin"],data["party_destination"],data["party_day"],owner_id=callback.from_user.id,progress_message=callback.message,party=party):
