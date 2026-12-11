@@ -249,7 +249,7 @@ async def check_subscription(bot: Bot, sub_id: int, telegram_id: int, *, manual=
                                  and getattr(sub, "notify_enabled", True) is not False)
         should_notify = _should_notify(sub, current_price, threshold)
         if should_notify and notifications_enabled:
-            if not await notify_price_drop(bot, telegram_id, sub, current_price, cheapest):
+            if not await notify_price_drop(bot, telegram_id, sub, current_price, cheapest, direct_only=direct):
                 return "delivery_failed"
         await update_subscription_price(sub.id, current_price)
         return "ok"
