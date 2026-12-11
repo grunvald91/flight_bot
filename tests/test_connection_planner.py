@@ -294,3 +294,31 @@ async def test_connection_watch_stop_is_owner_scoped(monkeypatch):
     stop.assert_not_awaited()
     await travel.cb_mixed_stop(cb(f"mixstop:{key}"))
     stop.assert_awaited_once_with(42,key)
+
+
+@pytest.mark.parametrize("change",["carrier","stop","route"])
+def test_bus_refresh_never_substitutes_another_departure(change):
+    from bot.services.travel_checkout import choose_exact
+    dep=START+timedelta(hours=2)
+    a=bus_row(dep,dep+timedelta(hours=4),"A","B")
+    b=deepcopy(a)
+    if change=="carrier":
+        b["legs"][0]["segments"][0]["carrier"]="other"
+    elif change=="stop":
+        b["checkout_ref"]["departure_stop_id"]="33"
+        b["legs"][0]["segments"][0]["from_geo_point_id"]=33
+    else:
+        b["checkout_ref"]["departure_id"]="different"
+    assert choose_exact(a,[b],"bus",DAY) is None
+
+@pytest.mark.asyncio
+async def test_bus_without_service_number_can_refresh_only_unique_complete_identity():
+    from bot.services.travel_checkout import refresh_offer
+    dep=START+timedelta(hours=2)
+    a=bus_row(dep,dep+timedelta(hours=4),"A","B")
+    b=deepcopy(a)
+    b["checkout_ref"]["offer_hash"]="fresh"
+    client=SimpleNamespace(search_bus=AsyncMock(return_value={"offers":[b],"meta":{"has_more":False,"total_matched_exact":True}}))
+    assert await refresh_offer(client,a,"bus","A","B",DAY)==b
+    client.search_bus.return_value["meta"]["total_matched_exact"]=False
+    assert await refresh_offer(client,a,"bus","A","B",DAY) is None
