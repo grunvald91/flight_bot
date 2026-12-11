@@ -255,7 +255,7 @@ async def send_offer_actions(bot, chat_id: int, key: str, index: int, kind: str)
         return
     if kind == "discover":
         buy = f"discbuy:{key}:{index}"
-        profile = f"discbook:{key}:{index}"
+        profile = f"discsite:{key}:{index}"
     else:
         # Existing Tutu callbacks address the *price-sorted* position.
         from bot.handlers.tutu import _sort_offers
@@ -275,8 +275,8 @@ async def send_offer_actions(bot, chat_id: int, key: str, index: int, kind: str)
         "🎟 Выбранный билет. Перед оплатой проверьте цену, условия и наличие на Туту.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=(
             [[InlineKeyboardButton(text="🎟 Купить билет", callback_data=buy)]] if profile is None else [
-                [InlineKeyboardButton(text="🔗 Открыть оформление на Туту", callback_data=buy)],
-                [InlineKeyboardButton(text="👤 С моим пассажиром", callback_data=profile)],
+                [InlineKeyboardButton(text="Купить билет", style="success", callback_data=buy)],
+                [InlineKeyboardButton(text="Оформить на сайте Туту", callback_data=profile)],
             ]
         )),
     )
