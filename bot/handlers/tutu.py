@@ -202,7 +202,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     if not offers and long_key:
         rows=[[InlineKeyboardButton(text=f"Длительные пересадки ({len(long_offers)})",callback_data=f"tutulist:{long_key}:price:0")]]
         if not group and not return_date and scope["owner_id"]==scope["chat_id"]:
-            rows.append([InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{long_key}")])
+            rows.append([InlineKeyboardButton(text="Комбинированные маршруты",callback_data=f"mixfind:{long_key}")])
         text="Удобных стыковок не найдено. Есть маршруты с ожиданием более 12 часов. Откройте их отдельно."
         if len(rows)>1:
             text+=" Или проверьте комбинированную поездку."
@@ -216,7 +216,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         if not group and not return_date and not direct_only and scope["owner_id"]==scope["chat_id"]:
             key=tutu_search_cache.put({"offers":[],"meta":{**scope,"kind":"tutu","origin":origin,"destination":destination,
                 "departure_date":departure_date,"party":party,"direct_only":False}})
-            keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{key}")]])
+            keyboard=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="Комбинированные маршруты",callback_data=f"mixfind:{key}")]])
         else:
             keyboard=None
         if progress_message is not None:
@@ -1015,7 +1015,7 @@ def _append_connection_actions(keyboard,key,meta,offers):
     if (meta.get("party")=={"adults":1,"children":0,"infants":0} and not meta.get("return_date")
             and not meta.get("direct_only") and meta.get("owner_id")==meta.get("chat_id")
             and not any(_transfer_count(o)==0 for o in offers)):
-        keyboard.inline_keyboard.append([InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{key}")])
+        keyboard.inline_keyboard.append([InlineKeyboardButton(text="Комбинированные маршруты",callback_data=f"mixfind:{key}")])
 
 
 def _date_context_text(meta):
