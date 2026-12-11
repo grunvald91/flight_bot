@@ -169,10 +169,14 @@ def combine(first,second,mode1,mode2,origin,hub,destination,day1,day2):
     gap=(b[0]-a[1]).total_seconds()/60
     # Six hours after flight arrival includes an estimated airport-city
     # allowance. Five hours before flight includes check-in and transfer.
-    minimum=360 if mode1=="avia" else 300 if mode2=="avia" else 180
+    from bot.services.transfer_times import transfer_budget
+    budget=transfer_budget(hub,mode1,mode2,a[2],b[2])
+    minimum=budget["minimum"]
     if not minimum<=gap<=MAX_WAIT:
         return None
     return {"hub":hub,"wait_min":int(gap),"duration_min":int((b[1]-a[0]).total_seconds()/60),
+            "transfer_min":budget["minutes"],"transfer_source":budget["source"],
+            "minimum_wait_min":minimum,"extra_reserve_min":int(gap)-minimum,
             "price":str(price(first)+price(second)),
             "legs":[{"mode":mode1,"origin":origin,"destination":hub,"day":day1,"offer":first},
                     {"mode":mode2,"origin":hub,"destination":destination,"day":day2,"offer":second}]}
@@ -255,7 +259,7 @@ async def search_combined(client,origin,destination,day):
     def rank(r):
         first,second=(l["mode"] for l in r["legs"])
         target=450 if first=="avia" else 360 if second=="avia" else 180
-        return (Decimal(r["price"]),r["duration_min"],abs(r["wait_min"]-target))
+        return (Decimal(r["price"]),r["duration_min"],r["transfer_min"] is None,abs(r["wait_min"]-target))
     ranked=sorted(results,key=rank)
     unique=[]
     seen=set()
