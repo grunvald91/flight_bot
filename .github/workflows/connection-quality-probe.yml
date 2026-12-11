@@ -11,6 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -97,5 +98,27 @@ jobs:
                           candidates.append((wait,compact(a),compact(b)))
               print("AIR_RAIL_CANDIDATES_VIA_MOSCOW",len(candidates))
               for c in sorted(candidates,key=lambda x:x[0])[:3]: print("AIR_RAIL",json.dumps(c,ensure_ascii=False))
+          asyncio.run(main())
+          PY
+      - name: Run actual mixed-route planner against live provider
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          import asyncio
+          from datetime import date,timedelta
+          from bot.services.connection_planner import search_combined
+          from bot.services.tutu_mcp import TutuMCPClient
+          async def main():
+              client=TutuMCPClient()
+              day=(date.today()+timedelta(days=7)).isoformat()
+              routes,partial=await search_combined(client,"Сочи","Брест",day)
+              print("PLANNER_RESULT",day,"count",len(routes),"partial",partial)
+              for route in routes:
+                  print("PLANNER_ROUTE",route["hub"],route["price"],route["wait_min"],route["duration_min"])
+                  assert 300<=route["wait_min"]<=720
+                  for leg in route["legs"]:
+                      print("PLANNER_LEG",leg["mode"],leg["origin"],leg["destination"],leg["day"],
+                            leg["offer"].get("departure_at"),leg["offer"].get("arrival_at"))
           asyncio.run(main())
           PY
