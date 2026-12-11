@@ -373,7 +373,8 @@ async def test_return_search_to_card_and_restored_checkout_keep_same_offer(monke
     assert selected["row"]["booking_summary"]["to"]=="Сочи, AER"
     assert selected["row"]["booking_summary"]["return_departure_at"]==RETURN+"T10:00:00+03:00"
     kb=selected["keyboard"]
-    button=next(b for line in kb.inline_keyboard for b in line if (b.callback_data or "").startswith("tutulist:"))
+    assert not any((b.callback_data or "").startswith("tutulist:") for line in kb.inline_keyboard for b in line)
+    button=next(b for line in kb.inline_keyboard for b in line if (b.callback_data or "").startswith("tutubuychoice:"))
     key=button.callback_data.split(":")[1]
     cache.discard(key)
     saved=archive.get(key)
@@ -431,7 +432,10 @@ def test_preview_aspect_ratio_and_native_table():
     assert blocks[1]["cells"][1][1]["text"]=="10:00"
     assert blocks[1]["cells"][1][2]["text"]=="12:00"
     kb=tutu._carousel_keyboard("testkey",[offer()],0,"price")
-    assert all(b.disabled is not None for b in kb.inline_keyboard[1])
+    assert not any(b.disabled is not None for row in kb.inline_keyboard for b in row)
+    assert not any((b.callback_data or "").startswith("tutupage:") for row in kb.inline_keyboard for b in row)
+    two=tutu._carousel_keyboard("testkey",[offer(),offer()],0,"price")
+    assert two.inline_keyboard[1][0].disabled is not None and two.inline_keyboard[1][1].disabled is not None
 
 def test_native_rich_details_keep_connections_and_fare():
     from bot.services.flight_card_integration import flight_card_rich
