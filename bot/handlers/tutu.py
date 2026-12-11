@@ -171,6 +171,43 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     offers=[offer for offer in offers if matches(offer) and _matches_requested_dates(offer,departure_date,return_date)
             and (not direct_only or _transfer_count(offer)==0)]
     meta = payload.get("meta") or {}
+    from bot.services.connection_planner import flight_connection_status
+    long_offers=[]
+    normal=[]
+    for offer in offers:
+        quality=flight_connection_status(offer)
+        if quality=="long":
+            long_offers.append(offer)
+        elif quality=="ok" or (quality=="unknown" and _transfer_count(offer)==0):
+            normal.append(offer)
+    offers=normal
+    long_key=None
+    scope={"owner_id":owner_id if owner_id is not None else getattr(getattr(message,"from_user",None),"id",None),
+           "chat_id":getattr(message.chat,"id",None)}
+    if long_offers and not direct_only:
+        for i,offer in enumerate(long_offers):
+            offer["_source_index"]=i
+            try:
+                offer["booking_summary"]={**_booking_summary(offer),"search_origin":origin,"search_destination":destination}
+            except (ValueError,TypeError,KeyError,AttributeError):
+                pass
+        long_payload={"offers":long_offers,"meta":{**scope,"kind":"tutu","origin":origin,"destination":destination,
+            "departure_date":departure_date,"return_date":return_date,"party":party,"direct_only":False,"long_connections":True}}
+        long_key=tutu_search_cache.put(long_payload)
+        try:
+            discovery_archive.put(long_key,long_payload)
+        except Exception:
+            logger.warning("Long connection archive unavailable")
+    if not offers and long_key:
+        rows=[[InlineKeyboardButton(text=f"Длительные пересадки ({len(long_offers)})",callback_data=f"tutulist:{long_key}:price:0")]]
+        if not group and not return_date and scope["owner_id"]==scope["chat_id"]:
+            rows.append([InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{long_key}")])
+        text="Удобных стыковок не найдено. Есть маршруты с ожиданием более 12 часов. Откройте их отдельно или проверьте комбинированную поездку."
+        if progress_message is not None:
+            await progress_message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        else:
+            await message.answer(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        return True
     if not offers:
         note = meta.get("airport_note") or meta.get("upstream_note")
         suffix = f"\n\n{html.escape(str(note))}" if note else ""
@@ -204,7 +241,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
     scope = {"owner_id": owner_id if owner_id is not None else
              getattr(getattr(message, "from_user", None), "id", None),
              "chat_id": getattr(getattr(message, "chat", None), "id", None)}
-    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "return_date":return_date, "compare_fares": compare_url, "party":party, "direct_only":direct_only, **scope}
+    payload["meta"] = {**meta, "kind": "tutu", "origin": origin, "destination": destination, "departure_date": departure_date, "return_date":return_date, "compare_fares": compare_url, "party":party, "direct_only":direct_only, "long_key":long_key, **scope}
     if getattr(message.chat, "type", None) == "private" and scope["owner_id"] == scope["chat_id"]:
         from bot.services.city_resolver import city_resolver
         codes = [value if isinstance(value, str) and re.fullmatch(r"[A-Z]{3}", value)
@@ -227,7 +264,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
             "offers": offers,
             "booking_summaries": [offer.get("booking_summary") or _booking_summary(offer) for offer in offers],
             "meta": {"origin": origin, "destination": destination, "compare_fares": compare_url, "departure_date": departure_date,
-                     "kind": "tutu", "party":party, "return_date":return_date, "direct_only":direct_only, "nearby":payload["meta"].get("nearby", []), **scope},
+                     "kind": "tutu", "party":party, "return_date":return_date, "direct_only":direct_only, "long_key":long_key, "nearby":payload["meta"].get("nearby", []), **scope},
         })
     except Exception:
         archive_saved = False
@@ -254,6 +291,7 @@ async def _run_tutu_search(message: Message, origin: str, destination: str, depa
         text += "\n⚠️ Не удалось сохранить результат; кнопка может перестать работать после перезапуска."
     keyboard = _carousel_keyboard(search_key, ordered, 0, "stops", booking_url=booking_url,
                                   compare_fares=compare_url, nearby=_nearby_rows(payload["meta"]))
+    _append_connection_actions(keyboard,search_key,payload["meta"],offers)
     from bot.services.ticket_presentation import show_ticket
     await show_ticket(progress_message if progress_message is not None else message,
                       row=ordered[0], ctx=ctx, index=0, text=text,
@@ -367,6 +405,7 @@ async def _show_carousel_page_locked(callback,search_key,index,sort_mode,flight_
     meta = payload.get("meta") or {}
     keyboard = _carousel_keyboard(search_key, offers, index, sort_mode, booking_url=booking_url,
                                   compare_fares=bool(meta.get("compare_fares")), nearby=_nearby_rows(meta),flight_mode=flight_mode)
+    _append_connection_actions(keyboard,search_key,meta,offers)
     from bot.services.ticket_presentation import show_ticket, replace_text
     from bot.services.search_orchestrator import ticket_context
     try:
@@ -953,6 +992,16 @@ def _nearby_rows(meta):
     return sorted(result.items())
 
 
+def _append_connection_actions(keyboard,key,meta,offers):
+    long_key=meta.get("long_key")
+    if isinstance(long_key,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}",long_key):
+        keyboard.inline_keyboard.append([InlineKeyboardButton(text="Длительные пересадки",callback_data=f"tutulist:{long_key}:price:0")])
+    if (meta.get("party")=={"adults":1,"children":0,"infants":0} and not meta.get("return_date")
+            and not meta.get("direct_only") and meta.get("owner_id")==meta.get("chat_id")
+            and not any(_transfer_count(o)==0 for o in offers)):
+        keyboard.inline_keyboard.append([InlineKeyboardButton(text="Самолёт + поезд",callback_data=f"mixfind:{key}")])
+
+
 def _date_context_text(meta):
     try:
         selected = date.fromisoformat(meta["departure_date"])
@@ -963,6 +1012,8 @@ def _date_context_text(meta):
         text += "<i>Соседние даты: ориентировочные цены Aviasales за 1 взрослого; — нет данных.</i>\n"
     if meta.get("return_date"):
         text += f"<b>Обратно: {_format_date(meta['return_date'])}</b>\n"
+    if meta.get("long_connections"):
+        text += "⚠️ Длительная пересадка: ожидание более 12 часов.\n"
     return text + "\n"
 
 
@@ -1031,7 +1082,9 @@ def _tutu_list_card(key, payload, sort_mode, page):
         rows.append([InlineKeyboardButton(text=f"{format_date_short(day)} · {price}",callback_data=f"tutudate:{key}:{day}") for day,price in nearby])
     rows.append([InlineKeyboardButton(text="Изменить обратную дату" if meta.get("return_date") else "Туда и обратно",callback_data=f"tuturet:{key}:start")])
     rows.append([InlineKeyboardButton(text="Новый поиск",callback_data="menu:search")])
-    return text+"\n"+"\n".join(lines)+"\n\n<i>Цена на момент поиска; проверьте перед оплатой.</i>", InlineKeyboardMarkup(inline_keyboard=rows)
+    keyboard=InlineKeyboardMarkup(inline_keyboard=rows)
+    _append_connection_actions(keyboard,key,meta,offers)
+    return text+"\n"+"\n".join(lines)+"\n\n<i>Цена на момент поиска; проверьте перед оплатой.</i>", keyboard
 
 
 def _tutu_rich_list(payload, sort_mode, page):
