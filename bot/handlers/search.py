@@ -530,7 +530,7 @@ async def _do_search(message: Message, origin: str, destination: str, depart_dat
 
 
 @router.callback_query(F.data.startswith("fare:"))
-async def fare_card_action(callback: CallbackQuery):
+async def fare_card_action(callback: CallbackQuery, state: FSMContext = None):
     if not callback.message:
         await callback.answer("Карточка недоступна",show_alert=True)
         return
@@ -540,12 +540,12 @@ async def fare_card_action(callback: CallbackQuery):
         return
     _ACTIVE_CARDS.add(lock)
     try:
-        await _fare_card_action(callback)
+        await _fare_card_action(callback,state)
     finally:
         _ACTIVE_CARDS.discard(lock)
 
 
-async def _fare_card_action(callback: CallbackQuery):
+async def _fare_card_action(callback: CallbackQuery, state: FSMContext = None):
     parts = (callback.data or "").split(":")
     if len(parts)<3 or not _KEY.fullmatch(parts[1]) or not callback.message:
         await callback.answer("Неверная карточка",show_alert=True)
@@ -578,8 +578,14 @@ async def _fare_card_action(callback: CallbackQuery):
         # Indicative fares are not exact Tutu offers; open a fresh route/date
         # search, not an automatically substituted flight or checkout link.
         await callback.message.answer("Проверим актуальные рейсы на эту дату в Туту. Цена и рейс из Aviasales не гарантированы.")
-        await _do_search(callback.message,meta["origin"],meta["destination"],day,
-            owner_id=callback.from_user.id,replace=False,prefer_tutu=True)
+        if state is not None and callback.message.chat.type=="private" and callback.message.chat.id==callback.from_user.id:
+            from bot.handlers.travel import start_party_search
+            await state.clear()
+            await start_party_search(callback.message,state,"avia",meta["origin"],meta["destination"],day,
+                                     callback.from_user.id)
+        else:
+            await _do_search(callback.message,meta["origin"],meta["destination"],day,
+                owner_id=callback.from_user.id,replace=False,prefer_tutu=True)
         return
     if action=="buy" and len(args)==1:
         if not args[0].isascii() or not args[0].isdigit() or len(args[0])>5:
