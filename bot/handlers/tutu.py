@@ -558,12 +558,12 @@ def _carousel_keyboard(
     next_cb = f"tutupage:{search_key}:{index + 1}:{sort_mode}" if index + 1 < len(offers) else "tutunoop"
     if len(offers)>1:
         rows.append([
-        InlineKeyboardButton(text="◀", **({"disabled":DisabledButton()} if previous_cb=="tutunoop" else {"callback_data":previous_cb})),
-        InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", disabled=DisabledButton()),
-        InlineKeyboardButton(text="▶", **({"disabled":DisabledButton()} if next_cb=="tutunoop" else {"callback_data":next_cb})),
-    ])
+            InlineKeyboardButton(text="◀", **({"disabled":DisabledButton()} if previous_cb=="tutunoop" else {"callback_data":previous_cb})),
+            InlineKeyboardButton(text=f"{index + 1}/{len(offers)}", disabled=DisabledButton()),
+            InlineKeyboardButton(text="▶", **({"disabled":DisabledButton()} if next_cb=="tutunoop" else {"callback_data":next_cb})),
+        ])
 
-    if booking_url:
+    if booking_url and checkout_ref:
         refresh=InlineKeyboardButton(text="🔄" if len(offers)>1 else "Обновить оформление", callback_data=f"tutunew:{search_key}:{index}:{sort_mode}")
         if len(offers)>1:
             rows[-1].append(refresh)
@@ -573,9 +573,9 @@ def _carousel_keyboard(
     offer_token = str(source_index) if type(source_index) is int and source_index >= 0 else str(offer.get("offer_id") or "")[:12]
     if len(offers)>1:
         rows.append([InlineKeyboardButton(
-        text=label, style="primary" if sort_mode==sort else None,
-        callback_data=f"tutusort:{search_key}:{offer_token}:{sort}",
-    ) for sort,label in (("price","Цена"),("time","Время"),("stops","Пересадки"))])
+            text=label, style="primary" if sort_mode==sort else None,
+            callback_data=f"tutusort:{search_key}:{offer_token}:{sort}",
+        ) for sort,label in (("price","Цена"),("time","Время"),("stops","Пересадки"))])
 
     legs=offer.get("legs") or []
     if isinstance(legs,list) and all(isinstance(leg,dict) and isinstance(leg.get("segments"),list) for leg in legs):
