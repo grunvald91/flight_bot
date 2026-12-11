@@ -1,6 +1,7 @@
 import html
 import logging
 import re
+from datetime import date
 
 from aiogram import Router, F
 from aiogram.filters import Command
@@ -55,6 +56,7 @@ def _is_one_way_route(entry) -> bool:
 
 
 @router.callback_query(F.data.startswith("history:repeat:"))
+@router.callback_query(F.data.startswith("history:dated:"))
 async def cb_history_repeat(callback: CallbackQuery, state: FSMContext):
     if not callback.message or callback.message.chat.type != "private" or callback.message.chat.id != callback.from_user.id:
         await callback.answer("Личная история доступна только в личном чате.", show_alert=True)
@@ -71,6 +73,17 @@ async def cb_history_repeat(callback: CallbackQuery, state: FSMContext):
         return
     if entry is None or not _is_one_way_route(entry):
         await callback.answer("Запись недоступна.", show_alert=True)
+        return
+    if (callback.data or "").startswith("history:dated:"):
+        departure=getattr(entry,"depart_date",None)
+        if not isinstance(departure,date) or departure<date.today():
+            await callback.answer("Дата поездки прошла. Выберите новую дату.",show_alert=True)
+            return
+        from bot.handlers.travel import start_party_search
+        await state.clear()
+        await callback.answer()
+        await start_party_search(callback.message,state,"avia",entry.origin,entry.destination,
+                                 departure.isoformat(),callback.from_user.id,edit=True)
         return
     from bot.handlers.search import open_route_calendar
     await state.clear()
@@ -103,6 +116,9 @@ def _history_card(entries, page: int, has_next: bool):
         row = [repeat]
         if len(buttons) > 1:
             row.extend(button.model_copy(update={"text": f"{index}. " + ("⭐" if i == 0 else "🔔")}) for i, button in enumerate(buttons[1]))
+        if _is_one_way_route(entry) and isinstance(entry.depart_date,date) and entry.depart_date>=date.today():
+            rows.append([InlineKeyboardButton(text=f"{index}. На {entry.depart_date:%d.%m} — найти билеты",
+                callback_data=f"history:dated:{entry.id}")])
         rows.append(row)
     if not entries:
         lines.append("История поиска пуста." if page == 0 else "На этой странице больше нет записей.")
