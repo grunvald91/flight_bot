@@ -32,9 +32,10 @@ def test_filters_and_detail():
     assert "Пересадки неизвестны" not in text
     text,kb=search._detail_card("abcdefghij",payload,3,"a","p",0)
     assert "2 300 ₽" in text
-    assert len(kb.inline_keyboard)==3
+    assert len(kb.inline_keyboard)==4
     assert kb.inline_keyboard[0][0].style=="success"
-    assert kb.inline_keyboard[1][0].callback_data==f"watch:AER:MOW:{DAY}:"
+    assert kb.inline_keyboard[0][0].callback_data=="fare:abcdefghij:tutu:3"
+    assert kb.inline_keyboard[2][0].callback_data==f"watch:AER:MOW:{DAY}:"
     assert kb.inline_keyboard[-1][0].callback_data=="fare:abcdefghij:l:a:p:0"
 
 def test_archive_restart_safe(tmp_path):
@@ -105,13 +106,14 @@ async def test_archive_keeps_provider_link_for_selected_flight(tmp_path,monkeypa
     archive=DiscoveryArchive(tmp_path/"fares.sqlite3")
     archive.put_fares("abcdefghij",payload)
     text,kb=search._detail_card("abcdefghij",archive.get("abcdefghij"),0,"a","p",0)
-    assert kb.inline_keyboard[0][0].callback_data=="fare:abcdefghij:buy:0"
+    assert kb.inline_keyboard[0][0].callback_data=="fare:abcdefghij:tutu:0"
+    assert kb.inline_keyboard[1][0].callback_data=="fare:abcdefghij:buy:0"
     monkeypatch.setattr(search,"_load_result",lambda key:archive.get(key))
     from bot.services import purchase_followup
     schedule=AsyncMock()
     monkeypatch.setattr(purchase_followup,"safe_schedule",schedule)
     message=SimpleNamespace(chat=SimpleNamespace(id=42,type="private"),reply_markup=kb,answer=AsyncMock())
-    cb=SimpleNamespace(data=kb.inline_keyboard[0][0].callback_data,from_user=SimpleNamespace(id=42),message=message,answer=AsyncMock())
+    cb=SimpleNamespace(data=kb.inline_keyboard[1][0].callback_data,from_user=SimpleNamespace(id=42),message=message,answer=AsyncMock())
     await search.fare_card_action(cb)
     link=message.answer.await_args.kwargs["reply_markup"].inline_keyboard[0][0].url
     assert "flight=DP123" in link
@@ -123,8 +125,9 @@ async def test_archive_keeps_provider_link_for_selected_flight(tmp_path,monkeypa
     schedule.assert_awaited_once()
     payload["options"][0]["link"]="//malicious.example"
     text,kb=search._detail_card("abcdefghij",payload,0,"a","p",0)
-    assert kb.inline_keyboard[0][0].url.startswith("https://www.aviasales.ru/")
-    assert kb.inline_keyboard[0][0].text=="Проверить рейсы на Aviasales"
+    assert kb.inline_keyboard[0][0].callback_data=="fare:abcdefghij:tutu:0"
+    assert kb.inline_keyboard[1][0].url.startswith("https://www.aviasales.ru/")
+    assert kb.inline_keyboard[1][0].text=="Проверить рейсы на Aviasales"
 
 
 @pytest.mark.asyncio
@@ -154,17 +157,21 @@ async def test_calendar_search_reuses_message(monkeypatch):
 async def test_concurrent_card_callback_does_not_duplicate_search(monkeypatch):
     import asyncio
     started,release=asyncio.Event(),asyncio.Event()
-    async def hold(callback):
+    async def hold(callback,state=None):
         started.set()
         await release.wait()
     monkeypatch.setattr(search,"_fare_card_action",hold)
     callback=SimpleNamespace(message=SimpleNamespace(chat=SimpleNamespace(id=42),message_id=123),answer=AsyncMock())
     task=asyncio.create_task(search.fare_card_action(callback))
-    await started.wait()
-    await search.fare_card_action(callback)
-    callback.answer.assert_awaited_once()
-    release.set()
-    await task
+    try:
+        # Surface an early task exception instead of waiting indefinitely
+        # for a signal from a callback that never started.
+        await asyncio.wait_for(started.wait(),timeout=3)
+        await asyncio.wait_for(search.fare_card_action(callback),timeout=3)
+        callback.answer.assert_awaited_once()
+    finally:
+        release.set()
+        await asyncio.wait_for(task,timeout=3)
     assert not search._ACTIVE_CARDS
 
 
@@ -311,8 +318,9 @@ async def test_history_pages_are_compact_and_keep_repeat_buttons(monkeypatch):
     load.assert_awaited_once_with(42,limit=6,offset=0)
     message.answer.assert_awaited_once()
     rows=message.answer.call_args.kwargs["reply_markup"].inline_keyboard
-    assert len(rows)==8
-    assert [row[0].callback_data for row in rows[:5]]==[f"history:repeat:{i}" for i in range(1,6)]
+    assert len(rows)==13
+    assert [row[0].callback_data for row in rows[:10:2]]==[f"history:dated:{i}" for i in range(1,6)]
+    assert [row[0].callback_data for row in rows[1:10:2]]==[f"history:repeat:{i}" for i in range(1,6)]
     callback=SimpleNamespace(data="history:page:1",message=message,from_user=SimpleNamespace(id=99),answer=AsyncMock())
     state=SimpleNamespace(clear=AsyncMock())
     await history.cb_history_page(callback,state)

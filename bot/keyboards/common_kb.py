@@ -45,7 +45,7 @@ def favorites_keyboard(origin: str, destination: str) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="Искать билеты",
-                    switch_inline_query_current_chat=f"{origin}-{destination}",
+                    callback_data=f"favsearch:{origin}:{destination}",
                 ),
             ],
             [
