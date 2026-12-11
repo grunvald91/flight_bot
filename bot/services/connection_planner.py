@@ -118,11 +118,20 @@ def single_leg(row,mode,day):
         return None
     if ref.get("return_departure_at") or ref.get("is_round_trip") or ref.get("checkout_parts") or ref.get("is_multi_pnr"):
         return None
+    from bot.services.travel_checkout import mode_of, MODES
+    declared=mode_of(row)
+    ref_mode=ref.get("transport") or ref.get("product_type")
+    if (declared and declared!=mode) or (ref_mode and MODES.get(ref_mode)!=mode):
+        return None
     s=segs[0]
+    if not (s.get("voyage_no") or s.get("flight_number") or s.get("train_number")):
+        return None
     dep,arr=stamp(s.get("departure_at")),stamp(s.get("arrival_at"))
     if not dep or not arr or arr<=dep or dep.date().isoformat()!=day or dep<=datetime.now(dep.tzinfo):
         return None
     if stamp(ref.get("departure_at"))!=dep or not s.get("from") or not s.get("to"):
+        return None
+    if any(row.get(k) and stamp(row[k])!=v for k,v in (("departure_at",dep),("arrival_at",arr))):
         return None
     if mode=="avia":
         counts=tuple(ref.get(k,d) for k,d in (("passengers_full",1),("passengers_child",0),("passengers_infant",0)))
@@ -156,7 +165,9 @@ def combine(first,second,mode1,mode2,origin,hub,destination,day1,day2):
 
 def _hub_matches(payload,side,hub_id):
     place=(payload.get("meta") or {}).get(side)
-    return isinstance(place,dict) and str(place.get("geo_id"))==hub_id
+    other=(payload.get("meta") or {}).get("to" if side=="from" else "from")
+    return (isinstance(place,dict) and str(place.get("geo_id"))==hub_id
+            and (not isinstance(other,dict) or str(other.get("geo_id"))!=hub_id))
 
 
 def _norm(s):
