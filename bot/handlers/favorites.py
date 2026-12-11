@@ -1,7 +1,9 @@
 import logging
+import re
 
 from aiogram import Router, F
 from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
 
 from bot.services.city_resolver import city_resolver
@@ -42,6 +44,35 @@ async def cb_add_favorite(callback: CallbackQuery):
         await callback.answer(f"Добавлено в избранное: {origin_name} -> {dest_name}")
     else:
         await callback.answer("Уже в избранном")
+
+
+@router.callback_query(F.data.startswith("favsearch:"))
+async def cb_search_favorite(callback: CallbackQuery, state: FSMContext):
+    message=callback.message
+    parts=(callback.data or "").split(":")
+    if (not message or message.chat.type!="private" or message.chat.id!=callback.from_user.id
+            or len(parts)!=3 or not all(re.fullmatch(r"[A-Z]{3}",v) for v in parts[1:])
+            or parts[1]==parts[2]):
+        await callback.answer("Маршрут недоступен. Откройте избранное в личном чате.",show_alert=True)
+        return
+    origin,destination=parts[1:]
+    markup=getattr(message,"reply_markup",None)
+    if markup and not any(b.callback_data==callback.data for row in markup.inline_keyboard for b in row):
+        await callback.answer("Карточка устарела. Откройте избранное.",show_alert=True)
+        return
+    try:
+        favorites=await get_favorites(callback.from_user.id)
+    except Exception:
+        logger.warning("Could not verify favorite route")
+        await callback.answer("Не удалось открыть избранное. Попробуйте позже.",show_alert=True)
+        return
+    if not any((f.origin,f.destination)==(origin,destination) for f in favorites):
+        await callback.answer("Маршрут удалён из избранного.",show_alert=True)
+        return
+    from bot.handlers.search import open_route_calendar
+    await state.clear()
+    await callback.answer()
+    await open_route_calendar(message,state,origin,destination)
 
 
 @router.callback_query(F.data.startswith("delfav:"))
@@ -87,7 +118,7 @@ async def _send_favorites(bot, telegram_id: int):
         dest_name = city_resolver.get_city_name(fav.destination)
 
         # Получаем актуальную цену из API с датой и временем
-        price_info = "цена неизвестна"
+        price_info = "ориентировочная цена неизвестна"
         try:
             tickets = await aviasales_api.search_prices_for_dates(
                 origin=fav.origin,
@@ -122,7 +153,7 @@ async def _send_favorites(bot, telegram_id: int):
                     if time_str:
                         parts.append(time_str)
                     parts.append(tr_text)
-                    price_info = " | ".join(parts)
+                    price_info = "Ориентир: " + " | ".join(parts)
         except Exception as e:
             logger.error("Error fetching price for favorite %s-%s: %s", fav.origin, fav.destination, e)
 
