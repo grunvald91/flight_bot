@@ -96,7 +96,7 @@ def subscription_keyboard(
         buttons.append([
             InlineKeyboardButton(
                 text="🔍 Искать билеты",
-                switch_inline_query_current_chat=f"{origin}-{destination}",
+                callback_data=f"subsearch:{sub_id}",
             ),
         ])
 
