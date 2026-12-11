@@ -122,3 +122,33 @@ jobs:
                             leg["offer"].get("departure_at"),leg["offer"].get("arrival_at"))
           asyncio.run(main())
           PY
+      - name: Confirm additional hub identities and bus reference schema
+        run: |
+          python - <<'PY'
+          import asyncio,json
+          from datetime import date,timedelta
+          from mcp import ClientSession
+          from mcp.client.streamable_http import streamable_http_client
+          async def probe(tool,src,dst):
+              try:
+                  async with asyncio.timeout(35):
+                      async with streamable_http_client("https://mcp.tutu.ru/mcp") as (read,write,_):
+                          async with ClientSession(read,write) as session:
+                              await session.initialize()
+                              response=await session.call_tool(tool,dict(origin=src,destination=dst,departure_date=(date.today()+timedelta(days=7)).isoformat(),page_size=2))
+                  if response.isError: raise ValueError("tool error")
+                  raw=response.structuredContent or json.loads(next(c.text for c in response.content if getattr(c,"text",None)))
+                  raw=raw.get("result",raw)
+                  if isinstance(raw,str): raw=json.loads(raw)
+                  print("HUB",tool,src,dst,json.dumps({k:(raw.get("meta") or {}).get(k) for k in ("from","to","pricing")},ensure_ascii=False))
+                  for item in (raw.get("offers") or [])[:1]:
+                      print("HUB_OFFER",tool,src,dst,json.dumps({k:item.get(k) for k in ("price","legs","departure_at","arrival_at","carriers")},ensure_ascii=False)[:5000])
+                      print("REF_FIELDS",tool,list(item.get("checkout_ref") or {}))
+              except Exception as exc:
+                  print("HUB_UNAVAILABLE",tool,src,dst,type(exc).__name__)
+          async def main():
+              await asyncio.gather(probe("search_avia","Сочи","Казань"),probe("search_rail","Казань","Москва"),
+                  probe("search_avia","Сочи","Санкт-Петербург"),probe("search_rail","Санкт-Петербург","Москва"),
+                  probe("search_bus","Москва","Тула"),probe("search_bus","Минск","Брест"))
+          asyncio.run(main())
+          PY
