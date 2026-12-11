@@ -327,6 +327,9 @@ async def _run_compare(
 
     variants = _merge_variants(payloads)
     if not variants:
+        if getattr(message.chat,"type",None)!="private" or message.chat.id!=owner_id:
+            await status.edit_text("На эту дату варианты транспорта не найдены.")
+            return
         key=tutu_search_cache.put({"meta":{"kind":"multitransport","owner_id":owner_id,"chat_id":message.chat.id,
             "origin":origin,"destination":destination,"departure_date":departure_date},"offers":[]})
         await status.edit_text("На эту дату варианты транспорта не найдены. Можно проверить комбинированную поездку.",
@@ -547,6 +550,8 @@ async def open_selected_travel_offer(callback, original, mode, route, *, use_pro
     if mode == "avia" and use_profile and _private_callback(callback):
         from bot.handlers.tutu import _direct_booking_url, _supports_saved_checkout
         if _supports_saved_checkout(fresh):
+            from bot.handlers.tutu import _booking_summary
+            fresh={**fresh,"booking_summary":{**_booking_summary(fresh),"search_origin":route["origin"],"search_destination":route["destination"]}}
             url = await _direct_booking_url(fresh, callback.from_user.id, message.chat)
             if url:
                 from aiogram.types import WebAppInfo
@@ -580,7 +585,8 @@ _active_mixed=set()
 
 
 def _mixed_scope(callback,key,kinds):
-    if not _private_callback(callback):
+    import re
+    if not _private_callback(callback) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",key):
         return None
     from bot.services.discovery_archive import discovery_archive
     try:
@@ -679,7 +685,7 @@ async def cb_mixed_find(callback: CallbackQuery):
 def _mixed_route(callback):
     parts=(callback.data or "").split(":")
     data=_mixed_scope(callback,parts[1],{"mixed"}) if len(parts) in (3,4) else None
-    if not data or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["routes"]):
+    if not data or not isinstance(data.get("routes"),list) or not parts[2].isascii() or not parts[2].isdigit() or len(parts[2])!=1 or int(parts[2])>=len(data["routes"]):
         return None,None,None
     return data,data["routes"][int(parts[2])],parts
 
