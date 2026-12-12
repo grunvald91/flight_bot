@@ -651,10 +651,12 @@ def _mixed_text(route):
         lines.append("Из запаса нужно учесть багаж, ожидание транспорта, посадку и возможные задержки.")
     else:
         lines.append("Время дороги неизвестно. Уточните маршрут и время до следующего рейса.")
-    if navigation:
+    if navigation and navigation.get("url"):
         lines.append(f'<a href="{html.escape(navigation["url"],quote=True)}">{navigation["label"]}</a>')
     if route["hub"] in ("Москва","Санкт-Петербург","Минск","Казань"):
-        lines.append('<a href="https://yandex.ru/support2/m-metro/ru/">Яндекс Метро · скачать приложение</a>')
+        lines.append('Яндекс Метро: <a href="https://play.google.com/store/apps/details?id=ru.yandex.metro">Android</a> · '
+                     '<a href="https://www.rustore.ru/catalog/app/ru.yandex.metro">RuStore</a> · '
+                     '<a href="https://apps.apple.com/ru/app/id392589075">iOS</a>')
     return (f"<b>{title}</b>\n"
             +_mixed_leg_text(route["legs"][0])
             +f"\n\n<b>⏱ {html.escape(hub_heading(route['hub']))} — {_duration(wait)}</b>\n"
