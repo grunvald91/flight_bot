@@ -234,8 +234,10 @@ def test_specific_transfer_increases_required_wait(wait,accepted):
         assert route["minimum_wait_min"]==367
         assert route["extra_reserve_min"]==0
         text=travel._mixed_text(route)
-        assert "справочный маршрут" in text
-        assert "без ожидания" in text
+        assert "справочное время" in text
+        assert "Запас времени с учётом дороги: ≈ 5 ч" in text
+        assert "Минимум по правилам бота" not in text
+        assert "ожидание транспорта" in text
         assert route["transfer_source"] in text
 
 def test_missing_transfer_eta_explicit_in_card():
@@ -244,7 +246,8 @@ def test_missing_transfer_eta_explicit_in_card():
     assert route["transfer_min"] is None
     assert route["minimum_wait_min"]==420
     assert route["extra_reserve_min"]==30
-    assert "Время переезда не подтверждено" in travel._mixed_text(route)
+    assert "Время дороги неизвестно" in travel._mixed_text(route)
+    assert "Запас времени с учётом дороги" not in travel._mixed_text(route)
 
 
 @pytest.mark.parametrize("m1,m2,a,b,minimum",[
@@ -330,3 +333,78 @@ def test_long_flights_not_recommended_in_trip_planner():
     assert travel._uncomfortable_avia(long)
     assert not travel._uncomfortable_avia(short)
     assert travel._priced_variants({"variants":[long,short]})==[short]
+
+
+@pytest.mark.parametrize("hub,expected",[
+    ("Москва","Пересадка в Москве"),("Минск","Пересадка в Минске"),
+    ("Санкт-Петербург","Пересадка в Санкт-Петербурге"),("Казань","Пересадка в Казани"),
+    ("Другой город","Пересадка: Другой город"),
+])
+def test_transfer_heading(hub,expected):
+    from bot.services.transfer_times import hub_heading
+    assert hub_heading(hub)==expected
+
+
+def svo_b_route():
+    a,b,modes,day2=legs(377)
+    a["legs"][0]["segments"][0]["to"]="Москва — Шереметьево (SVO), терм. B"
+    b["legs"][0]["segments"][0]["from"]="Москва — Белорусский вокзал (2000006)"
+    return combine(a,b,*modes,"A","Москва","B",DAY,day2)
+
+
+def test_card_actual_spare_time_and_prefilled_public_transport_route():
+    from urllib.parse import urlparse,parse_qs
+    from bot.services.transfer_times import transfer_navigation
+    route=svo_b_route()
+    assert route["minimum_wait_min"]==360
+    assert route["extra_reserve_min"]==17
+    nav=transfer_navigation(route)
+    assert nav["full_route"]
+    assert nav["from"]=="Шереметьево, терминал B"
+    assert nav["to"]=="Белорусский вокзал"
+    url=urlparse(nav["url"])
+    assert url.scheme=="https" and url.netloc=="yandex.ru"
+    assert parse_qs(url.query)=={"mode":["routes"],"rtext":["55.9816621,37.4130607~55.776882,37.581352"],"rtt":["mt"]}
+    card=travel._mixed_text(route)
+    assert "Пересадка в Москве — 6 ч 17 мин" in card
+    assert "Дорога: ≈ 51 мин" in card
+    assert "Запас времени с учётом дороги: ≈ 5 ч 26 мин" in card
+    assert "2000006" not in card
+    assert "Минимум по правилам бота" not in card
+    assert "Рекомендуемое время пересадки" not in card
+    assert "Переезд" not in card
+    assert "Как добраться · Яндекс Карты" in card
+    assert "ru.yandex.metro" in card
+    assert "id392589075" in card
+
+
+@pytest.mark.parametrize("terminal",["",", терм. X"])
+def test_unknown_svo_terminal_never_guesses_coordinates(terminal):
+    from urllib.parse import urlparse,parse_qs
+    from bot.services.transfer_times import transfer_navigation
+    route=svo_b_route()
+    route["legs"][0]["offer"]["legs"][0]["segments"][0]["to"]="Москва (SVO)"+terminal
+    nav=transfer_navigation(route)
+    assert not nav["full_route"]
+    assert nav["label"]=="Следующий пункт на Яндекс Картах"
+    assert parse_qs(urlparse(nav["url"]).query)=={"text":["Москва, Белорусский вокзал"]}
+
+
+def test_unknown_destination_uses_no_misleading_navigation_link():
+    from bot.services.transfer_times import transfer_navigation
+    a,b,modes,day2=legs(450)
+    route=combine(a,b,*modes,"A","Москва","B",DAY,day2)
+    assert transfer_navigation(route)["url"] is None
+
+
+def test_transfer_card_structured_names_are_escaped():
+    from bot.services.transfer_times import transfer_navigation
+    route=svo_b_route()
+    route["legs"][1]["offer"]["legs"][0]["segments"][0]["from"]={"name":"Москва — <Вокзал & зал> (12345)"}
+    nav=transfer_navigation(route)
+    assert not nav["full_route"]
+    assert nav["to"]=="<Вокзал & зал>"
+    card=travel._mixed_text(route)
+    assert "&lt;Вокзал &amp; зал&gt;" in card
+    assert "<Вокзал" not in card and "12345" not in card
+    assert "text=" in nav["url"] and "%3C" in nav["url"]
