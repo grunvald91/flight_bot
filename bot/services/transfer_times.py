@@ -91,3 +91,88 @@ def transfer_budget(hub,mode1,mode2,arrival_segment,departure_segment):
                 "source":source,"kind":"reference"}
     # No exact transfer estimate: reserve an extra hour and disclose the gap.
     return {"minutes":None,"minimum":base+60,"source":None,"kind":"unverified"}
+
+
+# Public transport nodes, not airfield/runway centroids. Only use a known
+# terminal when the provider actually specifies it. Coordinates are reference
+# map points (not guaranteed entrances). Sources are kept beside the data.
+# https://www.ozon.ru/travel/airports/sheremetyevo-svo/
+# https://commons.wikimedia.org/wiki/File:Sheremetyevo_Airport_Terminal_B,_2024_02.jpg
+# https://parking.svo.su/ru/parking/mnogourovnevyj-parking-p2-terminala-d
+# https://experience.tripster.ru/sights/244950-belorusskij-vokzal/
+# https://en.wikipedia.org/wiki/Moscow_Kazansky_railway_station
+# https://en.wikipedia.org/wiki/Moscow_Leningradsky_railway_station
+# https://en.wikipedia.org/wiki/Moscow_Kursky_railway_station
+# https://busget.ru/minsk-by/300e-nacionalnyj-aeroport-minsk-avtovokzal-centralnyj
+_MAP_POINTS = {
+    ("Москва","avia","SVO:B"): "55.981000,37.415000",
+    ("Москва","avia","SVO:C"): "55.981317,37.410052",
+    ("Москва","avia","SVO:D"): "55.961341,37.409134",
+    ("Москва","railway","белорусский вокзал"): "55.776618,37.581496",
+    ("Москва","railway","казанский вокзал"): "55.773333,37.656389",
+    ("Москва","railway","ленинградский вокзал"): "55.776111,37.655278",
+    ("Москва","railway","курский вокзал"): "55.757500,37.660556",
+    ("Минск","avia","MSQ"): "53.8898,28.0321",
+    ("Минск","bus","автовокзал центральный"): "53.8906,27.5547",
+}
+_AIRPORT_NAMES={"SVO":"Шереметьево","DME":"Домодедово","VKO":"Внуково","ZIA":"Жуковский",
+                "MSQ":"Национальный аэропорт Минск","LED":"Пулково","KZN":"Аэропорт Казани"}
+_CITY_FOR_AIRPORT={"SVO":"Москва","DME":"Москва","VKO":"Москва","ZIA":"Москва",
+                   "MSQ":"Минск","LED":"Санкт-Петербург","KZN":"Казань"}
+_HUB_CASE={"Москва":"Москве","Минск":"Минске","Санкт-Петербург":"Санкт-Петербурге","Казань":"Казани"}
+
+
+def hub_heading(hub):
+    return "Пересадка в "+_HUB_CASE[hub] if hub in _HUB_CASE else "Пересадка: "+str(hub)
+
+
+def place_label(value):
+    """Readable public label; strip only trailing numeric provider IDs."""
+    if isinstance(value,dict):
+        value=value.get("name") or value.get("station_name") or value.get("code") or value.get("iata")
+    if not isinstance(value,str):
+        return ""
+    return re.sub(r"\s*\(\d+\)$","", " ".join(value.split())).strip()[:180]
+
+
+def _transfer_node(hub,mode,segment,side):
+    raw=place_label(segment.get(side))
+    if mode=="avia":
+        code=_airport(segment,side)
+        if code and _CITY_FOR_AIRPORT.get(code)==hub:
+            terminal_match=re.search(r"(?:терм\.?|терминал|terminal)\s*([A-ZА-Я0-9]{1,3})(?![A-ZА-Я0-9])",raw,re.I)
+            terminal=terminal_match.group(1).upper().translate(str.maketrans("АВСЕ","ABCE")) if terminal_match else ""
+            label=_AIRPORT_NAMES[code]+(f", терминал {terminal}" if terminal else "")
+            key=code+":"+terminal if code=="SVO" and terminal else code
+            return label,_MAP_POINTS.get((hub,mode,key))
+    name=re.sub(r"^"+re.escape(str(hub))+r"\s*[—–-]\s*","",raw,flags=re.I)
+    key=_label(name).replace("«","").replace("»","").replace('"',"")
+    if hub=="Москва" and mode in ("railway","bus"):
+        key=_moscow_terminal(segment,mode,side)
+    return name or raw,_MAP_POINTS.get((hub,mode,key))
+
+
+def transfer_navigation(route):
+    """Return labels and a public HTTPS link. No geocoder/API calls or PII.
+    A full route is only prefilled when both map points are known.
+    Otherwise link to the named next terminal, not a purported full route.
+    """
+    from urllib.parse import urlencode
+    from bot.services.connection_planner import segments
+    first,second=route["legs"]
+    a,b=segments(first["offer"]),segments(second["offer"])
+    if len(a)!=1 or len(b)!=1:
+        return None
+    hub=route["hub"]
+    left,origin=_transfer_node(hub,first["mode"],a[0],"to")
+    right,destination=_transfer_node(hub,second["mode"],b[0],"from")
+    if not left or not right:
+        return None
+    if origin and destination:
+        link="https://yandex.ru/maps/?"+urlencode({"mode":"routes","rtext":origin+"~"+destination,"rtt":"mt"})
+        label="Как добраться · Яндекс Карты"
+    else:
+        # Keep search explicit rather than using a wrong airport/station pin.
+        link="https://yandex.ru/maps/?"+urlencode({"text":str(hub)+", "+right})
+        label="Следующий пункт на Яндекс Картах"
+    return {"from":left,"to":right,"url":link,"label":label,"full_route":bool(origin and destination)}
