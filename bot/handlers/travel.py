@@ -626,32 +626,42 @@ def _mixed_leg_text(leg):
     if details is None:
         raise ValueError("Invalid leg")
     dep,arr,seg=details
+    from bot.services.transfer_times import place_label
     name={"avia":"Самолёт","railway":"Поезд","bus":"Автобус"}[leg["mode"]]
     number=seg.get("voyage_no") or seg.get("train_number") or seg.get("carrier") or ""
     return (f"<b>{name} {html.escape(str(number))}</b> · от {_money(float(price(leg['offer'])))}\n"
-            f"{html.escape(str(seg['from']))} → {html.escape(str(seg['to']))}\n"
+            f"{html.escape(place_label(seg['from']) or 'Пункт отправления')} → {html.escape(place_label(seg['to']) or 'Пункт прибытия')}\n"
             f"{dep:%d.%m %H:%M} → {arr:%d.%m %H:%M}")
 
 
 def _mixed_text(route):
+    from bot.services.transfer_times import hub_heading,transfer_navigation
     names={"avia":"Самолёт","railway":"Поезд","bus":"Автобус"}
     title=" + ".join(names[l["mode"]] for l in route["legs"])
     transfer=route.get("transfer_min")
-    minimum=route.get("minimum_wait_min")
-    if type(transfer) is int and route.get("transfer_source"):
-        detail=(f'Переезд: около {_duration(transfer)} '
-                f'(<a href="{html.escape(route["transfer_source"],quote=True)}">справочный маршрут</a>, без ожидания и проверки расписания).')
+    wait=route["wait_min"]
+    navigation=transfer_navigation(route)
+    lines=[]
+    if navigation:
+        lines.append(f"{html.escape(navigation['from'])} → {html.escape(navigation['to'])}")
+    if type(transfer) is int and 0<=transfer<=wait and route.get("transfer_source"):
+        lines.append(f'Дорога: ≈ {_duration(transfer)} '
+                     f'(<a href="{html.escape(route["transfer_source"],quote=True)}">справочное время</a>)')
+        lines.append(f"Запас времени с учётом дороги: ≈ {_duration(wait-transfer)}")
+        lines.append("Из запаса нужно учесть багаж, ожидание транспорта, посадку и возможные задержки.")
     else:
-        detail="Время переезда не подтверждено; заложен увеличенный резерв."
-    if type(minimum) is int:
-        detail+=f"\nМинимум по правилам бота: {_duration(minimum)}. Сверх него: {_duration(max(0,route['wait_min']-minimum))}."
+        lines.append("Время дороги неизвестно. Уточните маршрут и время до следующего рейса.")
+    if navigation:
+        lines.append(f'<a href="{html.escape(navigation["url"],quote=True)}">{navigation["label"]}</a>')
+    if route["hub"] in ("Москва","Санкт-Петербург","Минск","Казань"):
+        lines.append('<a href="https://yandex.ru/support2/m-metro/ru/">Яндекс Метро · скачать приложение</a>')
     return (f"<b>{title}</b>\n"
             +_mixed_leg_text(route["legs"][0])
-            +f"\n\n⏱ Пересадка в {html.escape(route['hub'])}: {_duration(route['wait_min'])}\n"
-            +detail+"\n\n"
+            +f"\n\n<b>⏱ {html.escape(hub_heading(route['hub']))} — {_duration(wait)}</b>\n"
+            +"\n".join(lines)+"\n\n"
             +_mixed_leg_text(route["legs"][1])
             +f"\n\n<b>Билеты от {_money(float(route['price']))} · в пути {_duration(route['duration_min'])}</b>\n"
-            +"Два отдельных билета. Переезд не включён в цену. Стыковка не гарантирована; проверьте время переезда, регистрацию и риск задержки.")
+            +"Два отдельных билета. Дорога между рейсами в цену не входит. Стыковка не гарантирована.")
 
 
 @router.callback_query(F.data.startswith("mixfind:"))
@@ -712,7 +722,7 @@ async def cb_mixed_route(callback: CallbackQuery):
         await callback.answer("Маршрут устарел.",show_alert=True)
         return
     await callback.answer()
-    await callback.message.answer(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+    await callback.message.answer(text,disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
         InlineKeyboardButton(text="Проверить оба билета",style="success",callback_data=f"mixcheck:{parts[1]}:{parts[2]}")]]))
 
 
@@ -754,8 +764,8 @@ async def cb_mixed_check(callback: CallbackQuery):
             rows.append([InlineKeyboardButton(text="Оба билета куплены — следить",callback_data=f"mixwatch:{key}:0")])
             monitor_note="\nПосле покупки обоих билетов включите контроль пересадки."
         await callback.message.answer(("Цена изменилась. Сверьте новые суммы.\n\n" if changed else "")
-            +_mixed_text(checked)+"\n\nОформите билеты отдельно по порядку. Перед каждым оформлением будет ещё одна проверка. Нажатие не означает покупку обоих билетов."+monitor_note,
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+            +_mixed_text(checked)+"\n\nОформите билеты по порядку. Перед оформлением ещё раз проверим каждый билет."+monitor_note,
+            disable_web_page_preview=True,reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     finally:
         _active_mixed.discard(owner)
 
