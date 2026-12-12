@@ -63,6 +63,11 @@ def transfer_budget(hub,mode1,mode2,arrival_segment,departure_segment):
     """
     base=360 if mode1=="avia" else 300 if mode2=="avia" else 180
     reference=None
+    # Conflicting provider airport identity must not produce an optimistic
+    # estimate or reduce the existing conservative unknown-route buffer.
+    if any(_navigation_airport(seg,side)[1] or _navigation_terminal(seg,side)[1]
+           for mode,seg,side in ((mode1,arrival_segment,"to"),(mode2,departure_segment,"from")) if mode=="avia"):
+        return {"minutes":None,"minimum":base+60,"source":None,"kind":"unverified"}
     # Deliberately use only the published direction (airport -> ground).
     if hub=="Москва" and mode1=="avia" and mode2 in ("railway","bus"):
         reference=_AEROEXPRESS.get((_airport(arrival_segment,"to"),mode2,
@@ -235,6 +240,11 @@ def transfer_navigation(route):
         return None
     if not right_verified:
         return {"from":left,"to":right,"url":None,"label":None,"full_route":False}
+    if origin and destination and origin==destination:
+        # A location card is sufficient: a two-point route to the very same
+        # map marker may misleadingly show a zero-minute transfer.
+        link="https://yandex.ru/maps/?"+urlencode({"text":str(hub)+", "+right})
+        return {"from":left,"to":right,"url":link,"label":"Следующий пункт на Яндекс Картах","full_route":False}
     if origin and destination and left_verified and origin!=destination:
         link="https://yandex.ru/maps/?"+urlencode({"mode":"routes","rtext":origin+"~"+destination,"rtt":"mt"})
         label="Как добраться · Яндекс Карты"
