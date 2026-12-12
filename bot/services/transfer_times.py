@@ -38,7 +38,7 @@ def _moscow_terminal(segment,mode,side):
     name=re.sub(r"\s*\(\d+\)$","",name).strip()
     name=re.sub(r"^москва\s*[—–-]\s*","",name)
     if mode=="bus":
-        name=re.sub(r"^(?:международный\s+)?(?:автовокзал|автостанция)\s+","",name)
+        name=re.sub(r"^(?:международный\s+)?автовокзал\s+","",name)
         name=name.strip(' «»"')
     return name
 
@@ -158,6 +158,8 @@ def _transfer_node(hub,mode,segment,side):
     key=_label(name).replace("«","").replace("»","").replace('"',"")
     if hub=="Москва" and mode in ("railway","bus"):
         key=_moscow_terminal(segment,mode,side)
+        if mode=="bus":
+            key=re.sub(r"^автостанция\s+","",key).strip(' «»"')
     return name or raw,_MAP_POINTS.get((hub,mode,key))
 
 
