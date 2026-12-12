@@ -63,6 +63,11 @@ def transfer_budget(hub,mode1,mode2,arrival_segment,departure_segment):
     """
     base=360 if mode1=="avia" else 300 if mode2=="avia" else 180
     reference=None
+    # Conflicting provider airport identity must not produce an optimistic
+    # estimate or reduce the existing conservative unknown-route buffer.
+    if any(_navigation_airport(seg,side)[1] or _navigation_terminal(seg,side)[1]
+           for mode,seg,side in ((mode1,arrival_segment,"to"),(mode2,departure_segment,"from")) if mode=="avia"):
+        return {"minutes":None,"minimum":base+60,"source":None,"kind":"unverified"}
     # Deliberately use only the published direction (airport -> ground).
     if hub=="Москва" and mode1=="avia" and mode2 in ("railway","bus"):
         reference=_AEROEXPRESS.get((_airport(arrival_segment,"to"),mode2,
@@ -136,31 +141,85 @@ def hub_heading(hub):
 
 
 def place_label(value):
-    """Readable public label; strip only trailing numeric provider IDs."""
+    """Readable public label; strip long provider IDs, not terminal numbers."""
     if isinstance(value,dict):
-        value=value.get("name") or value.get("station_name") or value.get("code") or value.get("iata")
+        value=next((value[k] for k in ("name","station_name","code","iata")
+                    if isinstance(value.get(k),str) and value[k].strip()),"")
     if not isinstance(value,str):
         return ""
-    return re.sub(r"\s*\(\d+\)$","", " ".join(value.split())).strip()[:180]
+    return re.sub(r"\s*\(\d{5,}\)$","", " ".join(value.split())).strip()[:180]
+
+
+def _navigation_airport(segment,side):
+    """Use all explicit airport identifiers, never silently resolve conflicts."""
+    place=segment.get(side)
+    codes=set()
+    field="dep_iata" if side=="from" else "arr_iata"
+    for code in (segment.get(field),*(place.get(k) for k in ("iata","airport_iata","code")
+                                      if isinstance(place,dict))):
+        if isinstance(code,str) and re.fullmatch(r"[A-Z]{3}",code.strip().upper()):
+            codes.add(code.strip().upper())
+    raw=place_label(place)
+    if re.fullmatch(r"[A-Z]{3}",raw):
+        codes.add(raw)
+    for a,b in re.findall(r"\(([A-Z]{3})\)|,\s*([A-Z]{3})(?=,|\s|$)",raw):
+        codes.add(a or b)
+    # A name alone is not an authoritative airport ID, but a conflicting
+    # recognised airport name is enough to rule out a precise pin.
+    normalized=_label(raw)
+    for code,name in _AIRPORT_NAMES.items():
+        if re.search(r"(?<!\w)"+re.escape(_label(name))+r"(?!\w)",normalized):
+            if codes and code not in codes:
+                return None,True
+    if len(codes)>1:
+        return None,True
+    return next(iter(codes),None),False
+
+
+def _navigation_terminal(segment,side):
+    place=segment.get(side)
+    fields=("dep_terminal","departure_terminal") if side=="from" else ("arr_terminal","arrival_terminal")
+    values=[segment.get(k) for k in fields]
+    if isinstance(place,dict):
+        values.append(place.get("terminal"))
+    # Collect textual and structured terminal IDs; a conflict must not select
+    # an arbitrary airport entrance. Do not truncate longer words to a letter.
+    pattern=r"(?:терминал|терм\.?|terminal)\s*([A-ZА-Я0-9]{1,3})(?![\w])"
+    raw=place_label(place)
+    terminals=set()
+    for value in values:
+        if type(value) in (str,int):
+            value=str(value).strip().upper()
+            match=re.fullmatch(r"(?:(?:ТЕРМИНАЛ|ТЕРМ\.?|TERMINAL)\s*)?([A-ZА-Я0-9]{1,3})",value)
+            if match:
+                terminals.add(match.group(1).translate(str.maketrans("АВСЕ","ABCE")))
+            elif value:
+                return "",True
+    for value in re.findall(pattern,raw,re.I):
+        terminals.add(value.upper().translate(str.maketrans("АВСЕ","ABCE")))
+    return (next(iter(terminals),"") if len(terminals)<=1 else ""),len(terminals)>1
 
 
 def _transfer_node(hub,mode,segment,side):
     raw=place_label(segment.get(side))
     if mode=="avia":
-        code=_airport(segment,side)
+        code,conflict=_navigation_airport(segment,side)
+        terminal,terminal_conflict=_navigation_terminal(segment,side)
+        if conflict or terminal_conflict or (code and _CITY_FOR_AIRPORT.get(code)!=hub):
+            return raw,None,False
         if code and _CITY_FOR_AIRPORT.get(code)==hub:
-            terminal_match=re.search(r"(?:терм\.?|терминал|terminal)\s*([A-ZА-Я0-9]{1,3})(?![A-ZА-Я0-9])",raw,re.I)
-            terminal=terminal_match.group(1).upper().translate(str.maketrans("АВСЕ","ABCE")) if terminal_match else ""
             label=_AIRPORT_NAMES[code]+(f", терминал {terminal}" if terminal else "")
             key=code+":"+terminal if code=="SVO" and terminal else code
-            return label,_MAP_POINTS.get((hub,mode,key))
-    name=re.sub(r"^"+re.escape(str(hub))+r"\s*[—–-]\s*","",raw,flags=re.I)
+            return label,_MAP_POINTS.get((hub,mode,key)),True
+        # The source provides no reliable airport identity.
+        return raw,None,False
+    name=re.sub(r"^"+re.escape(str(hub))+r"\s*(?:[—–-]|,)\s*","",raw,flags=re.I)
     key=_label(name).replace("«","").replace("»","").replace('"',"")
-    if hub=="Москва" and mode in ("railway","bus"):
-        key=_moscow_terminal(segment,mode,side)
-        if mode=="bus":
-            key=re.sub(r"^автостанция\s+","",key).strip(' «»"')
-    return name or raw,_MAP_POINTS.get((hub,mode,key))
+    if hub=="Москва" and mode=="bus":
+        key=re.sub(r"^(?:международный\s+)?(?:автовокзал|автостанция)\s+","",key).strip()
+    if hub=="Минск" and mode=="bus" and key in ("центральный автовокзал","автовокзал центральный"):
+        key="автовокзал центральный"
+    return name or raw,_MAP_POINTS.get((hub,mode,key)),bool(name and _label(name)!=_label(hub))
 
 
 def transfer_navigation(route):
@@ -175,17 +234,22 @@ def transfer_navigation(route):
     if len(a)!=1 or len(b)!=1:
         return None
     hub=route["hub"]
-    left,origin=_transfer_node(hub,first["mode"],a[0],"to")
-    right,destination=_transfer_node(hub,second["mode"],b[0],"from")
+    left,origin,left_verified=_transfer_node(hub,first["mode"],a[0],"to")
+    right,destination,right_verified=_transfer_node(hub,second["mode"],b[0],"from")
     if not left or not right:
         return None
-    if _label(right)==_label(hub):
+    if not right_verified:
         return {"from":left,"to":right,"url":None,"label":None,"full_route":False}
-    if origin and destination:
+    if origin and destination and origin==destination:
+        # A location card is sufficient: a two-point route to the very same
+        # map marker may misleadingly show a zero-minute transfer.
+        link="https://yandex.ru/maps/?"+urlencode({"text":str(hub)+", "+right})
+        return {"from":left,"to":right,"url":link,"label":"Следующий пункт на Яндекс Картах","full_route":False}
+    if origin and destination and left_verified and origin!=destination:
         link="https://yandex.ru/maps/?"+urlencode({"mode":"routes","rtext":origin+"~"+destination,"rtt":"mt"})
         label="Как добраться · Яндекс Карты"
     else:
         # Keep search explicit rather than using a wrong airport/station pin.
         link="https://yandex.ru/maps/?"+urlencode({"text":str(hub)+", "+right})
         label="Следующий пункт на Яндекс Картах"
-    return {"from":left,"to":right,"url":link,"label":label,"full_route":bool(origin and destination)}
+    return {"from":left,"to":right,"url":link,"label":label,"full_route":bool(origin and destination and left_verified and origin!=destination)}

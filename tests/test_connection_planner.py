@@ -408,3 +408,66 @@ def test_transfer_card_structured_names_are_escaped():
     assert "&lt;Вокзал &amp; зал&gt;" in card
     assert "<Вокзал" not in card and "12345" not in card
     assert "text=" in nav["url"] and "%3C" in nav["url"]
+
+
+@pytest.mark.parametrize("place,metadata",[
+    ({"name":"Москва — Шереметьево","iata":"SVO","terminal":"B"},{}),
+    ("Москва — Шереметьево",{"arr_iata":"SVO","arrival_terminal":"B"}),
+    ("Москва (SVO)",{"arr_terminal":"В"}),
+    ({"name":"Москва (SVO)","code":"SVO"},{"arr_terminal":"терминал B"}),
+])
+def test_navigation_accepts_structured_airport_terminal(place,metadata):
+    from bot.services.transfer_times import transfer_navigation
+    route=svo_b_route()
+    seg=route["legs"][0]["offer"]["legs"][0]["segments"][0]
+    seg.update(to=place,**metadata)
+    nav=transfer_navigation(route)
+    assert nav["full_route"]
+    assert nav["from"]=="Шереметьево, терминал B"
+    assert nav["to"]=="Белорусский вокзал"
+
+
+@pytest.mark.parametrize("metadata",[
+    {"arr_iata":"DME"},
+    {"arr_terminal":"D"},
+    {"arrival_terminal":"терминал неизвестен"},
+])
+def test_conflicting_airport_or_terminal_never_selects_wrong_pin_or_short_budget(metadata):
+    from bot.services.transfer_times import transfer_navigation,transfer_budget
+    route=svo_b_route()
+    a=route["legs"][0]["offer"]["legs"][0]["segments"][0]
+    b=route["legs"][1]["offer"]["legs"][0]["segments"][0]
+    a.update(metadata)
+    nav=transfer_navigation(route)
+    assert not nav["full_route"]
+    assert nav["label"]=="Следующий пункт на Яндекс Картах"
+    assert transfer_budget("Москва","avia","railway",a,b)=={
+        "minutes":None,"minimum":420,"source":None,"kind":"unverified"}
+
+
+def test_conflicting_destination_airport_omits_navigation():
+    from bot.services.transfer_times import transfer_navigation
+    a,b,modes,day2=legs(450,reverse=True)
+    a["legs"][0]["segments"][0]["to"]="Москва — Белорусский вокзал (2000006)"
+    b["legs"][0]["segments"][0]["from"]="Москва (SVO), терм. B"
+    route=combine(a,b,*modes,"A","Москва","B",DAY,day2)
+    assert transfer_navigation(route)["full_route"]
+    b["legs"][0]["segments"][0]["dep_iata"]="DME"
+    assert transfer_navigation(route)["url"] is None
+
+
+def test_comma_city_prefix_and_station_id_cleanup():
+    from bot.services.transfer_times import transfer_navigation,place_label
+    route=svo_b_route()
+    route["legs"][1]["offer"]["legs"][0]["segments"][0]["from"]="Москва, Белорусский вокзал (2000006)"
+    assert transfer_navigation(route)["full_route"]
+    assert place_label("Пулково, терминал (1)")=="Пулково, терминал (1)"
+    assert place_label({"name":123,"station_name":"Белорусский вокзал (2000006)"})=="Белорусский вокзал"
+
+
+def test_card_no_duplicate_city_or_misleading_waiting_time():
+    a,b,modes,day2=legs(450)
+    route=combine(a,b,*modes,"A","Москва","B",DAY,day2)
+    assert "Москва → Москва" not in travel._mixed_text(route)
+    assert "уточните точные пункты пересадки" in travel._mixed_text(route)
+    assert "справочное время</a>, без ожидания" in travel._mixed_text(svo_b_route())

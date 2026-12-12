@@ -643,10 +643,14 @@ def _mixed_text(route):
     navigation=transfer_navigation(route)
     lines=[]
     if navigation:
-        lines.append(f"{html.escape(navigation['from'])} → {html.escape(navigation['to'])}")
+        left,right=navigation["from"],navigation["to"]
+        if left.casefold()==right.casefold():
+            lines.append(f"{html.escape(left)} · уточните точные пункты пересадки.")
+        else:
+            lines.append(f"{html.escape(left)} → {html.escape(right)}")
     if type(transfer) is int and 0<=transfer<=wait and route.get("transfer_source"):
         lines.append(f'Дорога: ≈ {_duration(transfer)} '
-                     f'(<a href="{html.escape(route["transfer_source"],quote=True)}">справочное время</a>)')
+                     f'(<a href="{html.escape(route["transfer_source"],quote=True)}">справочное время</a>, без ожидания)')
         lines.append(f"Запас времени с учётом дороги: ≈ {_duration(wait-transfer)}")
         lines.append("Из запаса нужно учесть багаж, ожидание транспорта, посадку и возможные задержки.")
     else:
