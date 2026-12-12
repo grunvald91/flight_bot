@@ -38,7 +38,7 @@ def _moscow_terminal(segment,mode,side):
     name=re.sub(r"\s*\(\d+\)$","",name).strip()
     name=re.sub(r"^москва\s*[—–-]\s*","",name)
     if mode=="bus":
-        name=re.sub(r"^(?:международный\s+)?автовокзал\s+","",name)
+        name=re.sub(r"^(?:международный\s+)?(?:автовокзал|автостанция)\s+","",name)
         name=name.strip(' «»"')
     return name
 
@@ -97,21 +97,30 @@ def transfer_budget(hub,mode1,mode2,arrival_segment,departure_segment):
 # terminal when the provider actually specifies it. Coordinates are reference
 # map points (not guaranteed entrances). Sources are kept beside the data.
 # https://www.ozon.ru/travel/airports/sheremetyevo-svo/
-# https://commons.wikimedia.org/wiki/File:Sheremetyevo_Airport_Terminal_B,_2024_02.jpg
-# https://parking.svo.su/ru/parking/mnogourovnevyj-parking-p2-terminala-d
-# https://experience.tripster.ru/sights/244950-belorusskij-vokzal/
+# https://ru.wikiroutes.info/stops/8810 (linked Yandex panorama of stop B)
+# https://yandex.com/maps/213/moscow/house/ploshchad_tverskaya_zastava_7/Z04Ycw9hSkAFQFtvfXt2d3RrZg==/inside/
+# https://yandex.com/maps/1/moscow-and-moscow-oblast/house/aeroport_domodedovo_imeni_m_v_lomonosova_1a/Z04YfwdkSUwOQFtvfXhwd3hjZg==/
+# https://ru.wikipedia.org/wiki/Киевский_вокзал
+# https://ru.wikipedia.org/wiki/Павелецкий_вокзал
+# https://czech-transport.com/index.php?id=198596
+# https://intercars.ru/bus/avtovokzal/moscow/kotelniki
 # https://en.wikipedia.org/wiki/Moscow_Kazansky_railway_station
 # https://en.wikipedia.org/wiki/Moscow_Leningradsky_railway_station
 # https://en.wikipedia.org/wiki/Moscow_Kursky_railway_station
 # https://busget.ru/minsk-by/300e-nacionalnyj-aeroport-minsk-avtovokzal-centralnyj
 _MAP_POINTS = {
-    ("Москва","avia","SVO:B"): "55.981000,37.415000",
+    ("Москва","avia","SVO:B"): "55.9816621,37.4130607",
     ("Москва","avia","SVO:C"): "55.981317,37.410052",
-    ("Москва","avia","SVO:D"): "55.961341,37.409134",
-    ("Москва","railway","белорусский вокзал"): "55.776618,37.581496",
+    ("Москва","avia","SVO:D"): "55.962127,37.406313",
+    ("Москва","avia","DME"): "55.416402,37.904099",
+    ("Москва","railway","белорусский вокзал"): "55.776882,37.581352",
     ("Москва","railway","казанский вокзал"): "55.773333,37.656389",
     ("Москва","railway","ленинградский вокзал"): "55.776111,37.655278",
     ("Москва","railway","курский вокзал"): "55.757500,37.660556",
+    ("Москва","railway","киевский вокзал"): "55.743333,37.567500",
+    ("Москва","railway","павелецкий вокзал"): "55.729722,37.639722",
+    ("Москва","bus","северные ворота"): "55.8775322,37.4813985",
+    ("Москва","bus","котельники"): "55.6705,37.8599",
     ("Минск","avia","MSQ"): "53.8898,28.0321",
     ("Минск","bus","автовокзал центральный"): "53.8906,27.5547",
 }
@@ -168,6 +177,8 @@ def transfer_navigation(route):
     right,destination=_transfer_node(hub,second["mode"],b[0],"from")
     if not left or not right:
         return None
+    if _label(right)==_label(hub):
+        return {"from":left,"to":right,"url":None,"label":None,"full_route":False}
     if origin and destination:
         link="https://yandex.ru/maps/?"+urlencode({"mode":"routes","rtext":origin+"~"+destination,"rtt":"mt"})
         label="Как добраться · Яндекс Карты"
