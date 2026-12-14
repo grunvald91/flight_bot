@@ -260,12 +260,13 @@ def _clean_text(value: str | None, *, min_len: int = 0, max_len: int = 100) -> s
 
 
 _PASSPORTS_WITH_EXPIRY = {"FOREIGN_PASSPORT", "BELARUSIAN_PASSPORT"}
+_PROFILE_DOCUMENT_TYPES = _PASSPORTS_WITH_EXPIRY | {"RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}
 
 
 def _validated_profile(data: ProfileInput) -> dict:
     if not data.storage_consent:
         raise HTTPException(422, "Нужно подтвердить сохранение данных в зашифрованном профиле")
-    if data.document_type not in _PASSPORTS_WITH_EXPIRY | {"RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}:
+    if data.document_type not in _PROFILE_DOCUMENT_TYPES:
         raise HTTPException(422, "Выберите паспорт или свидетельство о рождении РФ")
     russian = data.document_type in {"RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}
     letters = "А-Яа-яЁё" if russian else "A-Za-z"
@@ -416,7 +417,7 @@ async def _load_profile(telegram_id: int) -> tuple[dict, int] | None:
 # The legacy primary profile stays readable; additional profiles are encrypted
 # field-by-field in the same owner-bound envelope. No database migration.
 MAX_PROFILES = 9
-MAX_DOCUMENTS = MAX_PROFILES * 3
+MAX_DOCUMENTS = MAX_PROFILES * len(_PROFILE_DOCUMENT_TYPES)
 
 
 def _person_key(key: str, profile: dict) -> str:

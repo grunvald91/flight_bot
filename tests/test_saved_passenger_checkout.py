@@ -651,7 +651,8 @@ def test_linked_document_groups_do_not_guess_legacy_identity():
     assert not web._same_identity(first,saved_profile(birthday="1991-01-01"))
 
 
-def test_add_birth_certificate_and_link_passport_api(monkeypatch):
+@pytest.mark.parametrize("passport_type", ["FOREIGN_PASSPORT", "BELARUSIAN_PASSPORT"])
+def test_add_birth_certificate_and_link_passport_api(monkeypatch, passport_type):
     from datetime import date, timedelta
     birthday=(date.today()-timedelta(days=365*5)).isoformat()
     child=saved_profile(first_name="Анна",last_name="Петрова",middle_name="Ивановна",
@@ -667,7 +668,7 @@ def test_add_birth_certificate_and_link_passport_api(monkeypatch):
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),base_url=web.EXPECTED_ORIGIN,headers={"Origin":web.EXPECTED_ORIGIN}) as client:
             passport={**web._flatten_profile(child),"first_name":"ANNA","last_name":"PETROVA","middle_name":"IVANOVNA",
-                      "document_type":"FOREIGN_PASSPORT","document_number":"TEST1234","expires_at":"2099-01-01",
+                      "document_type":passport_type,"document_number":"TEST1234","expires_at":"2099-01-01",
                       "document_for":"primary","storage_consent":True,"expected_version":1}
             wrong=await client.post("/api/profile",json={**passport,"birthday":"1990-01-01"})
             assert wrong.status_code==422
@@ -677,6 +678,7 @@ def test_add_birth_certificate_and_link_passport_api(monkeypatch):
             profiles=web._profiles(current["collection"])
             assert profiles["primary"]["person_id"]==profiles[key]["person_id"]
             assert profiles["primary"]["passenger"]["document"]["document_type"]=="BIRTH_CERTIFICATE"
+            assert profiles[key]["passenger"]["document"]["document_type"]==passport_type
             ctx=(await client.get("/api/context")).json()
             assert len({p["person_id"] for p in ctx["profiles"]})==1
             assert "123456" not in str(ctx)
@@ -694,24 +696,24 @@ def test_add_birth_certificate_and_link_passport_api(monkeypatch):
 
 
 def test_full_family_collection_encrypts_and_roundtrips():
-    # Worst-case realistic permitted field lengths, 9 people × 3 documents.
+    # Worst-case realistic permitted field lengths, 9 people × 4 documents.
     profiles={}
     for i in range(9):
-        for j,kind in enumerate(("FOREIGN_PASSPORT","RUSSIAN_PASSPORT","BIRTH_CERTIFICATE")):
-            russian=kind!="FOREIGN_PASSPORT"
-            doc=("X"*20+str(i)) if j==0 else f"{i:010d}" if j==1 else f"II-МЮ-{i:06d}"
+        for j,kind in enumerate(("FOREIGN_PASSPORT","RUSSIAN_PASSPORT","BIRTH_CERTIFICATE","BELARUSIAN_PASSPORT")):
+            russian=kind in {"RUSSIAN_PASSPORT","BIRTH_CERTIFICATE"}
+            doc=("X"*20+str(i)) if not russian else f"{i:010d}" if j==1 else f"II-МЮ-{i:06d}"
             profile=saved_profile(first_name=("Я" if russian else "A")*60,
                 last_name=("Ю" if russian else "B")*60,middle_name=("Ё" if russian else "C")*60,
-                document_type=kind,document_number=doc,expires_at="2099-01-01" if j==0 else None,
+                document_type=kind,document_number=doc,expires_at="2099-01-01" if not russian else None,
                 avia_first_name="A"*60 if russian else None,avia_last_name="B"*60 if russian else None,
                 avia_middle_name="C"*60 if russian else None,email="x"*230+"@example.invalid")
             profile["person_id"]=f"{i:032x}"
-            key="primary" if i==j==0 else f"{i*3+j:032x}"
+            key="primary" if i==j==0 else f"{i*4+j:032x}"
             profiles[key]=profile
     crypto=ProfileCrypto(b"t"*32)
     collection=web._pack_profiles(profiles)
     envelope=crypto.encrypt(collection,owner_id=101)
-    assert len(profiles)==27 and len(envelope)>65536
+    assert len(profiles)==web.MAX_DOCUMENTS==36 and len(envelope)>65536
     assert crypto.decrypt(envelope,owner_id=101)==collection
     assert len({web._person_key(k,v) for k,v in web._profiles(collection).items()})==9
 
