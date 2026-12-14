@@ -10,6 +10,7 @@ from bot import passenger_web as web
 
 HOST = "https://review.example.invalid"
 TOKEN = "r" * 32
+INVITATION = "i" * 32
 PAY_URL = "https://checkout.tutu.ru/synthetic-order"
 DOCUMENT = "0000111122"
 
@@ -70,6 +71,9 @@ def test_private_owner_review(monkeypatch, rail, width, height, final_state):
             path = request.url.removeprefix(HOST)
             if path == "/api/assistant/owner/status":
                 route.fulfill(json={"connected": True})
+            elif path == "/api/assistant/owner/redeem":
+                assert request.post_data_json == {"invitation": INVITATION}
+                route.fulfill(status=401, json={"detail": "Already redeemed"})
             elif path == "/api/assistant/owner/quote":
                 assert request.post_data_json == {"quote_id": TOKEN}
                 route.fulfill(json={
@@ -104,10 +108,10 @@ def test_private_owner_review(monkeypatch, rail, width, height, final_state):
 
         page.route("**/*", dispatch)
         url = f"{HOST}/assistant/review#quote={TOKEN}"
-        page.goto(url)
+        page.goto(url + f"&invite={INVITATION}" if rail else url)
         expect = playwright.expect
         expect(page.locator("#owner-trip")).to_contain_text(f'Москва → {offer["to"]}')
-        assert page.url == f"{HOST}/assistant/review"
+        assert page.url == url
         assert page.locator("body").evaluate("(e) => getComputedStyle(e).fontFamily").startswith("system-ui")
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         expect(page.get_by_text("01:45", exact=True)).to_be_visible()
@@ -168,14 +172,15 @@ def test_private_owner_review(monkeypatch, rail, width, height, final_state):
                 expect(page.get_by_role("status")).to_contain_text(expected[final_state])
                 assert len(confirm)==2
         expect(page.locator("body")).not_to_contain_text(DOCUMENT)
-        assert page.url == f"{HOST}/assistant/review"
+        assert page.url == url
         assert pending == ["pending", "pending"]
         assert confirm == [{
             "quote_id": TOKEN, "profile_id": "test-profile", "confirmation_token": TOKEN,
             "confirmed": True, "reviewed_full": True,
         }] * 2
 
-        page.goto(url)
+        page.reload()
+        assert page.url == url
         if final_state == "paid":
             expect(page.get_by_role("link", name="Оплатить на Туту")).to_have_attribute("href", PAY_URL)
         else:
