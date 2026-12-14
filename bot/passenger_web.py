@@ -651,7 +651,6 @@ def _safe_rail_offer(ref: dict, summary: dict) -> dict:
 
 
 def _booking_snapshot(profile: dict, payload: dict) -> dict:
-    _require_supported_checkout_document(profile)
     if payload.get("product") in ("rail", "bus"):
         try:
             offer = checked_ground_payload(payload)
