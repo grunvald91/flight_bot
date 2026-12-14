@@ -258,12 +258,38 @@ async function refreshQuote(epoch, statusOnly = false) {
     else notice();
 }
 
-async function start() {
-    const epoch = ++generation;
+const ticketToken = (value) => /^[A-Za-z0-9_-]{32}$/.test(value || "");
+const pendingReviewKey = "aticket.pending-owner-quote";
+
+function reviewLink() {
     const params = new URLSearchParams(location.hash.slice(1));
     const invite = params.get("invite");
-    quote = params.get("quote");
-    history.replaceState(null, "", location.pathname);
+    const direct = params.get("quote");
+    let pending = null;
+    // Recover the ticket only during a connection return in this tab, not on a
+    // generic visit. This ID locates an offer; it does not authorize checkout.
+    if (!ticketToken(direct) && ticketToken(invite)) {
+        try { pending = sessionStorage.getItem(pendingReviewKey); } catch {}
+    }
+    const selected = ticketToken(direct) ? direct : ticketToken(pending) ? pending : null;
+    // Never leave a redeemable invitation in history. Keep the non-authorizing
+    // ticket fragment so a reload or retry still opens the same offer.
+    history.replaceState(null, "", location.pathname + (selected ? "#quote=" + selected : ""));
+    return {invite: ticketToken(invite) ? invite : null, selected};
+}
+
+function rememberPendingReview(value) {
+    try {
+        if (value) sessionStorage.setItem(pendingReviewKey, value);
+        else sessionStorage.removeItem(pendingReviewKey);
+    } catch {}
+}
+
+async function start() {
+    const epoch = ++generation;
+    const {invite, selected: requestedQuote} = reviewLink();
+    quote = requestedQuote;
+    if (quote) rememberPendingReview(quote);
     offer = null;
     busy = false;
     clearPrivate();
@@ -272,24 +298,27 @@ async function start() {
     quotePanel.hidden = true;
     state("loading");
     notice("Проверяем подключение", "", "pending");
-    const token = (value) => /^[A-Za-z0-9_-]{32}$/.test(value || "");
     try {
-        if (token(invite)) {
-            const r = await post("redeem", {invitation:invite});
-            if (epoch !== generation) return;
-            if (!r.ok) {
-                notice("Не удалось подключиться", "Личная ссылка могла истечь или уже быть использована.", "warn");
-                return;
-            }
-        }
+        const redeemed = invite ? await post("redeem", {invitation:invite}) : null;
+        if (epoch !== generation) return;
         const res = await fetch("/api/assistant/owner/status", {cache:"no-store"});
         const connected = res.ok && (await res.json()).connected;
         if (epoch !== generation) return;
-        if (!connected) notice("Нужен личный браузер", "Откройте личную ссылку, полученную в Telegram.", "warn");
-        else if (token(quote)) await refreshQuote(epoch);
-        else notice("Личный браузер подключён", "Откройте здесь ссылку на сверку выбранной поездки.", "success");
+        if (!connected) {
+            if (redeemed && !redeemed.ok) {
+                notice("Не удалось подключиться", "Ссылка для подключения могла истечь. Сама ссылка на билет не изменилась.", "warn");
+            } else {
+                notice("Этот браузер не подключён", "Откройте ссылку на билет в том браузере, где подключали личный доступ.", "warn");
+            }
+        } else if (quote) {
+            rememberPendingReview(null);
+            await refreshQuote(epoch);
+        } else {
+            rememberPendingReview(null);
+            notice("Личный браузер подключён", "Откройте в этом же браузере ссылку на конкретный билет из чата с помощником.", "success");
+        }
     } catch {
-        if (epoch === generation) notice("Не удалось проверить подключение", "Откройте исходную ссылку ещё раз.", "error");
+        if (epoch === generation) notice("Не удалось проверить подключение", "Обновите эту страницу: ссылка на билет сохранена.", "error");
     }
 }
 
