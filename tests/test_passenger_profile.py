@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
+from fastapi import HTTPException
 from cryptography.exceptions import InvalidTag
 
 os.environ.setdefault("BOT_TOKEN", "123456:test-token")
@@ -16,7 +17,7 @@ os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://user:pass@localhost/
 os.environ.setdefault("PROFILE_ENCRYPTION_KEY", base64.urlsafe_b64encode(b"t" * 32).decode("ascii"))
 
 from bot.handlers.tutu import _booking_summary, _carousel_keyboard
-from bot.passenger_web import ProfileInput, _booking_snapshot, _safe_avia_offer, _validated_profile
+from bot.passenger_web import ProfileInput, _booking_snapshot, _mask_profile, _safe_avia_offer, _validate_booking_passenger, _validated_profile
 from bot.services.passenger_crypto import ProfileCrypto
 from bot.services.passenger_profile_store import _checkout_hash
 from bot.services.telegram_web_auth import validate_telegram_init_data
@@ -31,6 +32,39 @@ def _valid_input(**overrides):
     }
     data.update(overrides)
     return ProfileInput(**data)
+
+
+def test_belarusian_passport_is_a_distinct_saved_document():
+    russian = _validated_profile(_valid_input(document_type="RUSSIAN_PASSPORT",
+        first_name="ТЕСТ", last_name="ПАССАЖИР", document_number="0000000000"))
+    belarusian = _validated_profile(_valid_input(document_type="BELARUSIAN_PASSPORT",
+        document_number="zz 0000000", expires_at="2099-01-01"))
+    assert russian["passenger"]["document"]["document_type"] == "RUSSIAN_PASSPORT"
+    assert belarusian["passenger"]["document"] == {
+        "document_type": "BELARUSIAN_PASSPORT", "number": "ZZ0000000", "expires_at": "2099-01-01"}
+    assert _mask_profile(belarusian)["document"] == "••••••0000"
+    assert not _mask_profile(belarusian)["single_booking_supported"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"document_number": "АВ1234567"}, {"expires_at": None}, {"expires_at": "2000-01-01"},
+    {"first_name": "ТЕСТ"},
+])
+def test_belarusian_passport_checks_number_name_and_expiry(changes):
+    fields = {"document_type": "BELARUSIAN_PASSPORT", "document_number": "ZZ0000000",
+              "expires_at": "2099-01-01"}
+    with pytest.raises(HTTPException) as exc:
+        _validated_profile(_valid_input(**(fields | changes)))
+    assert exc.value.status_code == 422
+
+
+@pytest.mark.parametrize("product", ["avia", "rail", "bus"])
+def test_belarusian_passport_is_not_sent_under_an_unverified_provider_type(product):
+    profile = _validated_profile(_valid_input(document_type="BELARUSIAN_PASSPORT",
+        document_number="ZZ0000000", expires_at="2099-01-01"))
+    with pytest.raises(HTTPException, match="автоподстановка пока недоступна") as exc:
+        _validate_booking_passenger(profile, {"product": product})
+    assert exc.value.status_code == 409
 
 
 def _init_data(token: str, user_id: int, auth_date: int | None = None) -> str:
