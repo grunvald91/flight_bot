@@ -259,15 +259,19 @@ def _clean_text(value: str | None, *, min_len: int = 0, max_len: int = 100) -> s
     return text
 
 
+_PASSPORTS_WITH_EXPIRY = {"FOREIGN_PASSPORT", "BELARUSIAN_PASSPORT"}
+_PROFILE_DOCUMENT_TYPES = _PASSPORTS_WITH_EXPIRY | {"RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}
+
+
 def _validated_profile(data: ProfileInput) -> dict:
     if not data.storage_consent:
         raise HTTPException(422, "Нужно подтвердить сохранение данных в зашифрованном профиле")
-    if data.document_type not in {"FOREIGN_PASSPORT", "RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}:
+    if data.document_type not in _PROFILE_DOCUMENT_TYPES:
         raise HTTPException(422, "Выберите паспорт или свидетельство о рождении РФ")
     russian = data.document_type in {"RUSSIAN_PASSPORT", "BIRTH_CERTIFICATE"}
     letters = "А-Яа-яЁё" if russian else "A-Za-z"
     name_re = re.compile(rf"[{letters}]+(?:[ '\-][{letters}]+)*")
-    alphabet = "русскими буквами (как в документе)" if russian else "латиницей (как в загранпаспорте)"
+    alphabet = "русскими буквами (как в документе)" if russian else "латиницей (как в документе)"
     first_name = _clean_text(data.first_name, min_len=2, max_len=60)
     last_name = _clean_text(data.last_name, min_len=2, max_len=60)
     middle_name = _clean_text(data.middle_name, max_len=60) or None
@@ -292,14 +296,14 @@ def _validated_profile(data: ProfileInput) -> dict:
         raise HTTPException(422, "Выберите пол пассажира")
     try:
         birthday = date.fromisoformat(data.birthday)
-        expires_at = date.fromisoformat(data.expires_at or "") if data.document_type == "FOREIGN_PASSPORT" else None
+        expires_at = date.fromisoformat(data.expires_at or "") if data.document_type in _PASSPORTS_WITH_EXPIRY else None
     except ValueError as exc:
         raise HTTPException(422, "Проверьте даты") from exc
     today = date.today()
     if birthday > today or birthday.year < today.year - 120:
         raise HTTPException(422, "Проверьте дату рождения")
     if expires_at is not None and expires_at <= today:
-        raise HTTPException(422, "Срок действия загранпаспорта уже истёк")
+        raise HTTPException(422, "Срок действия паспорта уже истёк")
     document_number = re.sub(r"\s+", "", data.document_number).upper()
     if data.document_type == "RUSSIAN_PASSPORT":
         if not re.fullmatch(r"[0-9]{10}", document_number):
@@ -312,6 +316,9 @@ def _validated_profile(data: ProfileInput) -> dict:
         if not parts:
             raise HTTPException(422, "Введите серию и номер свидетельства РФ: например II-МЮ-123456 (римские цифры латиницей, две русские буквы и шесть цифр)")
         document_number = "-".join(parts.groups())
+    elif data.document_type == "BELARUSIAN_PASSPORT":
+        if not re.fullmatch(r"[A-Z0-9]{4,30}", document_number):
+            raise HTTPException(422, "Введите номер паспорта Беларуси латинскими буквами и цифрами")
     elif not re.fullmatch(r"[A-Z0-9<]{4,30}", document_number):
         raise HTTPException(422, "Проверьте номер загранпаспорта")
     email = _clean_text(data.email, min_len=5, max_len=254).lower()
@@ -388,7 +395,7 @@ def _mask_profile(profile: dict) -> dict:
         "document": f"••••••{number[-4:]}",
         "document_type": flat["document_type"],
         "avia_ready": flat["document_type"] == "FOREIGN_PASSPORT" or bool(flat["avia_first_name"] and flat["avia_last_name"]),
-        "single_booking_supported": flat["document_type"] != "BIRTH_CERTIFICATE" and _age_on(date.fromisoformat(flat["birthday"]), date.today()) >= 18,
+        "single_booking_supported": flat["document_type"] not in {"BIRTH_CERTIFICATE", "BELARUSIAN_PASSPORT"} and _age_on(date.fromisoformat(flat["birthday"]), date.today()) >= 18,
         "age_years": _age_on(date.fromisoformat(flat["birthday"]), date.today()),
         "expires_at": flat["expires_at"],
         "email": re.sub(r"(^.).*(@.*$)", r"\1•••\2", flat["email"]),
@@ -410,7 +417,7 @@ async def _load_profile(telegram_id: int) -> tuple[dict, int] | None:
 # The legacy primary profile stays readable; additional profiles are encrypted
 # field-by-field in the same owner-bound envelope. No database migration.
 MAX_PROFILES = 9
-MAX_DOCUMENTS = MAX_PROFILES * 3
+MAX_DOCUMENTS = MAX_PROFILES * len(_PROFILE_DOCUMENT_TYPES)
 
 
 def _person_key(key: str, profile: dict) -> str:
@@ -496,10 +503,16 @@ async def _write_collection(owner: int, profiles: dict, expected_version: int, l
         raise HTTPException(409, "Список изменился. Откройте форму заново.") from None
 
 
+def _require_supported_checkout_document(profile: dict) -> None:
+    if _document_type(profile) == "BELARUSIAN_PASSPORT":
+        raise HTTPException(409, "Паспорт Беларуси сохранён в профиле. Оформите билет с этим документом на сайте Туту: автоподстановка пока недоступна.")
+
+
 def _validate_booking_passenger(profile: dict, payload: dict, *, allow_rail_minor=False, allow_bus_minor=False) -> None:
     if payload.get("product") not in ("rail", "bus"):
         return _validate_air_passenger(profile, payload)
     _validate_saved_profile(profile)
+    _require_supported_checkout_document(profile)
     try:
         ref = checked_ground_payload(payload)
         departure = date.fromisoformat(ref["departure_at"][:10])
@@ -543,6 +556,7 @@ async def _recheck_ground(payload: dict) -> dict | None:
 
 def _validate_air_passenger(profile: dict, payload: dict, *, group=False, birth_citizenship=False) -> None:
     _validate_saved_profile(profile)
+    _require_supported_checkout_document(profile)
     birth_certificate=_document_type(profile)=="BIRTH_CERTIFICATE"
     try:
         ref = payload["checkout_ref"]

@@ -46,7 +46,7 @@
   };
   const addLine = (box, label, value) => { const div=document.createElement('div'); const b=document.createElement('b'); b.textContent=label+': '; div.appendChild(b); div.appendChild(document.createTextNode(value ?? '—')); box.appendChild(div); };
 
-  const documentLabel = type => ({RUSSIAN_PASSPORT:'Паспорт РФ',FOREIGN_PASSPORT:'Загранпаспорт',BIRTH_CERTIFICATE:'Свидетельство о рождении РФ'}[type] || 'Документ');
+  const documentLabel = type => ({RUSSIAN_PASSPORT:'Паспорт РФ',FOREIGN_PASSPORT:'Загранпаспорт',BELARUSIAN_PASSPORT:'Паспорт Беларуси',BIRTH_CERTIFICATE:'Свидетельство о рождении РФ'}[type] || 'Документ');
   function renderMasked(profile) {
     const box=$('maskedSummary'); box.textContent='';
     if (!profile) { $('existingCard').classList.add('hidden'); return; }
@@ -64,8 +64,9 @@
 
   function syncExpiry() {
     const field=$('profileForm').elements.expires_at;
-    const foreign=$('profileForm').elements.document_type.value==='FOREIGN_PASSPORT';
     const form=$('profileForm');
+    const belarusian=form.elements.document_type.value==='BELARUSIAN_PASSPORT';
+    const foreign=belarusian || form.elements.document_type.value==='FOREIGN_PASSPORT';
     const birth=form.elements.document_type.value==='BIRTH_CERTIFICATE';
     const alphabet=foreign?'латиницей':'на русском';
     $('firstNameLabel').textContent='Имя '+alphabet;
@@ -84,7 +85,7 @@
       input.pattern="[A-Za-z]+(?:[ '\\-][A-Za-z]+)*";
     }
     field.required=foreign; field.disabled=!foreign;
-    $('documentLabel').textContent=birth?'Серия и номер свидетельства о рождении РФ':foreign?'Номер загранпаспорта':'Серия и номер паспорта РФ (10 цифр)';
+    $('documentLabel').textContent=birth?'Серия и номер свидетельства о рождении РФ':belarusian?'Номер паспорта Беларуси':foreign?'Номер загранпаспорта':'Серия и номер паспорта РФ (10 цифр)';
     const number=$('profileForm').elements.document_number;
     number.inputMode=foreign||birth?'text':'numeric';
     number.placeholder=birth?'II-МЮ-123456':foreign?'':'10 цифр';
@@ -161,7 +162,7 @@
         }
         const option=document.createElement('option');
         option.value=profile.id;
-        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.single_booking_supported===false && context?.offer_summary?.product!=='rail' && !familyBus() && !(context?.offer_summary?.product==='avia' && groupCount()>1 && (profile.document_type!=='BIRTH_CERTIFICATE'||context.offer_summary.domestic_ru===true))?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
+        option.textContent=profile.name+' · '+documentLabel(profile.document_type)+' · '+profile.document+(id==='bookingProfile' && profile.document_type==='BELARUSIAN_PASSPORT'?' · пока только сайт':id==='bookingProfile' && profile.single_booking_supported===false && context?.offer_summary?.product!=='rail' && !familyBus() && !(context?.offer_summary?.product==='avia' && groupCount()>1 && (profile.document_type!=='BIRTH_CERTIFICATE'||context.offer_summary.domestic_ru===true))?' · пока только сайт':id==='bookingProfile' && !['rail','bus'].includes(context?.offer_summary?.product) && profile.avia_ready===false?' · нужна латиница':'');
         groups.get(person).appendChild(option);
       }
       if (profiles.some(p=>p.id===preferred)) select.value=preferred;
@@ -536,7 +537,7 @@
       documentFor=id;
       const selected=(context.profiles || []).find(p=>p.id===id);
       const used=new Set((context.profiles || []).filter(p=>(p.person_id||p.id)===(selected.person_id||selected.id)).map(p=>p.document_type));
-      const next=['FOREIGN_PASSPORT','RUSSIAN_PASSPORT','BIRTH_CERTIFICATE'].find(type=>!used.has(type));
+      const next=Array.from(form.elements.document_type.options, option=>option.value).find(type=>!used.has(type));
       if (!next) { resetEditor(); throw new Error('Все поддерживаемые документы уже добавлены. Измените существующий документ.'); }
       form.elements.document_type.value=next;
       syncExpiry();
