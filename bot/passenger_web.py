@@ -1362,9 +1362,16 @@ async def assistant_manual_avia(data: AssistantQuoteSelection, request: Request)
     raw = _safe_avia_offer(current["checkout_ref"])
     lookup = {k: v for k, v in raw.items() if k in allowed}
     try:
+        fallback = current.get("manual_search_url", "")
+        if "\\" in fallback or any(c.isspace() for c in fallback):
+            raise ValueError("Invalid avia search URL")
+        fallback = _validate_payment_url(fallback)
+        parsed_fallback = urlparse(fallback)
+        if parsed_fallback.hostname not in {"avia.tutu.ru", "www.tutu.ru", "tutu.ru"}:
+            raise ValueError("Unknown avia search host")
         # create_checkout_link for avia returns a URL; it neither holds nor registers.
         result = await asyncio.wait_for(tutu_mcp.create_checkout_link({
-            "product_type": "avia", **lookup,
+            "product_type": "avia", "search_results_url": fallback, **lookup,
         }), timeout=20)
         candidate = str(result.get("checkout_url") or "")
         if "\\" in candidate or any(c.isspace() for c in candidate):
