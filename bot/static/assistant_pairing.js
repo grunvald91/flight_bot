@@ -181,8 +181,8 @@ function addChatOrder(row, monitor, rail) {
             try {
                 const result = await request("manual-avia", {});
                 const url = new URL(result.checkout_url);
-                if (url.protocol !== "https:" || !["www.tutu.ru", "tutu.ru", "avia.tutu.ru", "checkout.tutu.ru", "secure.tutu.ru"].includes(url.hostname)
-                    || !url.pathname.replace(/\/+$/, "").endsWith("/mtp-deeplink/explicit/avia")) {
+                if (url.protocol !== "https:" || url.hostname !== "mtp-deeplink.tutu.ru" || (url.port && url.port !== "443") || url.hash
+                    || url.pathname.replace(/\/+$/, "") !== "/api/v1/deeplink/explicit/avia") {
                     throw new Error("Не удалось проверить ссылку Туту.");
                 }
                 const link = document.createElement("a");
