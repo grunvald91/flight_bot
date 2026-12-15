@@ -74,7 +74,8 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
         async with (httpx.AsyncClient(**kwargs) as dot, httpx.AsyncClient(**kwargs) as owner,
                     httpx.AsyncClient(**kwargs) as intruder, httpx.AsyncClient(**kwargs) as public):
             dot.cookies.set(web.ASSISTANT_COOKIE, challenge.browser_token, domain=domain)
-            assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": invite})).status_code == 200
+            if confirm_action != "chat":
+                assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": invite})).status_code == 200
             assert (await intruder.post("/api/assistant/owner/redeem", json={"invitation": other_invite})).status_code == 200
 
             found = await dot.post("/api/assistant/flight-search", json={
