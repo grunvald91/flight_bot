@@ -71,7 +71,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
                       headers={"Origin": web.EXPECTED_ORIGIN})
         domain = web.urlparse(web.EXPECTED_ORIGIN).hostname
         async with (httpx.AsyncClient(**kwargs) as dot, httpx.AsyncClient(**kwargs) as owner,
-                    httpx.AsyncClient(**kwargs) as intruder):
+                    httpx.AsyncClient(**kwargs) as intruder, httpx.AsyncClient(**kwargs) as public):
             dot.cookies.set(web.ASSISTANT_COOKIE, challenge.browser_token, domain=domain)
             assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": invite})).status_code == 200
             assert (await intruder.post("/api/assistant/owner/redeem", json={"invitation": other_invite})).status_code == 200
@@ -81,9 +81,26 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
             })
             assert found.status_code == 200, found.text
             ref = {"quote_id": found.json()["quotes"][0]["quote_id"]}
+            assert (await public.post("/api/assistant/preview", json=ref)).status_code == 404
             select = await dot.post("/api/assistant/select", json=ref)
             assert select.status_code == 200, select.text
             assert select.json()["review_url"].endswith(ref["quote_id"])
+            preview = await public.post("/api/assistant/preview", json=ref)
+            assert preview.status_code == 200 and set(preview.json()) == {"offer"}
+            assert preview.json()["offer"]["from"] == "Москва"
+            assert "no-store" in preview.headers["cache-control"]
+            for secret in ("TEST1234", "test@example.invalid", "opaque-synthetic", payment_link, "checkout_ref", "profiles"):
+                assert secret not in preview.text
+            assert (await public.post("/api/assistant/owner/prepare", json={
+                **ref, "profile_id": "primary", "expected_version": 1,
+            })).status_code == 401
+            if confirm_action == "success":
+                second_grant = await pairing.start()
+                second_invite = await pairing.approve_for_owner_browser(second_grant.approval_token, 101)
+                async with httpx.AsyncClient(**kwargs) as second_device:
+                    redemption = await second_device.post("/api/assistant/owner/redeem", json={"invitation": second_invite})
+                    assert redemption.status_code == 200
+                    assert (await second_device.post("/api/assistant/owner/quote", json=ref)).status_code == 200
             assert (await dot.post("/api/assistant/receipt", json=ref)).json() == {"state": "waiting"}
             assert (await dot.post("/api/assistant/owner/quote", json=ref)).status_code == 403
             assert (await intruder.post("/api/assistant/owner/quote", json=ref)).status_code == 409

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
   <title>Туту · Проверка билета</title>
   <link rel="stylesheet" href="/assets/assistant-owner-review.css">
   <script defer src="/assets/assistant-owner-review.js"></script>
@@ -55,6 +56,10 @@
           <span>Я сверил поездку, цену, данные пассажира и email получателя</span>
         </label>
         <button id="owner-send" type="button" class="button" disabled>Подтвердить и получить ссылку</button>
+      </section>
+      <section id="public-actions" class="actions" hidden>
+        <a id="public-tutu" class="button" rel="noopener noreferrer">Открыть Туту</a>
+        <p class="fine centered">По этой ссылке бронь не создана. На Туту нужно заново выбрать рейс и место.</p>
       </section>
       <section id="owner-ready" class="actions" hidden>
         <a id="owner-pay" class="button" rel="noopener noreferrer">Оплатить на Туту <span aria-hidden="true">↗</span></a>
