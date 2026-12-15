@@ -3,12 +3,14 @@ const statusNode = document.getElementById("status");
 const searchSection = document.getElementById("flight-search");
 const pair = document.getElementById("pair");
 const telegram = document.getElementById("telegram");
+const reconnect = document.getElementById("reconnect");
 async function refresh() {
     try {
         const res = await fetch("/api/assistant/status", {cache: "no-store"});
         if (!res.ok) throw new Error();
         const {connected} = await res.json();
         searchSection.hidden = !connected;
+        reconnect.hidden = !connected;
         if (connected) {
             statusNode.textContent = "Подключено.";
             telegram.hidden = true;
@@ -18,30 +20,35 @@ async function refresh() {
             pair.disabled = false;
         }
     } catch {
+        reconnect.hidden = true;
         statusNode.textContent = "Не удалось проверить подключение.";
         pair.disabled = true;
     }
 }
-pair.addEventListener("click", async () => {
-    pair.disabled = true;
+async function startPairing(renew) {
+    pair.disabled = reconnect.disabled = true;
     telegram.hidden = true;
     try {
-        const res = await fetch("/api/assistant/pair", {
+        const res = await fetch(renew ? "/api/assistant/pair?reconnect=true" : "/api/assistant/pair", {
             method: "POST", headers: {"Content-Type": "application/json"}, body: "{}",
         });
         if (!res.ok) throw new Error();
         const data = await res.json();
         const url = new URL(data.telegram_url);
         if (url.origin !== "https://t.me" || !/^\d{6}$/.test(data.code)) throw new Error();
+        reconnect.hidden = true;
+        searchSection.hidden = true;
         telegram.href = url.href;
         telegram.hidden = false;
         statusNode.textContent = "Код для сверки в Telegram: " + data.code;
     } catch {
         statusNode.textContent = "Не удалось начать подключение. Проверьте подключение и повторите.";
     } finally {
-        pair.disabled = false;
+        pair.disabled = reconnect.disabled = false;
     }
-});
+}
+pair.addEventListener("click", () => startPairing(false));
+reconnect.addEventListener("click", () => startPairing(true));
 document.getElementById("check").addEventListener("click", refresh);
 refresh();
 
