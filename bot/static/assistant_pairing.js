@@ -148,6 +148,7 @@ async function prepareReview(quoteId, row, button) {
         const monitor = {quoteId, row, check, output};
         check.addEventListener("click", () => startReceiptWatch(monitor));
         row.append(" ", link, " ", check, " ", output);
+        if (data.chat_order) addChatOrder(row, monitor);
         startReceiptWatch(monitor);
     } catch {
         flightStatus.textContent = "Не удалось подготовить сверку. Проверьте подключение и актуальность рейса.";
@@ -155,6 +156,120 @@ async function prepareReview(quoteId, row, button) {
     }
 }
 
+function addChatOrder(row, monitor) {
+    const quoteId = monitor.quoteId;
+    const panel = document.createElement("section");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.textContent = "Подготовить заказ для чата";
+    const note = document.createElement("p");
+    note.setAttribute("role", "status");
+    panel.append(open, note);
+    row.append(panel);
+    async function request(step, data) {
+        const res = await fetch("/api/assistant/order/" + step, {
+            method: "POST", cache: "no-store", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({quote_id: quoteId, ...data}),
+        });
+        const result = await res.json();
+        if (!res.ok) {
+            const error = new Error(typeof result.detail === "string" ? result.detail : result.detail?.message || "Не удалось выполнить запрос.");
+            error.status = res.status;
+            error.code = result.detail?.code;
+            throw error;
+        }
+        return result;
+    }
+
+    open.addEventListener("click", async () => {
+        open.disabled = true;
+        panel.replaceChildren(open, note);
+        note.textContent = "Проверяю сохранённые документы…";
+        try {
+            const saved = await request("documents", {});
+            if (!saved.profiles.length) {
+                note.textContent = "Нет подходящего сохранённого документа. Можно оформить напрямую на Туту.";
+                open.disabled = false;
+                return;
+            }
+            const picker = document.createElement("select");
+            picker.setAttribute("aria-label", "Документ для заказа");
+            const empty = document.createElement("option");
+            empty.textContent = "Выберите документ";
+            empty.value = "";
+            picker.append(empty);
+            for (const profile of saved.profiles) {
+                const option = document.createElement("option");
+                option.textContent = [profile.name, profile.document_type, profile.document].join(" · ");
+                option.value = profile.id;
+                picker.append(option);
+            }
+            const prepare = document.createElement("button");
+            prepare.type = "button";
+            prepare.textContent = "Сверить цену и паспорт";
+            prepare.disabled = true;
+            picker.addEventListener("change", () => { prepare.disabled = !picker.value; });
+            note.textContent = "";
+            panel.append(picker, prepare);
+            prepare.addEventListener("click", async () => {
+                const profileId = picker.value;
+                if (!profileId) return;
+                picker.disabled = prepare.disabled = true;
+                note.textContent = "Сверяю актуальные условия…";
+                try {
+                    const order = await request("prepare", {profile_id: profileId, expected_version: saved.profile_version});
+                    const offer = order.offer_summary;
+                    const person = order.profile_masked;
+                    const summary = document.createElement("p");
+                    summary.textContent = [offer.from + " → " + offer.to, offer.departure_at,
+                        (offer.segments || []).map(x => x.flight).join(" / "),
+                        offer.car_number ? "вагон " + offer.car_number : "",
+                        offer.seat_number ? "место " + offer.seat_number : "",
+                        offer.price_amount + " " + offer.price_currency, person.name,
+                        person.document_type + " " + person.document, person.email].filter(Boolean).join(" · ");
+                    note.textContent = "Брони пока нет. Сначала покажите эти условия в чате и получите явное подтверждение заказа.";
+                    const tag = document.createElement("label");
+                    const approved = document.createElement("input");
+                    approved.type = "checkbox";
+                    tag.append(approved, " Пользователь подтвердил этот заказ в чате");
+                    const submit = document.createElement("button");
+                    submit.type = "button";
+                    submit.textContent = "Создать бронь без оплаты";
+                    submit.disabled = true;
+                    approved.addEventListener("change", () => { submit.disabled = !approved.checked; });
+                    panel.replaceChildren(open, note, summary, tag, submit);
+                    submit.addEventListener("click", async () => {
+                        if (!approved.checked || submit.disabled) return;
+                        submit.disabled = approved.disabled = true;
+                        note.textContent = "Отправляю бронь…";
+                        try {
+                            const result = await request("confirm", {
+                                confirmed: true, profile_id: profileId, confirmation_token: order.confirmation_token,
+                            });
+                            note.textContent = result.state === "ready" ? "Бронь создана, не оплачена." :
+                                "Не удалось получить ссылку. Проверьте статус, не создавайте дубль.";
+                        } catch (error) {
+                            if (error.code === "PRICE_CHANGED") {
+                                note.textContent = "Цена изменилась. Сверьте заново и получите новое подтверждение.";
+                                open.disabled = false;
+                            } else {
+                                note.textContent = error.message + " Не отправляйте заказ повторно без проверки статуса.";
+                            }
+                        } finally {
+                            startReceiptWatch(monitor);
+                        }
+                    });
+                } catch (error) {
+                    note.textContent = error.message;
+                    open.disabled = false;
+                }
+            });
+        } catch (error) {
+            note.textContent = error.message;
+            open.disabled = false;
+        }
+    });
+}
 
 function startReceiptWatch(monitor) {
     if (receiptWatch && receiptWatch !== monitor) stopReceiptWatch();

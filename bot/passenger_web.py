@@ -1186,6 +1186,12 @@ class AssistantOwnerPrepare(AssistantQuoteSelection):
     expected_version: int
 
 
+class AssistantChatConfirm(AssistantQuoteSelection):
+    profile_id: str = Field(min_length=1, max_length=80)
+    confirmation_token: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    confirmed: bool
+
+
 class AssistantOwnerConfirm(AssistantQuoteSelection):
     profile_id: str = Field(min_length=1, max_length=80)
     confirmation_token: str = Field(min_length=32, max_length=64)
@@ -1203,7 +1209,10 @@ async def assistant_select_quote(data: AssistantQuoteSelection, request: Request
     _rate_limit(f"assistant-selection-owner:{owner}", 6)
     if not await assistant_booking.select(token, data.quote_id):
         raise HTTPException(409, "Предложение истекло или принадлежит другому браузеру")
-    return {"review_url": f"{EXPECTED_ORIGIN}/assistant/review#quote={data.quote_id}"}
+    result = {"review_url": f"{EXPECTED_ORIGIN}/assistant/review#quote={data.quote_id}"}
+    if _chat_order_allowed(owner):
+        result["chat_order"] = True
+    return result
 
 
 async def _assistant_owner_session(request: Request, quote_id: str, *, allow_receipt: bool = False) -> dict:
@@ -1305,10 +1314,79 @@ async def assistant_owner_confirm(data: AssistantOwnerConfirm, request: Request)
     session = await _assistant_owner_session(request, data.quote_id)
     if not data.confirmed or not data.reviewed_full:
         raise HTTPException(422, "Подтвердите проверенные данные")
+    return await _confirm_assistant_order(data, request, session, _assistant_owner_session)
+
+
+def _chat_order_allowed(owner: int) -> bool:
+    # First-party pilot only; do not extend previously approved guest grants.
+    from bot.handlers.admin import ADMIN_IDS
+    return owner in ADMIN_IDS
+
+
+async def _assistant_chat_order_session(request: Request, quote_id: str, *, allow_receipt: bool = False):
+    _enabled_pairing_bot()
+    token = request.cookies.get(ASSISTANT_COOKIE, "")
+    owner = await assistant_pairing.owner_for_checkout(token)
+    if owner is None:
+        raise HTTPException(401, "Сначала подключите помощника")
+    if not _chat_order_allowed(owner) or request.cookies.get(OWNER_REVIEW_COOKIE):
+        raise HTTPException(403, "Этот способ оформления недоступен")
+    _rate_limit(f"assistant-chat-order:{owner}", 20)
+    session = await assistant_booking.chat_session(token, quote_id, receipt=allow_receipt)
+    if not session or session["telegram_id"] != owner:
+        raise HTTPException(409, "Предложение истекло или разовое подключение не было завершено")
+    return session
+
+
+def _chat_document(profile):
+    mask = _mask_profile(profile)
+    return {key: mask[key] for key in ("name", "document_type", "document", "email")}
+
+
+@app.post("/api/assistant/order/documents")
+async def assistant_chat_documents(data: AssistantQuoteSelection, request: Request):
+    session = await _assistant_chat_order_session(request, data.quote_id)
+    if session["checkout_state"] not in {"DRAFT", "READY"}:
+        raise HTTPException(409, "Оформление уже начато")
+    loaded = await _load_profile(session["telegram_id"])
+    collection, version = loaded or ({}, 0)
+    rail = session["payload"].get("product_type") == "rail"
+    profiles = []
+    for key, profile in _profiles(collection).items():
+        mask = _mask_profile(profile)
+        if mask["single_booking_supported"] and (rail or mask["avia_ready"]):
+            profiles.append({"id": key, **_chat_document(profile)})
+    return {"profile_version": version, "profiles": profiles}
+
+
+@app.post("/api/assistant/order/prepare")
+async def assistant_chat_prepare(data: AssistantOwnerPrepare, request: Request):
+    session = await _assistant_chat_order_session(request, data.quote_id)
+    if session["checkout_state"] not in {"DRAFT", "READY"}:
+        raise HTTPException(409, "Оформление уже начато")
+    current = await _reprice_assistant_offer(session["payload"])
+    session = await _assistant_chat_order_session(request, data.quote_id)
+    if not await assistant_booking.replace_review_price(session, current):
+        raise HTTPException(409, "Предложение истекло или оформление уже началось")
+    return await _prepare_saved_booking(
+        BookingPrepare(profile_id=data.profile_id, expected_version=data.expected_version, review_full=False),
+        {**session, "payload": current, "checkout_state": "DRAFT"}, masked_chat=True,
+    )
+
+
+@app.post("/api/assistant/order/confirm")
+async def assistant_chat_confirm(data: AssistantChatConfirm, request: Request):
+    session = await _assistant_chat_order_session(request, data.quote_id)
+    if not data.confirmed:
+        raise HTTPException(422, "Подтвердите конкретный заказ в чате")
+    return await _confirm_assistant_order(data, request, session, _assistant_chat_order_session, masked_chat=True)
+
+
+async def _confirm_assistant_order(data, request, session, get_session, *, masked_chat=False):
     if session["checkout_state"] != "READY":
         raise HTTPException(409, "Оформление уже начато или завершено")
     current = await _reprice_assistant_offer(session["payload"])
-    updated = await _assistant_owner_session(request, data.quote_id)
+    updated = await get_session(request, data.quote_id)
     if updated["payload"] != session["payload"] or updated["checkout_state"] != "READY":
         raise HTTPException(409, "Данные сверки изменились")
     if current["offer_summary"] != session["payload"]["offer_summary"]:
@@ -1319,12 +1397,12 @@ async def assistant_owner_confirm(data: AssistantOwnerConfirm, request: Request)
         })
     await _confirm_saved_booking(
         BookingConfirmation(profile_id=data.profile_id, confirmation_token=data.confirmation_token,
-                            confirmed=True, reviewed_full=True),
-        updated, refreshed_assistant_ref=current["checkout_ref"],
+                            confirmed=True, reviewed_full=not masked_chat),
+        updated, refreshed_assistant_ref=current["checkout_ref"], masked_chat=masked_chat,
     )
     # The provider call can outlive the review or its grant. Release only the
     # persisted result, after rechecking the same owner/browser binding.
-    receipt = await _assistant_owner_session(request, data.quote_id, allow_receipt=True)
+    receipt = await get_session(request, data.quote_id, allow_receipt=True)
     payment = _assistant_payment(receipt)
     return {
         "ok": True, "state": "ready" if "pay_url" in payment else "unavailable", **payment,
@@ -1540,11 +1618,11 @@ async def api_prepare_booking(data: BookingPrepare, request: Request):
     return await _prepare_saved_booking(data, session)
 
 
-async def _prepare_saved_booking(data: BookingPrepare, session: dict):
+async def _prepare_saved_booking(data: BookingPrepare, session: dict, *, masked_chat=False):
     if session["purpose"] != "booking" or session.get("checkout_state") not in {"DRAFT", "READY"}:
         raise HTTPException(409, "Создание или повторное подтверждение брони недоступно")
     await _require_no_previous_attempt(session)
-    if not data.review_full:
+    if not data.review_full and not masked_chat:
         raise HTTPException(422, "Откройте полные данные для сверки перед подтверждением")
     loaded = await _load_profile(session["telegram_id"])
     if not loaded:
@@ -1567,6 +1645,9 @@ async def _prepare_saved_booking(data: BookingPrepare, session: dict):
     )
     if not prepared:
         raise HTTPException(409, "Состояние оформления изменилось. Откройте форму заново.")
+    if masked_chat:
+        return {"booking_state": "READY", "profile_masked": _chat_document(profile),
+                "offer_summary": snapshot["summary"], "confirmation_token": confirmation_token}
     passengers=snapshot.get("passengers") or [snapshot["passenger"]]
     reviews=[_review_profile(p,passenger,snapshot["customer"]) for p,passenger in zip(profiles,passengers)]
     for i,review in enumerate(reviews):
@@ -1708,9 +1789,9 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
     return await _confirm_saved_booking(data, session)
 
 
-async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, refreshed_assistant_ref: dict | None = None):
+async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, refreshed_assistant_ref: dict | None = None, masked_chat: bool = False):
     _rate_limit(f"confirm-user:{session['telegram_id']}", 4)
-    if session["purpose"] != "booking" or not data.confirmed or not data.reviewed_full:
+    if session["purpose"] != "booking" or not data.confirmed or not (data.reviewed_full or masked_chat):
         raise HTTPException(422, "Нужно явно подтвердить пассажира, контакты, рейс и цену")
     if session.get("checkout_state") == "SUCCEEDED" and session.get("result_encrypted"):
         return _profile_crypto().decrypt(
