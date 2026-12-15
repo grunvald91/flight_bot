@@ -18,7 +18,7 @@ from database.models import AssistantFlightQuote, Base, PassengerProfile
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirm_action", ["success", "rotated_reference", "price_changed", "profile_changed", "revoked",
-                                          "revoked_during_provider_call", "untrusted_link", "expired_link", "self_service", "self_service_disabled"])
+                                          "revoked_during_provider_call", "untrusted_link", "expired_link", "self_service", "self_service_disabled", "chat"])
 async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, monkeypatch, confirm_action):
     monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
     day = (datetime.now(timezone.utc).date() + timedelta(days=5)).isoformat()
@@ -46,6 +46,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
         monkeypatch.setattr(web, "assistant_quotes", AssistantQuotes(sessions, search))
         monkeypatch.setattr(web, "assistant_booking", AssistantBooking(sessions))
         monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+        monkeypatch.setattr(web, "_chat_order_allowed", lambda owner: owner == 101 and confirm_action == "chat")
         monkeypatch.setattr(web, "crypto", ProfileCrypto(b"t" * 32))
         monkeypatch.setattr(web.tutu_mcp, "register_checkout_passengers", provider)
 
@@ -104,6 +105,31 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
             assert (await dot.post("/api/assistant/receipt", json=ref)).json() == {"state": "waiting"}
             assert (await dot.post("/api/assistant/owner/quote", json=ref)).status_code == 403
             assert (await intruder.post("/api/assistant/owner/quote", json=ref)).status_code == 409
+            if confirm_action == "chat":
+                assert select.json()["chat_order"] is True
+                documents = await dot.post("/api/assistant/order/documents", json=ref)
+                assert documents.status_code == 200, documents.text
+                assert (await public.post("/api/assistant/order/documents", json=ref)).status_code == 401
+                assert (await owner.post("/api/assistant/order/documents", json=ref)).status_code == 401
+                pdata = {**ref, "profile_id": "primary", "expected_version": documents.json()["profile_version"]}
+                prepared = await dot.post("/api/assistant/order/prepare", json=pdata)
+                assert prepared.status_code == 200, prepared.text
+                for response in (documents, prepared):
+                    assert "TEST1234" not in response.text and "test@example.invalid" not in response.text
+                    assert "••••••1234" in response.text
+                assert set(prepared.json()) == {"booking_state", "profile_masked", "offer_summary", "confirmation_token"}
+                provider.assert_not_awaited()
+                args = {**ref, "profile_id": "primary", "confirmation_token": prepared.json()["confirmation_token"]}
+                assert (await dot.post("/api/assistant/order/confirm", json={**args, "confirmed": False})).status_code == 422
+                provider.assert_not_awaited()
+                done = await dot.post("/api/assistant/order/confirm", json={**args, "confirmed": True})
+                assert done.status_code == 200 and done.json()["pay_url"] == payment_link, done.text
+                assert "TEST1234" not in done.text
+                provider.assert_awaited_once()
+                assert provider.call_args.kwargs["passengers"][0]["document"]["number"] == "TEST1234"
+                assert (await dot.post("/api/assistant/order/confirm", json={**args, "confirmed": True})).status_code == 409
+                provider.assert_awaited_once()
+                return
             quoted = await owner.post("/api/assistant/owner/quote", json=ref)
             assert quoted.status_code == 200, quoted.text
             assert "TEST1234" not in quoted.text
