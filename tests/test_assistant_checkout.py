@@ -18,8 +18,9 @@ from database.models import AssistantFlightQuote, Base, PassengerProfile
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirm_action", ["success", "rotated_reference", "price_changed", "profile_changed", "revoked",
-                                          "revoked_during_provider_call", "untrusted_link", "expired_link", "self_service", "self_service_disabled", "chat"])
+                                          "revoked_during_provider_call", "untrusted_link", "expired_link", "self_service", "self_service_disabled", "chat", "chat_belarus"])
 async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, monkeypatch, confirm_action):
+    is_chat = confirm_action in {"chat", "chat_belarus"}
     monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
     day = (datetime.now(timezone.utc).date() + timedelta(days=5)).isoformat()
     start, end = day + "T09:05:00+03:00", day + "T10:35:00+03:00"
@@ -47,13 +48,14 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
         monkeypatch.setattr(web, "assistant_quotes", AssistantQuotes(sessions, search))
         monkeypatch.setattr(web, "assistant_booking", AssistantBooking(sessions))
         monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
-        monkeypatch.setattr(web, "_chat_order_allowed", lambda owner: owner == 101 and confirm_action == "chat")
+        monkeypatch.setattr(web, "_chat_order_allowed", lambda owner: owner == 101 and is_chat)
         monkeypatch.setattr(web, "crypto", ProfileCrypto(b"t" * 32))
         monkeypatch.setattr(web.tutu_mcp, "register_checkout_passengers", provider)
 
         synthetic = web._validated_profile(web.ProfileInput(
             first_name="TEST", last_name="PASSENGER", birthday="1990-01-01",
-            sex="MALE", document_type="FOREIGN_PASSPORT", document_number="TEST1234",
+            sex="MALE", document_type=("BELARUSIAN_PASSPORT" if confirm_action == "chat_belarus" else "FOREIGN_PASSPORT"),
+            document_number="TEST1234",
             expires_at="2099-01-01", email="test@example.invalid", phone="+79990001122",
             storage_consent=True,
         ))
@@ -75,7 +77,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
         async with (httpx.AsyncClient(**kwargs) as dot, httpx.AsyncClient(**kwargs) as owner,
                     httpx.AsyncClient(**kwargs) as intruder, httpx.AsyncClient(**kwargs) as public):
             dot.cookies.set(web.ASSISTANT_COOKIE, challenge.browser_token, domain=domain)
-            if confirm_action != "chat":
+            if not is_chat:
                 assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": invite})).status_code == 200
             assert (await intruder.post("/api/assistant/owner/redeem", json={"invitation": other_invite})).status_code == 200
 
@@ -107,7 +109,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
             assert (await dot.post("/api/assistant/receipt", json=ref)).json() == {"state": "waiting"}
             assert (await dot.post("/api/assistant/owner/quote", json=ref)).status_code == 403
             assert (await intruder.post("/api/assistant/owner/quote", json=ref)).status_code == 409
-            if confirm_action == "chat":
+            if is_chat:
                 assert select.json()["chat_order"] is True
                 exact = "https://mtp-deeplink.tutu.ru/api/v1/deeplink/explicit/avia?fixture=1"
                 deeplink = AsyncMock(return_value={"kind": "deeplink", "checkout_url": exact})
@@ -143,7 +145,11 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
                 assert done.status_code == 200 and done.json()["pay_url"] == payment_link, done.text
                 assert "TEST1234" not in done.text
                 provider.assert_awaited_once()
-                assert provider.call_args.kwargs["passengers"][0]["document"]["number"] == "TEST1234"
+                doc = provider.call_args.kwargs["passengers"][0]["document"]
+                assert doc == {"document_type": "FOREIGN_PASSPORT", "number": "TEST1234", "expires_at": "2099-01-01"}
+                assert documents.json()["profiles"][0]["document_type"] == (
+                    "BELARUSIAN_PASSPORT" if confirm_action == "chat_belarus" else "FOREIGN_PASSPORT"
+                )
                 assert (await dot.post("/api/assistant/order/confirm", json={**args, "confirmed": True})).status_code == 409
                 provider.assert_awaited_once()
                 return

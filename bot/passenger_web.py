@@ -554,9 +554,10 @@ async def _recheck_ground(payload: dict) -> dict | None:
         raise HTTPException(409, "Не удалось подтвердить место и тариф. Вернитесь к выбору мест и проверьте цену заново.") from None
 
 
-def _validate_air_passenger(profile: dict, payload: dict, *, group=False, birth_citizenship=False) -> None:
+def _validate_air_passenger(profile: dict, payload: dict, *, group=False, birth_citizenship=False, allow_belarus_air=False) -> None:
     _validate_saved_profile(profile)
-    _require_supported_checkout_document(profile)
+    if not allow_belarus_air or group:
+        _require_supported_checkout_document(profile)
     birth_certificate=_document_type(profile)=="BIRTH_CERTIFICATE"
     try:
         ref = payload["checkout_ref"]
@@ -776,7 +777,7 @@ def _group_avia_selection(collection,data,payload):
                          "birth_citizenship_confirmed":bool(data.birth_citizenship_confirmed and any(p["document"]["document_type"]=="BIRTH_CERTIFICATE" for p in passengers))}
 
 
-def _booking_selection(collection, data, payload):
+def _booking_selection(collection, data, payload, *, assistant_belarus_air=False):
     """The submitted order is the seat assignment, not a set of passengers."""
     mode=payload.get("product")
     # Assistant exact-seat quotes have their own trusted product_type contract.
@@ -807,8 +808,17 @@ def _booking_selection(collection, data, payload):
         raise HTTPException(422,"Выберите отдельного пассажира для каждого места.")
     if count==1:
         profile=_selected_profile(collection,ids[0])
-        _validate_booking_passenger(profile,payload)
+        by_air = assistant_belarus_air and mode in (None, "avia") and payload.get("product_type") in (None, "avia") and _document_type(profile) == "BELARUSIAN_PASSPORT"
+        if by_air:
+            _validate_air_passenger(profile, payload, allow_belarus_air=True)
+        else:
+            _validate_booking_passenger(profile,payload)
         snapshot=_booking_snapshot(profile,payload)
+        if by_air:
+            # Keep the saved document type intact. Tutu documents FOREIGN_PASSPORT
+            # as its generic non-Russian passport kind; do not guess a gateway code.
+            document = snapshot["passenger"]["document"]
+            snapshot["passenger"]["document"] = {**document, "document_type": "FOREIGN_PASSPORT"}
         return ids,[profile],snapshot
     if mode not in ("rail","bus"):
         raise HTTPException(409,"Групповое оформление этого предложения недоступно.")
@@ -1398,7 +1408,9 @@ async def assistant_chat_documents(data: AssistantQuoteSelection, request: Reque
     profiles = []
     for key, profile in _profiles(collection).items():
         mask = _mask_profile(profile)
-        if mask["single_booking_supported"] and (rail or mask["avia_ready"]):
+        by_air = (not rail and mask["document_type"] == "BELARUSIAN_PASSPORT"
+                  and mask["age_years"] >= 18)
+        if by_air or (mask["single_booking_supported"] and (rail or mask["avia_ready"])):
             profiles.append({"id": key, **_chat_document(profile)})
     return {"profile_version": version, "profiles": profiles}
 
@@ -1674,7 +1686,9 @@ async def _prepare_saved_booking(data: BookingPrepare, session: dict, *, masked_
     collection, profile_version = loaded
     if data.expected_version != profile_version:
         raise HTTPException(409, "Список изменился. Откройте форму заново.")
-    ids,profiles,snapshot = _booking_selection(collection,data,session["payload"])
+    ids,profiles,snapshot = _booking_selection(
+        collection, data, session["payload"], assistant_belarus_air=masked_chat,
+    )
     profile=profiles[0]
     await _quote_family_rail(snapshot,session["payload"])
     snapshot_hash = _selection_fingerprint(snapshot,ids,session["telegram_id"])
@@ -1852,7 +1866,9 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
     if not loaded:
         raise HTTPException(409, "Сначала сохраните профиль пассажира")
     collection, profile_version = loaded
-    ids,profiles,snapshot = _booking_selection(collection,data,session["payload"])
+    ids,profiles,snapshot = _booking_selection(
+        collection, data, session["payload"], assistant_belarus_air=masked_chat,
+    )
     profile=profiles[0]
     if data.reviewed_profile is not None:
         if len(ids)!=1:
