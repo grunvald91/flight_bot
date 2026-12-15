@@ -1244,6 +1244,16 @@ def _assistant_payment(session: dict) -> dict:
     return {"pay_url": _validate_payment_url(result["pay_url"]), "expires_at": expires}
 
 
+@app.post("/api/assistant/preview")
+async def assistant_public_preview(data: AssistantQuoteSelection, request: Request):
+    _enabled_pairing_bot()
+    _rate_limit(f"assistant-preview:{request.client.host if request.client else 'unknown'}", 40)
+    offer = await assistant_booking.preview(data.quote_id)
+    if not offer:
+        raise HTTPException(404, "Предложение истекло или больше не доступно для просмотра")
+    return {"offer": offer}
+
+
 @app.post("/api/assistant/owner/quote")
 async def assistant_owner_quote(data: AssistantQuoteSelection, request: Request):
     session = await _assistant_owner_session(request, data.quote_id, allow_receipt=True)
