@@ -190,3 +190,52 @@ def test_private_owner_review(monkeypatch, rail, width, height, final_state):
         assert len(confirm) == 2
         assert not errors
         browser.close()
+
+
+def test_public_ticket_preview_on_mobile_without_a_paired_browser(monkeypatch):
+    monkeypatch.setattr(web, "_enabled_pairing_bot", lambda: "test_bot")
+    async def load_assets():
+        paths = ("/assistant/review", "/assets/assistant-owner-review.css", "/assets/assistant-owner-review.js")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app), base_url=HOST) as client:
+            return {path: await client.get(path) for path in paths}
+
+    assets = asyncio.run(load_assets())
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.getenv("REVIEW_CHROMIUM") or None)
+        page = browser.new_page(viewport={"width": 360, "height": 800}, is_mobile=True, has_touch=True)
+        requested = []
+
+        def dispatch(route):
+            path = route.request.url.removeprefix(HOST)
+            requested.append(path)
+            if path in assets:
+                r = assets[path]
+                route.fulfill(status=r.status_code, headers=dict(r.headers), body=r.text)
+            elif path == "/api/assistant/owner/status":
+                route.fulfill(json={"connected": False})
+            elif path == "/api/assistant/preview":
+                assert route.request.post_data_json == {"quote_id": TOKEN}
+                route.fulfill(json={"offer": {
+                    "transport": "rail", "from": "Брест", "to": "Минск",
+                    "train_number": "728Б", "car_number": "1", "seat_number": "18",
+                    "price_amount": "1159.13", "price_currency": "RUB",
+                    "segments": [{"from": "Брест", "to": "Минск", "flight": "728Б"}],
+                }})
+            else:
+                route.abort()
+
+        page.route("**/*", dispatch)
+        url = f"{HOST}/assistant/review#quote={TOKEN}"
+        page.goto(url)
+        expect = playwright.expect
+        expect(page.locator("#owner-trip")).to_contain_text("Брест → Минск")
+        expect(page.get_by_text("Место 18", exact=True)).to_be_visible()
+        expect(page.get_by_role("link", name="Открыть Туту")).to_have_attribute("href", "https://www.tutu.ru/poezda/")
+        expect(page.locator("#owner-passenger")).to_be_hidden()
+        expect(page.locator("#owner-send")).to_be_hidden()
+        page.reload()
+        expect(page.locator("#owner-trip")).to_contain_text("Брест → Минск")
+        assert page.url == url
+        assert not any(path in requested for path in ("/api/assistant/owner/quote", "/api/assistant/owner/prepare",
+                                                       "/api/assistant/owner/confirm"))
+        browser.close()
