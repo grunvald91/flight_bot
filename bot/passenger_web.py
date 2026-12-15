@@ -1343,6 +1343,50 @@ def _chat_document(profile):
     return {key: mask[key] for key in ("name", "document_type", "document", "email")}
 
 
+@app.post("/api/assistant/order/manual-avia")
+async def assistant_manual_avia(data: AssistantQuoteSelection, request: Request):
+    # The user selected this flight, but the public Tutu link never gets any
+    # passenger data. Only the provider's ordinary form sets document/country.
+    session = await _assistant_chat_order_session(request, data.quote_id)
+    if session["checkout_state"] != "DRAFT" or session["payload"].get("product_type") == "rail":
+        raise HTTPException(409, "Нужен новый авиабилет, по которому ещё не начато оформление")
+    current = await _reprice_assistant_offer(session["payload"])
+    latest = await _assistant_chat_order_session(request, data.quote_id)
+    if latest["checkout_state"] != "DRAFT" or latest["payload"] != session["payload"]:
+        raise HTTPException(409, "Состояние билета изменилось. Обновите поиск.")
+    allowed = {
+        "offer_hash", "departure_geo_city_id", "arrival_geo_city_id", "departure_at",
+        "service_class", "passengers_full", "passengers_child", "passengers_infant",
+        "card_id", "result_id", "departure_avia_id", "arrival_avia_id",
+    }
+    raw = _safe_avia_offer(current["checkout_ref"])
+    lookup = {k: v for k, v in raw.items() if k in allowed}
+    try:
+        fallback = current.get("manual_search_url", "")
+        if "\\" in fallback or any(c.isspace() for c in fallback):
+            raise ValueError("Invalid avia search URL")
+        fallback = _validate_payment_url(fallback)
+        parsed_fallback = urlparse(fallback)
+        if parsed_fallback.hostname not in {"avia.tutu.ru", "www.tutu.ru", "tutu.ru"}:
+            raise ValueError("Unknown avia search host")
+        # create_checkout_link for avia returns a URL; it neither holds nor registers.
+        result = await asyncio.wait_for(tutu_mcp.create_checkout_link({
+            "product_type": "avia", "search_results_url": fallback, **lookup,
+        }), timeout=20)
+        candidate = str(result.get("checkout_url") or "")
+        if "\\" in candidate or any(c.isspace() for c in candidate):
+            raise ValueError("Invalid avia link")
+        url = urlparse(candidate)
+        if (result.get("kind") == "deeplink" and url.scheme == "https"
+                and url.hostname == "mtp-deeplink.tutu.ru" and url.port in (None, 443)
+                and url.username is None and url.password is None and not url.fragment
+                and url.path.rstrip("/") == "/api/v1/deeplink/explicit/avia"):
+            return {"checkout_url": candidate, "offer": current["offer_summary"]}
+        raise ValueError("No exact avia checkout link")
+    except Exception:
+        raise HTTPException(409, "Туту не дал прямую ссылку на этот рейс. Обновите поиск или откройте Туту.") from None
+
+
 @app.post("/api/assistant/order/documents")
 async def assistant_chat_documents(data: AssistantQuoteSelection, request: Request):
     session = await _assistant_chat_order_session(request, data.quote_id)
