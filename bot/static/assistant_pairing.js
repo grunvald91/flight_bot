@@ -112,7 +112,7 @@ flightForm.addEventListener("submit", async (event) => {
             const select = document.createElement("button");
             select.type = "button";
             select.textContent = "Подготовить подтверждение";
-            select.addEventListener("click", () => prepareReview(q.quote_id, row, select));
+            select.addEventListener("click", () => prepareReview(q.quote_id, row, select, q.transport === "rail"));
             row.append(" ", select);
             flightQuotes.append(row);
         }
@@ -131,7 +131,7 @@ async function quoteRequest(path, quoteId) {
     if (!res.ok) throw new Error();
     return res.json();
 }
-async function prepareReview(quoteId, row, button) {
+async function prepareReview(quoteId, row, button, rail) {
     button.disabled = true;
     try {
         const data = await quoteRequest("/api/assistant/select", quoteId);
@@ -148,7 +148,7 @@ async function prepareReview(quoteId, row, button) {
         const monitor = {quoteId, row, check, output};
         check.addEventListener("click", () => startReceiptWatch(monitor));
         row.append(" ", link, " ", check, " ", output);
-        if (data.chat_order) addChatOrder(row, monitor);
+        if (data.chat_order) addChatOrder(row, monitor, rail);
         startReceiptWatch(monitor);
     } catch {
         flightStatus.textContent = "Не удалось подготовить сверку. Проверьте подключение и актуальность рейса.";
@@ -156,7 +156,7 @@ async function prepareReview(quoteId, row, button) {
     }
 }
 
-function addChatOrder(row, monitor) {
+function addChatOrder(row, monitor, rail) {
     const quoteId = monitor.quoteId;
     const panel = document.createElement("section");
     const open = document.createElement("button");
@@ -166,6 +166,37 @@ function addChatOrder(row, monitor) {
     note.setAttribute("role", "status");
     panel.append(open, note);
     row.append(panel);
+    if (!rail) {
+        const manual = document.createElement("button");
+        manual.type = "button";
+        manual.textContent = "Белорусский паспорт: ссылка на этот рейс";
+        const manualResult = document.createElement("p");
+        manualResult.setAttribute("role", "status");
+        const outside = document.createElement("section");
+        outside.append(manual, manualResult);
+        row.append(outside);
+        manual.addEventListener("click", async () => {
+            manual.disabled = true;
+            manualResult.textContent = "Проверяю выбранный рейс…";
+            try {
+                const result = await request("manual-avia", {});
+                const url = new URL(result.checkout_url);
+                if (url.protocol !== "https:" || !["www.tutu.ru", "tutu.ru", "avia.tutu.ru", "checkout.tutu.ru", "secure.tutu.ru"].includes(url.hostname)
+                    || !url.pathname.replace(/\/+$/, "").endsWith("/mtp-deeplink/explicit/avia")) {
+                    throw new Error("Не удалось проверить ссылку Туту.");
+                }
+                const link = document.createElement("a");
+                link.href = url.href;
+                link.rel = "noopener noreferrer";
+                link.textContent = "Открыть выбранный рейс на Туту";
+                manualResult.replaceChildren(link, " · На Туту выберите «Нероссийский документ». Паспорт не передан, бронь не создана.");
+            } catch (error) {
+                manualResult.textContent = error.message;
+            } finally {
+                manual.disabled = false;
+            }
+        });
+    }
     async function request(step, data) {
         const res = await fetch("/api/assistant/order/" + step, {
             method: "POST", cache: "no-store", headers: {"Content-Type": "application/json"},
