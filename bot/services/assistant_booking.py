@@ -26,14 +26,16 @@ class AssistantBooking:
         self.sessions, self.clock = sessions, clock
 
     def _mine(self, quote, browser_hash, now):
-        return select(AssistantFlightQuote, AssistantBrowserGrant.telegram_id).join(
+        stmt = select(AssistantFlightQuote, AssistantBrowserGrant.telegram_id).join(
             AssistantBrowserGrant,
             AssistantBrowserGrant.browser_hash == AssistantFlightQuote.browser_hash,
         ).where(
-            AssistantFlightQuote.id == quote, AssistantFlightQuote.browser_hash == browser_hash,
+            AssistantFlightQuote.id == quote,
             checkout_scope_condition(now),
             AssistantBrowserGrant.telegram_id.is_not(None), AssistantBrowserGrant.expires_at > now,
         )
+
+        return stmt if browser_hash is None else stmt.where(AssistantFlightQuote.browser_hash == browser_hash)
 
     async def select(self, browser_token, quote):
         if not _valid(browser_token) or not _valid(quote):
@@ -75,7 +77,7 @@ class AssistantBooking:
             return None
         now = self.clock()
         async with self.sessions() as s:
-            stmt = self._mine(quote, browser_hash, now).where(
+            stmt = self._mine(quote, None if owner is not None else browser_hash, now).where(
                 (AssistantFlightQuote.receipt_expires_at if receipt else AssistantFlightQuote.expires_at) > now
             )
             if owner is not None:
@@ -93,8 +95,38 @@ class AssistantBooking:
                 "purpose": "booking", "telegram_id": booking.telegram_id, "launch_id": booking.id,
                 "payload": booking.payload_json, "checkout_hash": booking.checkout_hash,
                 "checkout_state": booking.checkout_state, "result_encrypted": booking.result_encrypted,
-                "assistant_browser_hash": browser_hash,
+                "assistant_browser_hash": row[0].browser_hash,
             }
+
+    async def preview(self, quote):
+        """Read a selected draft's public itinerary without loading a profile."""
+        if not _valid(quote):
+            return None
+        now = self.clock()
+        async with self.sessions() as s:
+            stmt = self._mine(quote, None, now).join(
+                PassengerWebLaunch, PassengerWebLaunch.id == AssistantFlightQuote.launch_id,
+            ).where(
+                AssistantFlightQuote.expires_at > now,
+                PassengerWebLaunch.expires_at > now,
+                PassengerWebLaunch.telegram_id == AssistantBrowserGrant.telegram_id,
+                PassengerWebLaunch.purpose == "booking",
+                PassengerWebLaunch.checkout_state.in_(("DRAFT", "READY")),
+            ).with_only_columns(PassengerWebLaunch.payload_json)
+            payload = await s.scalar(stmt)
+        if not isinstance(payload, dict) or not isinstance(payload.get("offer_summary"), dict):
+            return None
+        summary = payload["offer_summary"]
+        visible = ("transport", "from", "to", "departure_at", "arrival_at", "price_amount",
+                   "price_currency", "service_class", "fare_family", "train_number",
+                   "car_number", "seat_number", "seat_type", "bedding_status")
+        offer = {k: summary[k] for k in visible if type(summary.get(k)) in (str, int, float)}
+        offer["segments"] = [
+            {k: leg[k] for k in ("from", "to", "flight", "departure_at", "arrival_at")
+             if isinstance(leg.get(k), str)}
+            for leg in summary.get("segments", []) if isinstance(leg, dict)
+        ]
+        return offer
 
     async def replace_review_price(self, session, payload):
         """Reprice a draft, invalidating any earlier confirmation without reopening a hold."""
