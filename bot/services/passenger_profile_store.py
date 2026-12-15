@@ -432,7 +432,7 @@ async def begin_booking_invocation(
     confirmation_token: str,
     snapshot_hash: str,
     profile_version: int,
-    *, assistant_browser_hash: str | None = None,
+    *, assistant_browser_hash: str | None = None, assistant_chat: bool = False,
 ) -> bool:
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
@@ -443,17 +443,21 @@ async def begin_booking_invocation(
             if assistant_browser_hash:
                 from database.models import AssistantBrowserGrant, AssistantOwnerReviewGrant
                 from bot.services.assistant_pairing import checkout_scope_condition
-                grant_guard.append(exists(
-                    select(1).select_from(AssistantBrowserGrant)
-                    .join(AssistantOwnerReviewGrant, AssistantOwnerReviewGrant.browser_hash == AssistantBrowserGrant.browser_hash)
-                    .where(AssistantBrowserGrant.browser_hash == assistant_browser_hash,
-                           AssistantBrowserGrant.telegram_id == telegram_id,
-                           checkout_scope_condition(now),
-                           AssistantBrowserGrant.expires_at > now,
-                           AssistantOwnerReviewGrant.telegram_id == telegram_id,
-                           AssistantOwnerReviewGrant.session_hash.is_not(None),
-                           AssistantOwnerReviewGrant.expires_at > now)
-                ))
+                active = select(1).select_from(AssistantBrowserGrant).where(
+                    AssistantBrowserGrant.browser_hash == assistant_browser_hash,
+                    AssistantBrowserGrant.telegram_id == telegram_id,
+                    checkout_scope_condition(now), AssistantBrowserGrant.expires_at > now,
+                )
+                if not assistant_chat:
+                    active = active.join(
+                        AssistantOwnerReviewGrant,
+                        AssistantOwnerReviewGrant.browser_hash == AssistantBrowserGrant.browser_hash,
+                    ).where(
+                        AssistantOwnerReviewGrant.telegram_id == telegram_id,
+                        AssistantOwnerReviewGrant.session_hash.is_not(None),
+                        AssistantOwnerReviewGrant.expires_at > now,
+                    )
+                grant_guard.append(active.exists())
             result = await session.execute(
                 update(PassengerWebLaunch)
                 .where(
