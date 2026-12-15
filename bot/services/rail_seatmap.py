@@ -1,5 +1,10 @@
 """Read-only railway seat geometry and selection rules."""
+import asyncio
+from base64 import b64encode
+from collections import OrderedDict
 from html import escape
+from xml.etree import ElementTree
+import httpx
 from math import isfinite
 from decimal import Decimal, InvalidOperation
 import re
@@ -97,8 +102,72 @@ def _rect(pos,size,width,height):
     return y,x,h,w
 
 
-def seatmap_html(car, selected):
-    """Render only upstream coordinates. No inferred occupied seats or external SVG."""
+_PLAN_URL = re.compile(r"https://cdn[1-3]\.tu-tu\.ru/images2/train/order/car/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+\.svg", re.ASCII)
+_PLAN_LIMIT = 512 * 1024
+_PLAN_CACHE = OrderedDict()
+
+
+def _plan_data(svg, width, height):
+    """Use provider SVG as an image, never as inline DOM or a navigable document."""
+    if not isinstance(svg, bytes) or len(svg) > _PLAN_LIMIT:
+        return None
+    try:
+        markup = svg.decode("utf-8-sig")
+        if re.search(r"<!\s*(doctype|entity)", markup, re.I):
+            return None
+        root = ElementTree.fromstring(markup)
+        if root.tag != "{http://www.w3.org/2000/svg}svg":
+            return None
+        if float(root.get("width", "").removesuffix("px")) != width:
+            return None
+        if float(root.get("height", "").removesuffix("px")) != height:
+            return None
+        if root.get("viewBox") and [float(x) for x in re.split(r"[\s,]+", root.get("viewBox").strip())] != [0, 0, width, height]:
+            return None
+        if any(node.tag.rsplit("}", 1)[-1] in {"script", "foreignObject", "image", "use", "style"}
+               or any(key.rsplit("}", 1)[-1].lower().startswith("on") for key in node.attrib)
+               for node in root.iter()):
+            return None
+    except (UnicodeError, ValueError, ElementTree.ParseError):
+        return None
+    return "data:image/svg+xml;base64," + b64encode(svg).decode("ascii")
+
+
+async def load_car_plan(car):
+    canvas = car.get("canvas")
+    if not isinstance(canvas, dict):
+        return None
+    url = canvas.get("svg_url")
+    if not isinstance(url, str) or not _PLAN_URL.fullmatch(url):
+        return None
+    cache_key = (url, str(canvas.get("width")), str(canvas.get("height")))
+    if cache_key in _PLAN_CACHE:
+        _PLAN_CACHE.move_to_end(cache_key)
+        return _PLAN_CACHE[cache_key]
+    try:
+        width, height = _num(canvas["width"]), _num(canvas["height"])
+        async with asyncio.timeout(3), httpx.AsyncClient(timeout=2.5, follow_redirects=False) as client:
+            async with client.stream("GET", url, headers={"Accept": "image/svg+xml"}) as response:
+                if response.status_code != 200 or response.headers.get("content-type", "").split(";")[0].strip().lower() != "image/svg+xml":
+                    return None
+                data = bytearray()
+                async for part in response.aiter_bytes(chunk_size=8192):
+                    data.extend(part)
+                    if len(data) > _PLAN_LIMIT:
+                        return None
+        svg = bytes(data)
+        if not _plan_data(svg, width, height):
+            return None
+    except (TimeoutError, httpx.HTTPError, ImportError, KeyError, TypeError, ValueError):
+        return None
+    _PLAN_CACHE[cache_key] = svg
+    while len(_PLAN_CACHE) > 24:
+        _PLAN_CACHE.popitem(last=False)
+    return svg
+
+
+def seatmap_html(car, selected, *, plan_svg=None):
+    """Overlay only available seats on the matching, unnumbered provider plan."""
     canvas=car.get("canvas") or {}
     width,height=_num(canvas["width"]),_num(canvas["height"])
     if not (1<=width<=3000 and 1<=height<=1000):
@@ -110,11 +179,18 @@ def seatmap_html(car, selected):
     for n,s in seats.items():
         rect=_rect(s["position"],s["size"],width,height)
         decks.setdefault(str(s.get("deck") or ""),[]).append((n,s,rect))
+    # The same picture cannot be assumed to describe two decks.
+    plan = _plan_data(plan_svg, width, height) if len(decks) == 1 and not (car.get("canvas") or {}).get("decks") else None
     panels=[]
     for deck,rows in sorted(decks.items()):
         shapes=[]
+        if plan:
+            # Rotate the plan and all overlay rectangles clockwise together.
+            shapes.append(f'<image href="{plan}" x="0" y="0" width="{width}" height="{height}" transform="matrix(0 1 -1 0 {height} 0)" style="filter:grayscale(1);opacity:.84"/>')
         for n,s,(x,y,w,h) in rows:
-            fill="#238a59" if n in selected else "#304d68"
+            if plan:
+                x = height - x - w
+            fill="#238a59" if n in selected else ("#1559ad" if plan else "#304d68")
             shapes.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="3" fill="{fill}" stroke="#8fa2bc" stroke-width=".5"/>')
             shapes.append(f'<text x="{x+w/2}" y="{y+h/2}" font-size="{min(w,h)*.43}" fill="white">{escape(n)}</text>')
         if len(decks)==1:
@@ -126,14 +202,18 @@ def seatmap_html(car, selected):
                         x,y,w,h=_rect(item,item,width,height)
                     except (ValueError,KeyError,TypeError):
                         continue
+                    if plan:
+                        x = height - x - w
                     label={"wc":"WC","conductor":"П","cooler":"В","garbage":"М"}[hint]
                     shapes.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="2" fill="#435166"/>')
                     shapes.append(f'<text x="{x+w/2}" y="{y+h/2}" font-size="{min(w,h)*.40}" fill="white">{label}</text>')
-        panel_width=min(440, max(180, int(height*1.6)))
+        panel_width=min(500, max(220, int(height*1.8))) if plan else min(440, max(180, int(height*1.6)))
+        backdrop = "#f3f6fa" if plan else "#17283c"
         panels.append((f'<h3>Этаж {escape(deck)}</h3>' if deck else "")+
-            f'<svg width="{panel_width}" viewBox="0 0 {height} {width}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="{height}" height="{width}" rx="8" fill="#17283c" stroke="#52657d"/><g text-anchor="middle" dominant-baseline="central">{"".join(shapes)}</g></svg>')
+            f'<svg width="{panel_width}" viewBox="0 0 {height} {width}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="{height}" height="{width}" rx="8" fill="{backdrop}" stroke="#52657d"/><g text-anchor="middle" dominant-baseline="central">{"".join(shapes)}</g></svg>')
     title=escape("Вагон "+str(car.get("car_number"))+" · "+CAR_TYPES.get(car.get("car_type"),"Тип уточняется"))
-    return '<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#0b1320;font:18px Inter,Arial,sans-serif;color:#f3f6fb}.frame{width:600px;box-sizing:border-box;padding:20px;text-align:center}h2,h3{margin:8px}p{font-size:15px;color:#a8bed6}svg{display:block;margin:auto} .panels{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}</style><div class="frame"><h2>'+title+'</h2><p>Синие — доступны · зелёные — выбраны</p><div class="panels">'+''.join('<div>'+p+'</div>' for p in panels)+'</div><p>Схема по координатам Туту. Отсутствующие места не показаны.</p></div>'
+    footnote = "Серые контуры кресел — недоступны на этом участке." if plan else "Полная схема недоступна. Показаны только свободные места."
+    return '<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#0b1320;font:18px Inter,Arial,sans-serif;color:#f3f6fb}.frame{width:600px;box-sizing:border-box;padding:20px;text-align:center}h2,h3{margin:8px}p{font-size:15px;color:#a8bed6}svg{display:block;margin:auto} .panels{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}</style><div class="frame"><h2>'+title+'</h2><p>Синие — доступны · зелёные — выбраны</p><div class="panels">'+''.join('<div>'+p+'</div>' for p in panels)+'</div><p>'+footnote+'</p></div>'
 
 
 def ticketed_category(age, requirements):

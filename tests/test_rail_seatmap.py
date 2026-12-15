@@ -2,7 +2,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import pytest
-from bot.services.rail_seatmap import available_seats,full_car,common_fares,nearby_groups,seatmap_html
+from bot.services.rail_seatmap import available_seats,full_car,common_fares,nearby_groups,seatmap_html, load_car_plan
 from bot.handlers import rail_seats
 
 def car():
@@ -17,7 +17,7 @@ def test_map_preserves_coordinates_and_selected_seat():
     out=seatmap_html(car(),["1"])
     assert 'x="51.0" y="133.0"' in out
     assert 'fill="#238a59"' in out and 'fill="#304d68"' in out
-    assert 'WC' in out and 'Отсутствующие места не показаны' in out
+    assert 'WC' in out and 'Полная схема недоступна' in out
     assert '>3</text>' not in out
     c=car()
     c["seats"][0]["position"]["x"]=99999
@@ -121,3 +121,30 @@ def test_child_price_depends_on_actual_assigned_seat():
     del c["seat_groups"][1]["fares"][0]["child_price"]
     assert not ticketed_fares(c,[("1","ADULT"),("2","CHILD")])
     assert not ticketed_fares(c,[("1","ADULT"),("1","CHILD")])
+
+
+def test_full_car_plan_uses_correct_rotation_and_keeps_only_live_numbers():
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="948" height="160"><rect width="948" height="160"/></svg>'
+    out=seatmap_html(car(),["1"],plan_svg=svg)
+    assert 'matrix(0 1 -1 0 160.0 0)' in out
+    assert 'x="78.0" y="133.0"' in out
+    assert 'data:image/svg+xml;base64,' in out
+    assert 'Серые контуры кресел' in out
+    assert '>3</text>' not in out
+    for bad in [svg.replace(b'948', b'800'), svg.replace(b'</svg>', b'<script/></svg>'),
+                b'<!DOCTYPE svg>' + svg, b'not XML']:
+        out=seatmap_html(car(),[],plan_svg=bad)
+        assert 'Полная схема недоступна' in out
+        assert 'data:image/svg+xml;base64,' not in out
+
+
+@pytest.mark.asyncio
+async def test_untrusted_or_missing_car_plan_url_uses_no_network():
+    for url in ('https://cdn1.tu-tu.ru.evil.invalid/images2/train/order/car/x.svg',
+                'https://cdn1.tu-tu.ru/images2/train/order/car/../x.svg',
+                'https://cdn1.tu-tu.ru/images2/train/order/car/x.svg?y=z',
+                'http://cdn1.tu-tu.ru/images2/train/order/car/x.svg',
+                None):
+        c=car()
+        c['canvas']['svg_url']=url
+        assert await load_car_plan(c) is None

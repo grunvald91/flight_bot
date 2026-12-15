@@ -7,7 +7,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, BufferedInputFile, InputMediaPhoto
 from bot.services.tutu_mcp import tutu_mcp, SearchResultCache
 from bot.services.rail_seatmap import (seat_id, available_seats, full_car, nearby_groups,
-                                       common_fares, seatmap_html, CAR_TYPES, SEAT_TYPES, FARES)
+                                       common_fares, load_car_plan, seatmap_html, CAR_TYPES, SEAT_TYPES, FARES)
 from bot.services.ticket_images import ticket_images
 from bot.services.ticket_presentation import replace_text, retire
 
@@ -238,7 +238,7 @@ async def _seats(cb,key,s,page=0):
         rows.append([btn(f"{FARES[fare]} · ≈ {total:.2f} ₽",f"rs:{key}:fare:{fare}")])
     rows.append([btn("Другой вагон",f"rs:{key}:cars:0"),btn("Обновить места",f"rs:{key}:refresh:0")])
     try:
-        diagram=seatmap_html(car,selected)
+        diagram=seatmap_html(car,selected,plan_svg=await load_car_plan(car))
     except (ValueError,TypeError,KeyError):
         diagram=None
         text+="Геометрия недоступна; выберите номер в списке.\n"
