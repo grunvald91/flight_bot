@@ -7,7 +7,7 @@ from sqlalchemy import select, update
 
 from bot.services.assistant_pairing import _digest, _now, _valid, checkout_scope_condition
 from bot.services.passenger_profile_store import _hash
-from database.models import AssistantBrowserGrant, AssistantFlightQuote, PassengerWebLaunch
+from database.models import AssistantBrowserGrant, AssistantFlightQuote, AssistantOwnerReviewGrant, PassengerWebLaunch
 
 
 def _stable_hold_key(payload):
@@ -72,7 +72,7 @@ class AssistantBooking:
             return await self.owner_session(browser, owner, quote) is not None
         return True
 
-    async def _get(self, browser_hash, quote, *, owner=None, receipt=False):
+    async def _get(self, browser_hash, quote, *, owner=None, receipt=False, chat=False):
         if not _valid(quote):
             return None
         now = self.clock()
@@ -82,6 +82,13 @@ class AssistantBooking:
             )
             if owner is not None:
                 stmt = stmt.where(AssistantBrowserGrant.telegram_id == owner)
+            if chat:
+                stmt = stmt.where(select(1).where(
+                    AssistantOwnerReviewGrant.browser_hash == AssistantBrowserGrant.browser_hash,
+                    AssistantOwnerReviewGrant.telegram_id == AssistantBrowserGrant.telegram_id,
+                    AssistantOwnerReviewGrant.session_hash.is_not(None),
+                    AssistantOwnerReviewGrant.expires_at > now,
+                ).exists())
             row = (await s.execute(stmt)).first()
             if not row or not row[0].launch_id:
                 return None
@@ -145,6 +152,11 @@ class AssistantBooking:
     async def owner_receipt(self, browser_hash, owner, quote):
         result = await self._get(browser_hash, quote, owner=owner, receipt=True)
         return result if result and result["checkout_state"] == "SUCCEEDED" else None
+
+    async def chat_session(self, browser_token, quote, *, receipt=False):
+        if not _valid(browser_token):
+            return None
+        return await self._get(_digest("browser", browser_token), quote, chat=True, receipt=receipt)
 
     async def receipt(self, browser_token, quote):
         if not _valid(browser_token):
