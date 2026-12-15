@@ -4,11 +4,19 @@ const searchSection = document.getElementById("flight-search");
 const pair = document.getElementById("pair");
 const telegram = document.getElementById("telegram");
 const reconnect = document.getElementById("reconnect");
+const checkConnection = document.getElementById("check");
+let checkingConnection = false;
 async function refresh() {
+    if (checkingConnection) return;
+    checkingConnection = checkConnection.disabled = true;
+    statusNode.textContent = "Проверяю подключение…";
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 9000);
     try {
-        const res = await fetch("/api/assistant/status", {cache: "no-store"});
+        const res = await fetch("/api/assistant/status", {cache: "no-store", signal: controller.signal});
         if (!res.ok) throw new Error();
         const {connected} = await res.json();
+        if (typeof connected !== "boolean") throw new Error();
         searchSection.hidden = !connected;
         reconnect.hidden = !connected;
         if (connected) {
@@ -20,9 +28,13 @@ async function refresh() {
             pair.disabled = false;
         }
     } catch {
+        searchSection.hidden = true;
         reconnect.hidden = true;
-        statusNode.textContent = "Не удалось проверить подключение.";
+        statusNode.textContent = "Проверка подключения не ответила. Нажмите «Проверить подключение».";
         pair.disabled = true;
+    } finally {
+        clearTimeout(timeout);
+        checkingConnection = checkConnection.disabled = false;
     }
 }
 async function startPairing(renew) {
@@ -49,7 +61,7 @@ async function startPairing(renew) {
 }
 pair.addEventListener("click", () => startPairing(false));
 reconnect.addEventListener("click", () => startPairing(true));
-document.getElementById("check").addEventListener("click", refresh);
+checkConnection.addEventListener("click", refresh);
 refresh();
 
 const flightForm = document.getElementById("flight-form");

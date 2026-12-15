@@ -19,7 +19,8 @@ function element() {
     };
 }
 
-function fixture(receipts) {
+function fixture(receipts, {hangFirstStatus = false} = {}) {
+    let statusCalls = 0;
     const timers = new Map(), elements = new Map(), calls = [];
     let timerId = 0;
     const context = vm.createContext({
@@ -35,6 +36,9 @@ function fixture(receipts) {
         clearTimeout(id) { timers.delete(id); },
         fetch: async (url, opts) => {
             calls.push([url, opts]);
+            if (url.endsWith("/status") && ++statusCalls === 1 && hangFirstStatus) {
+                return new Promise((_, reject) => opts.signal.addEventListener("abort", () => reject(new Error("aborted"))));
+            }
             const data = url.endsWith("/status") ? {connected: true} :
                 url.endsWith("/select") ? {review_url: "https://synthetic.invalid/assistant/review#quote=exact"} :
                 receipts.shift();
@@ -45,7 +49,7 @@ function fixture(receipts) {
     vm.runInContext(source, context);
     async function flush() { await new Promise(resolve => setImmediate(resolve)); }
     return {
-        calls, timers,
+        calls, timers, elements,
         async prepare() {
             const row = element(), button = element();
             await vm.runInContext("prepareReview", context)("exact", row, button);
@@ -111,4 +115,18 @@ test("stops a previous monitor when reviewing a new quote", async () => {
     assert.match(first.output.textContent, /Ожидается/);
     assert.match(second.output.textContent, /Срок ссылки/);
     assert.equal(f.timers.size, 0);
+});
+
+
+test("connection timeout leaves the existing link intact and re-enables status check", async () => {
+    const f = fixture([], {hangFirstStatus: true});
+    assert.equal(f.elements.get("check").disabled, true);
+    await f.tick(9000);
+    assert.match(f.elements.get("status").textContent, /не ответила/);
+    assert.equal(f.elements.get("check").disabled, false);
+    assert.equal(f.elements.get("flight-search").hidden, true);
+    await f.elements.get("check").events.click();
+    assert.equal(f.elements.get("status").textContent, "Подключено.");
+    assert.equal(f.elements.get("flight-search").hidden, false);
+    assert.deepEqual(f.calls.map(([url]) => url), ["/api/assistant/status", "/api/assistant/status"]);
 });

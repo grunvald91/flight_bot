@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import logging
 import os
 import re
@@ -1041,9 +1042,22 @@ async def assistant_pairing_page():
 
 
 @app.get("/assets/assistant-pairing.js")
-async def assistant_pairing_js():
+async def assistant_pairing_js(request: Request):
     _enabled_pairing_bot()
-    return FileResponse(Path(__file__).parent / "static" / "assistant_pairing.js", media_type="application/javascript")
+    path = Path(__file__).parent / "static" / "assistant_pairing.js"
+    # This file is static; no credentials or user data are compressed.
+    headers = {"Vary": "Accept-Encoding"}
+    encodings = {}
+    for entry in request.headers.get("accept-encoding", "").lower().split(","):
+        coding, _, params = entry.strip().partition(";")
+        if coding in ("gzip", "*"):
+            match = re.fullmatch(r"\s*q\s*=\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*", params)
+            encodings[coding] = not params or bool(match and float(match[1]) > 0)
+    if encodings.get("gzip", encodings.get("*", False)):
+        return Response(gzip.compress(path.read_bytes(), compresslevel=9, mtime=0),
+                        media_type="application/javascript",
+                        headers={**headers, "Content-Encoding": "gzip"})
+    return FileResponse(path, media_type="application/javascript", headers=headers)
 
 
 class AssistantOwnerInvitation(BaseModel):
@@ -1120,7 +1134,12 @@ async def assistant_pair_start(request: Request, response: Response, reconnect: 
 @app.get("/api/assistant/status")
 async def assistant_pair_status(request: Request):
     _enabled_pairing_bot()
-    owner = await assistant_pairing.owner_for_checkout(request.cookies.get(ASSISTANT_COOKIE, ""))
+    try:
+        owner = await asyncio.wait_for(
+            assistant_pairing.owner_for_checkout(request.cookies.get(ASSISTANT_COOKIE, "")), timeout=6,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "Проверка подключения не ответила. Повторите проверку.") from None
     return {"connected": owner is not None}
 
 

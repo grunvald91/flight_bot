@@ -75,3 +75,32 @@ async def test_owner_redeem_is_separate_and_never_exposes_cookie_or_identity(mon
         assert (await owner.get("/api/assistant/owner/status")).json() == {"connected": True}
         assert (await owner.post("/api/assistant/pair", json={}, headers=headers)).status_code == 403
         assert (await owner.post("/api/profile/read", headers=headers, json={"profile_id": "primary"})).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_assistant_script_compressed_and_plain_match(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                 base_url=web.EXPECTED_ORIGIN) as client:
+        url = "/assets/assistant-pairing.js"
+        plain = await client.get(url, headers={"Accept-Encoding": "identity"})
+        packed = await client.get(url, headers={"Accept-Encoding": "br, gzip"})
+        declined = await client.get(url, headers={"Accept-Encoding": "gzip;q=0, *;q=1"})
+        assert plain.status_code == packed.status_code == declined.status_code == 200
+        assert plain.content == packed.content == declined.content
+        assert packed.headers["content-encoding"] == "gzip"
+        assert int(packed.headers["content-length"]) < len(plain.content) / 3
+        assert "content-encoding" not in plain.headers and "content-encoding" not in declined.headers
+        assert packed.headers["vary"] == "Accept-Encoding"
+        assert "no-store" in packed.headers["cache-control"]
+
+
+@pytest.mark.asyncio
+async def test_assistant_status_timeout_is_not_reported_as_unpaired(monkeypatch):
+    monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
+    monkeypatch.setattr(web.assistant_pairing, "owner_for_checkout", AsyncMock(side_effect=TimeoutError))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=web.app),
+                                 base_url=web.EXPECTED_ORIGIN) as client:
+        response = await client.get("/api/assistant/status")
+        assert response.status_code == 503
+        assert "connected" not in response.json()
