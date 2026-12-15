@@ -109,7 +109,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
             assert (await intruder.post("/api/assistant/owner/quote", json=ref)).status_code == 409
             if confirm_action == "chat":
                 assert select.json()["chat_order"] is True
-                exact = "https://avia.tutu.ru/mtp-deeplink/explicit/avia?fixture=1"
+                exact = "https://mtp-deeplink.tutu.ru/api/v1/deeplink/explicit/avia?fixture=1"
                 deeplink = AsyncMock(return_value={"kind": "deeplink", "checkout_url": exact})
                 monkeypatch.setattr(web.tutu_mcp, "create_checkout_link", deeplink)
                 assert (await public.post("/api/assistant/order/manual-avia", json=ref)).status_code == 401
@@ -122,7 +122,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
                 provider.assert_not_awaited()
                 deeplink.return_value = {"kind": "search_redirect", "checkout_url": exact}
                 assert (await dot.post("/api/assistant/order/manual-avia", json=ref)).status_code == 409
-                deeplink.return_value = {"kind": "deeplink", "checkout_url": "https://example.invalid/mtp-deeplink/explicit/avia"}
+                deeplink.return_value = {"kind": "deeplink", "checkout_url": "https://example.invalid/api/v1/deeplink/explicit/avia"}
                 assert (await dot.post("/api/assistant/order/manual-avia", json=ref)).status_code == 409
                 documents = await dot.post("/api/assistant/order/documents", json=ref)
                 assert documents.status_code == 200, documents.text
