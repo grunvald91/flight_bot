@@ -1791,6 +1791,8 @@ async def api_confirm_booking(data: BookingConfirmation, request: Request):
 
 async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, refreshed_assistant_ref: dict | None = None, masked_chat: bool = False):
     _rate_limit(f"confirm-user:{session['telegram_id']}", 4)
+    if masked_chat and (not session.get("assistant_browser_hash") or not _chat_order_allowed(session["telegram_id"])):
+        raise HTTPException(403, "Этот способ оформления недоступен")
     if session["purpose"] != "booking" or not data.confirmed or not (data.reviewed_full or masked_chat):
         raise HTTPException(422, "Нужно явно подтвердить пассажира, контакты, рейс и цену")
     if session.get("checkout_state") == "SUCCEEDED" and session.get("result_encrypted"):
@@ -1836,6 +1838,7 @@ async def _confirm_saved_booking(data: BookingConfirmation, session: dict, *, re
         session["launch_id"], session["telegram_id"], data.confirmation_token,
         snapshot_hash, profile_version,
         **({"assistant_browser_hash": session["assistant_browser_hash"]} if session.get("assistant_browser_hash") else {}),
+        **({"assistant_chat": True} if masked_chat else {}),
     )
     if not started:
         raise HTTPException(409, "Подтверждение устарело или данные изменились. Перечитайте сведения заново.")
