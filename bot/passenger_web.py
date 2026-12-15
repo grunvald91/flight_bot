@@ -1088,13 +1088,13 @@ async def assistant_owner_status(request: Request):
 
 
 @app.post("/api/assistant/pair")
-async def assistant_pair_start(request: Request, response: Response):
+async def assistant_pair_start(request: Request, response: Response, reconnect: bool = False):
     bot = _enabled_pairing_bot()
     if request.cookies.get(OWNER_REVIEW_COOKIE):
         raise HTTPException(403, "Пары создаются в браузере помощника")
     _rate_limit(f"assistant-pair:{request.client.host if request.client else 'unknown'}", 40)
     cookie = request.cookies.get(ASSISTANT_COOKIE, "")
-    if await assistant_pairing.owner_for_checkout(cookie):
+    if not reconnect and await assistant_pairing.owner_for_checkout(cookie):
         raise HTTPException(409, "Браузер уже подключён")
     challenge = await assistant_pairing.start()
     response.set_cookie(
