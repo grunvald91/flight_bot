@@ -17,7 +17,7 @@ const statusCheck = byId("owner-check-status");
 const recheck = byId("owner-recheck");
 const shipHosts = new Set(["tutu.ru", "www.tutu.ru", "avia.tutu.ru", "checkout.tutu.ru", "secure.tutu.ru"]);
 const TITLES = {
-    loading: "Проверьте поездку", offer: "Проверьте поездку", review: "Проверьте данные",
+    loading: "Проверьте поездку", preview: "Проверьте поездку", offer: "Проверьте поездку", review: "Проверьте данные",
     pending: "Создаём бронь", changed: "Цена изменилась", paid: "Бронь создана",
     unavailable: "Оплата недоступна",
 };
@@ -28,7 +28,7 @@ let unavailableReason = "";
 function state(name, focus = false) {
     screen.dataset.state = name;
     title.textContent = TITLES[name];
-    const full = name === "offer";
+    const full = name === "offer" || name === "preview";
     const checking = name === "offer" || name === "review";
     ui["owner-trip-card"].hidden = !full;
     ui["owner-price-card"].hidden = !full && name !== "changed";
@@ -37,6 +37,7 @@ function state(name, focus = false) {
     ui["owner-bedding-card"].hidden = !full || offer?.transport !== "rail";
     ui["owner-actions"].hidden = !checking && name !== "pending";
     ui["owner-ready"].hidden = name !== "paid";
+    ui["public-actions"].hidden = name !== "preview";
     statusCheck.hidden = name !== "unavailable" || unavailableReason === "not_sent";
     recheck.hidden = name !== "changed";
     check.disabled = name !== "review" || busy;
@@ -215,6 +216,28 @@ async function post(kind, body) {
     });
 }
 
+async function showPublicPreview(epoch) {
+    const res = await fetch("/api/assistant/preview", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({quote_id:quote}), cache:"no-store",
+    });
+    if (epoch !== generation) return;
+    if (!res.ok) {
+        quotePanel.hidden = true;
+        if (res.status === 404) notice("Предложение недоступно", "Ссылка действует 8 минут. Попросите помощника обновить билет.", "warn");
+        else notice("Не удалось загрузить билет", "Попробуйте обновить страницу.", "warn");
+        return;
+    }
+    const result = await res.json();
+    if (epoch !== generation) return;
+    renderOffer(result.offer);
+    clearPrivate();
+    quotePanel.hidden = false;
+    ui["public-tutu"].href = offer.transport === "rail" ? "https://www.tutu.ru/poezda/" : "https://avia.tutu.ru/";
+    state("preview");
+    notice();
+}
+
 async function refreshQuote(epoch, statusOnly = false) {
     const res = await post("quote", {quote_id:quote});
     if (epoch !== generation) return;
@@ -222,8 +245,7 @@ async function refreshQuote(epoch, statusOnly = false) {
         if (statusOnly) {
             notice("Статус недоступен", "Проверьте письмо от Туту или обратитесь в поддержку. Повторно не бронируйте.", "error", true);
         } else {
-            quotePanel.hidden = true;
-            notice("Предложение недоступно", "Ссылка действует 8 минут. Если она свежая, попросите помощника заново подключить этот браузер и прислать новую ссылку.", "warn");
+            await showPublicPreview(epoch);
         }
         return;
     }
@@ -305,7 +327,9 @@ async function start() {
         const connected = res.ok && (await res.json()).connected;
         if (epoch !== generation) return;
         if (!connected) {
-            if (redeemed && !redeemed.ok) {
+            if (quote) {
+                await showPublicPreview(epoch);
+            } else if (redeemed && !redeemed.ok) {
                 notice("Не удалось подключиться", "Ссылка для подключения могла истечь. Сама ссылка на билет не изменилась.", "warn");
             } else {
                 notice("Этот браузер не подключён", "Откройте ссылку на билет в том браузере, где подключали личный доступ.", "warn");
