@@ -285,3 +285,41 @@ async def test_exact_rail_seat_private_review_and_single_pay_link(tmp_path, monk
             }
     finally:
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_requires_a_fresh_private_approval(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    monkeypatch.setenv("ASSISTANT_PAIR_BOT_USERNAME", "Test_Atticket_Bot")
+    monkeypatch.setattr(web, "_rate_limit", lambda *args: None)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'reconnect.db'}")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        pairing = AssistantPairing(async_sessionmaker(engine, expire_on_commit=False))
+        monkeypatch.setattr(web, "assistant_pairing", pairing)
+        previous = await pairing.start()
+        previous_invite = await pairing.approve_for_owner_browser(previous.approval_token, 101)
+        kwargs = dict(transport=httpx.ASGITransport(app=web.app), base_url=web.EXPECTED_ORIGIN,
+                      headers={"Origin": web.EXPECTED_ORIGIN})
+        domain = urlsplit(web.EXPECTED_ORIGIN).hostname
+        async with httpx.AsyncClient(**kwargs) as dot, httpx.AsyncClient(**kwargs) as owner:
+            dot.cookies.set(web.ASSISTANT_COOKIE, previous.browser_token, domain=domain, path="/")
+            assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": previous_invite})).status_code == 200
+            assert (await owner.post("/api/assistant/pair?reconnect=true", json={})).status_code == 403
+            assert (await dot.post("/api/assistant/pair", json={})).status_code == 409
+            dot.cookies.clear()
+            dot.cookies.set(web.ASSISTANT_COOKIE, previous.browser_token, domain=domain, path="/")
+            fresh = await dot.post("/api/assistant/pair?reconnect=true", json={})
+            assert fresh.status_code == 200
+            assert fresh.cookies.get(web.ASSISTANT_COOKIE) != previous.browser_token
+            assert (await pairing.owner_for_checkout(fresh.cookies.get(web.ASSISTANT_COOKIE))) is None
+            assert await pairing.owner_for_checkout(previous.browser_token) == 101
+            challenge = parse_qs(urlsplit(fresh.json()["telegram_url"]).query)["start"][0]
+            invitation = await pairing.approve_for_owner_browser(challenge.removeprefix("ap_"), 101)
+            assert invitation
+            assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": invitation})).status_code == 200
+            assert (await owner.post("/api/assistant/owner/redeem", json={"invitation": invitation})).status_code == 401
+    finally:
+        await engine.dispose()
