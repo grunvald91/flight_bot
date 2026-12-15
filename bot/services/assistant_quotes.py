@@ -121,7 +121,11 @@ def normalize_offer(offer, expected_day):
         "arrival_at": out[-1]["arrival_at"], "price_amount": format(amount.normalize(), "f"),
         "price_currency": currency, "service_class": service_class, "fare_family": fare, "segments": out,
     }
-    return {"checkout_ref": clean, "offer_summary": summary, "fare_hash": fare_hash}
+    payload = {"checkout_ref": clean, "offer_summary": summary, "fare_hash": fare_hash}
+    search_url = ref.get("search_results_url") or offer.get("search_results_url")
+    if isinstance(search_url, str) and len(search_url) <= 3000:
+        payload["manual_search_url"] = search_url
+    return payload
 
 
 class AssistantQuotes:
