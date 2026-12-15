@@ -27,6 +27,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
         "price": {"amount": 4800, "currency": "RUB"},
         "checkout_ref": {
             "offer_hash": "opaque-synthetic", "departure_geo_city_id": "id-mow",
+            "search_results_url": "https://avia.tutu.ru/?fixture=1",
             "arrival_geo_city_id": "id-led", "departure_at": start, "passengers_full": 1,
         },
         "legs": [{"segments": [{"from": "Москва", "to": "Санкт-Петербург",
@@ -116,6 +117,7 @@ async def test_exact_quote_private_confirmation_and_payment_handoff(tmp_path, mo
                 assert manual.status_code == 200 and manual.json()["checkout_url"] == exact, manual.text
                 forwarded = deeplink.call_args.args[0]
                 assert forwarded["product_type"] == "avia" and forwarded["offer_hash"] == "opaque-synthetic"
+                assert forwarded["search_results_url"] == "https://avia.tutu.ru/?fixture=1"
                 assert not {"passengers", "customer", "document", "profile_id"} & forwarded.keys()
                 provider.assert_not_awaited()
                 deeplink.return_value = {"kind": "search_redirect", "checkout_url": exact}
