@@ -1376,10 +1376,12 @@ async def assistant_manual_avia(data: AssistantQuoteSelection, request: Request)
         candidate = str(result.get("checkout_url") or "")
         if "\\" in candidate or any(c.isspace() for c in candidate):
             raise ValueError("Invalid avia link")
-        url = _validate_payment_url(candidate)
-        path = urlparse(url).path.rstrip("/")
-        if result.get("kind") == "deeplink" and path.endswith("/mtp-deeplink/explicit/avia"):
-            return {"checkout_url": url, "offer": current["offer_summary"]}
+        url = urlparse(candidate)
+        if (result.get("kind") == "deeplink" and url.scheme == "https"
+                and url.hostname == "mtp-deeplink.tutu.ru" and url.port in (None, 443)
+                and url.username is None and url.password is None and not url.fragment
+                and url.path.rstrip("/") == "/api/v1/deeplink/explicit/avia"):
+            return {"checkout_url": candidate, "offer": current["offer_summary"]}
         raise ValueError("No exact avia checkout link")
     except Exception:
         raise HTTPException(409, "Туту не дал прямую ссылку на этот рейс. Обновите поиск или откройте Туту.") from None
