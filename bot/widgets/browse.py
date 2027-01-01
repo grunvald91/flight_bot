@@ -132,6 +132,8 @@ def _selection(payload: dict, raw_index: str, direct: bool = False) -> dict | No
 async def _api(bot, method: str, params: dict, *, errors: list | None = None) -> dict | None:
     """Use the verified Bot API 10.4 method names; never log URLs with tokens."""
     import aiohttp
+    from bot.telegram_transport import telegram_proxy_url
+    proxy = telegram_proxy_url()
     api = os.getenv("FLIGHT_BOT_WIDGET_API", "production")
     if api not in ("production", "beta"):
         logger.warning("Unknown FLIGHT_BOT_WIDGET_API value; using plain Telegram output")
@@ -143,7 +145,7 @@ async def _api(bot, method: str, params: dict, *, errors: list | None = None) ->
     suffix = ("/test/" if api == "beta" else "/") + method
     try:
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=6 if method == "answerWidgetQuery" else 12)) as session:
-            async with session.post(base + bot.token + suffix, json=params) as response:
+            async with session.post(base + bot.token + suffix, json=params, **({"proxy": proxy} if proxy else {})) as response:
                 result = await response.json(content_type=None)
         if not result.get("ok"):
             description = str(result.get("description") or "unknown")[:150]

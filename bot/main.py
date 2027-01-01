@@ -12,6 +12,7 @@ from aiogram.types import BotCommand
 from aiogram.fsm.storage.memory import SimpleEventIsolation
 
 from bot.config import BOT_TOKEN
+from bot.telegram_transport import telegram_proxy_url
 from bot.handlers import admin, browse, calendar, common, discover, entry, inline_mode, favorites, history, month, profile, subscriptions, search, stats, settings, travel, tutu
 from bot.middlewares.logging_mw import RequestLoggingMiddleware
 from bot.services.city_resolver import city_resolver
@@ -29,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 async def main():
     logger.info("Starting Flight Bot...")
+    proxy = telegram_proxy_url()
 
     await init_db()
     logger.info("Database initialized")
@@ -38,9 +40,9 @@ async def main():
 
     # In beta, polling and widget methods must use the SAME API environment.
     # This path is opt-in and is never used by the production bot by default.
-    session = None
+    session = AiohttpSession(proxy=proxy) if proxy else None
     if widgets_enabled() and os.getenv("FLIGHT_BOT_WIDGET_API") == "beta":
-        session = AiohttpSession(api=TelegramAPIServer(
+        session = AiohttpSession(**({"proxy": proxy} if proxy else {}), api=TelegramAPIServer(
             base="https://api.telegram.org/beta/bot{token}/test/{method}",
             file="https://api.telegram.org/file/bot{token}/test/{path}",
         ))
@@ -67,7 +69,7 @@ async def main():
             BotCommand(command="help", description="Справка"),
         ])
     except Exception as exc:
-        logger.warning("Could not update Telegram command menu: %s", exc)
+        logger.warning("Could not update Telegram command menu: %s", type(exc).__name__)
 
     # Restore a neutral profile description; remove a promotional description
     # that a previous deployment may have left persisted in Telegram.
@@ -76,7 +78,7 @@ async def main():
             short_description="Поиск авиабилетов и маршрутов, сравнение транспорта и отслеживание цен."
         )
     except Exception as exc:
-        logger.warning("Could not restore Telegram short description: %s", exc)
+        logger.warning("Could not restore Telegram short description: %s", type(exc).__name__)
 
     # Serialize FSM updates for one user/chat: concurrent +/− and search
     # callbacks must not read and overwrite the same passenger counts.
