@@ -1,0 +1,14 @@
+# Offline app-only rebuild; base tag MUST resolve to the reviewed immutable image
+# before build. No downloads, package installation, or production data.
+FROM planeta-flight-clean:49f2ece-proxy
+WORKDIR /app
+RUN rm -rf /app/bot /app/database /app/data /app/tests /app/pytest.ini /app/requirements.txt
+COPY source/ /app/
+ARG SOURCE_ARCHIVE_SHA256
+ARG SOURCE_MANIFEST_SHA256
+LABEL org.opencontainers.image.source="https://github.com/grunvald91/flight_bot" \
+      org.opencontainers.image.revision="4e746a34229f1622e01cd9ddb5e2eda83e6c047b" \
+      flight.release.source-archive-sha256="${SOURCE_ARCHIVE_SHA256}" \
+      flight.release.source-manifest-sha256="${SOURCE_MANIFEST_SHA256}" \
+      flight.release.dependency-lock-sha256="a09165d3f9787381ae55394101cc131c90435e0690e6c445296f4b75d7f1ecfe" \
+      flight.release.base-image-id="sha256:ac90ccc18f288fd30da38602c534dd64472c4e73b5528b0ab804fb1a1bd80836"
