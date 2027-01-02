@@ -4,8 +4,9 @@ def fixture():
  p={"target":g.HOST,"project":g.PROJECT,"compose_files":g.FILES,"intent":"offline-dry-run","source_base":g.BASE,"production_enabled":False,"apply":False,"no_deps":True,"db_mutation":False,"service":"bot","candidate_image_id":"sha256:"+"a"*64,"rollback_image_id":g.IMAGE,"archive_sha256":"b"*64,"overlay_sha256":g.OVERLAYS}
  cs={};cfg={"name":g.PROJECT,"services":{n:{"profiles":["cutover"]} for n in ("bot","web","db")}}
  for n in ("bot","web","db"):
-  cs[n]={"Config":{"Labels":{"com.docker.compose.project":g.PROJECT,"com.docker.compose.service":n,"com.docker.compose.project.config_files":",".join(g.FILES[:1] if n=="db" else g.FILES)},"Cmd":["python","-m","bot.main" if n=="bot" else "bot.passenger_web"]},"State":{"Running":True},"Image":g.DB_IMAGE if n=="db" else g.IMAGE,"HostConfig":{"NetworkMode":"host","ReadonlyRootfs":True,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"]},"Mounts":[{"Destination":"/app/private_cache","RW":True}]}
-  if n=="web":cs[n]["Mounts"].append({"Destination":"/run/credentials/profile_kek","RW":False})
+  cs[n]={"Config":{"Labels":{"com.docker.compose.project":g.PROJECT,"com.docker.compose.service":n,"com.docker.compose.project.config_files":",".join(g.FILES[:1] if n=="db" else g.FILES)},"Cmd":["python","-m","bot.main" if n=="bot" else "bot.passenger_web"]},"State":{"Running":True},"Image":g.DB_IMAGE if n=="db" else g.IMAGE,"HostConfig":{"NetworkMode":"host","ReadonlyRootfs":True,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"]},"Mounts":[{"Destination":"/app/private_cache","RW":True,"Type":"bind"}]}
+  if n=="web":cs[n]["Mounts"].append({"Destination":"/run/credentials/profile_kek","RW":False,"Type":"bind"})
+  if n=="bot":cs[n]["Mounts"].extend([{"Destination":"/app/data","RW":True,"Type":"bind"},{"Destination":"/app/data/kdmid_entry_rules.csv","RW":False,"Type":"bind"}])
  return p,cs,{8790:{"127.0.0.1"}},cfg
 class Tests(unittest.TestCase):
  def test_valid(self):
@@ -21,6 +22,7 @@ class Tests(unittest.TestCase):
  def test_stale_rollback(self):self.bad(lambda p,cs,l,cfg:cs["bot"].update(Image="sha256:"+"d"*64))
  def test_db_bind(self):self.bad(lambda p,cs,l,cfg:cs["db"]["HostConfig"].update(PortBindings={"5432/tcp":[{}]}))
  def test_credential_rw(self):self.bad(lambda p,cs,l,cfg:cs["web"]["Mounts"][1].update(RW=True))
+ def test_rule_file_rw(self):self.bad(lambda p,cs,l,cfg:cs["bot"]["Mounts"][2].update(RW=True))
  def test_wildcard_web(self):self.bad(lambda p,cs,l,cfg:l[8790].add("0.0.0.0"))
  def test_dupe_service(self):self.bad(lambda p,cs,l,cfg:cs.update(bot2=cs["bot"]))
  def test_unreviewed_proxy(self):self.bad(lambda p,cs,l,cfg:p.update(overlay_sha256={}))
