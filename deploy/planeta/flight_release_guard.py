@@ -56,10 +56,11 @@ def verify_runtime(p,containers,listeners,cfg):
   command=["python","-m","bot.main" if name=="bot" else "bot.passenger_web"]
   need(c.get("Config",{}).get("Cmd")==command,"entrypoint drift")
   mounts=c.get("Mounts",[])
-  expected_mounts={"/app/private_cache"}|({"/run/credentials/profile_kek"} if name=="web" else set())
-  need({m.get("Destination") for m in mounts}==expected_mounts,"mount scope drift")
-  for m in mounts:
-   if m.get("Destination")=="/run/credentials/profile_kek":need(m.get("RW") is False,"profile key not read-only")
+  expected_mounts={"/app/private_cache":True}
+  if name=="web":expected_mounts["/run/credentials/profile_kek"]=False
+  else:expected_mounts.update({"/app/data":True,"/app/data/kdmid_entry_rules.csv":False})
+  need(len(mounts)==len(expected_mounts) and {m.get("Destination") for m in mounts}==set(expected_mounts),"mount scope drift")
+  for m in mounts:need(m.get("RW") is expected_mounts[m["Destination"]] and m.get("Type")=="bind","mount access drift")
  need(listeners.get(8790)=={"127.0.0.1"},"web loopback bind drift")
  return {"result":"DRY_RUN_VALIDATED","target":HOST,"project":PROJECT,"service":p["service"],"profile":"cutover","candidate_image_id":p["candidate_image_id"],"rollback_image_id":IMAGE,"production_enabled":False,"applied":False,"db_actions":0,"network_actions":0}
 def collect():
