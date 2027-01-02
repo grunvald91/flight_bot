@@ -1,0 +1,23 @@
+{
+  "target": "62.173.154.194",
+  "project": "planeta-flight-prod-candidate",
+  "compose_files": [
+    "/root/migration-20270101/staging/flight-prod-candidate/compose.yaml",
+    "/root/migration-20270101/staging/flight-prod-candidate/compose.data.override.yaml"
+  ],
+  "intent": "offline-dry-run",
+  "source_base": "49f2ececcce873f146e8cef90a181730787de1fb",
+  "production_enabled": false,
+  "apply": false,
+  "no_deps": true,
+  "db_mutation": false,
+  "service": "bot",
+  "candidate_image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "rollback_image_id": "sha256:ac90ccc18f288fd30da38602c534dd64472c4e73b5528b0ab804fb1a1bd80836",
+  "archive_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "overlay_sha256": {
+    "bot/main.py": "dd8955e255c90e4bf62f84fb271c60aed7a2507b08e5611eb57ae78c24ce4ade",
+    "bot/widgets/browse.py": "d631ff96cc681c38374f30327948161e649f7d2bffb9d5e5ec5ba48c846a3d1d",
+    "bot/telegram_transport.py": "5a4afac639548d37adb15e29ad8ce7e93c06ce7f11acfb68dead341f50ac29b4"
+  }
+}
