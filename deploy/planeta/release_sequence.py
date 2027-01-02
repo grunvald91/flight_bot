@@ -196,10 +196,12 @@ def preview(service, image_id, publication):
     cmd = ["docker", "compose", "--project-name", PROJECT, "--project-directory", root,
            "-f", root + "/compose.yaml", "-f", root + "/compose.data.override.yaml"]
     override = root + "/release.image.override.yaml"
+    rollback_override = root + "/release.rollback.override.yaml"
     return {
         "mode": "DRY_RUN_NO_EXECUTION", "apply_authorized": False, "applied": False,
         "host_lock": HOST_LOCK, "selected_service": service, "candidate_tag": tag,
-        "image_override_preview": {"services": {service: {"image": tag}}},
+        "image_override_preview": {"services": {service: {"image": tag, "restart": "unless-stopped"}}},
+        "rollback_override_preview": {"services": {service: {"image": artifact.BASE_TAG, "restart": "unless-stopped"}}},
         "publication_departure_date": publication["departure_date"],
         "both_publications_acknowledged": publication["both_acknowledged"],
         "proof_order": [
@@ -221,7 +223,7 @@ def preview(service, image_id, publication):
         ],
         "rollback_preview_not_executed": [
             cmd + ["-f", override, "--profile", "cutover", "stop", service],
-            cmd + ["--profile", "cutover", "up", "-d", "--no-deps", "--no-build",
+            cmd + ["-f", rollback_override, "--profile", "cutover", "up", "-d", "--no-deps", "--no-build",
                    "--force-recreate", service],
         ],
         "live_ddl_commands_generated": False, "database_recreate": False,
