@@ -23,3 +23,26 @@ jobs:
         run: |
           python3 -B -m unittest discover -s deploy/planeta -p 'test_*.py' -v
           echo 'Offline synthetic fixtures only. Production disabled; no SSH, Docker, external traffic or deployment.'
+      - name: Checkout exact reviewed Flight source object (no external provider calls)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4e746a34229f1622e01cd9ddb5e2eda83e6c047b
+          path: reviewed-source
+          persist-credentials: false
+      - name: Verify actual pinned source artifact and isolated build context (no Docker)
+        run: |
+          set -euo pipefail
+          python3 -B deploy/planeta/release_artifact.py archive --repo "$GITHUB_WORKSPACE/reviewed-source" --output "$RUNNER_TEMP/exact-flight-source.tar"
+          python3 -B deploy/planeta/release_artifact.py context --archive "$RUNNER_TEMP/exact-flight-source.tar" --output "$RUNNER_TEMP/exact-flight-context"
+          PYTHONPATH=deploy/planeta python3 -B - <<'PY'
+          import os
+          from pathlib import Path
+          import release_artifact as a
+          from flight_release_guard import OVERLAYS
+          root=Path(os.environ["RUNNER_TEMP"]).resolve()
+          manifest,mh=a.manifest()
+          records,ah=a.verify_source(root/"exact-flight-source.tar",manifest)
+          assert len(records)==162 and all(records[k]["sha256"]==v for k,v in OVERLAYS.items())
+          assert {p.relative_to(root/"exact-flight-context"/"source").as_posix() for p in (root/"exact-flight-context"/"source").rglob("*") if p.is_file()}==set(records)
+          print("FLIGHT_ACTUAL_SOURCE_MANIFEST_AND_EXACT_PROXY_OVERLAYS_PASS")
+          PY
