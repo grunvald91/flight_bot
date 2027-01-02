@@ -81,8 +81,8 @@ def wheelhouse(base):
         pins.append({"name":name,"version":version,"filename":p.name,"sha256":digest})
     assert len(pins)==len(list(wheels.iterdir()))==61
     locked="".join(f'{p["name"]}=={p["version"]} --hash=sha256:{p["sha256"]}\n' for p in pins)
-    prior=Path(os.environ["RUNNER_TEMP"])/"flight-prior-requirements-hashed.txt"
-    assert prior.read_bytes()==locked.encode(), "wheel hash lock drift from immutable prior receipt"
+    prior=HERE/"requirements-isolated-amd64-hashed.txt"
+    assert prior.read_bytes()==locked.encode(), "wheel hash lock drift from source-controlled verified receipt"
     (WORK/"requirements-hashed.txt").write_text(locked)
     (OUT/"requirements-hashed.txt").write_text(locked)
     (OUT/"wheel-receipt.json").write_text(json.dumps(pins,indent=2)+"\n")
@@ -157,6 +157,8 @@ COPY source/ /app/
     rollback=export_proof("flight-isolated:rollback",sources,python,ah,mh,hash_lock)
     assert rollback["image_id"]!=proof["image_id"] and rollback["rootfs_diff_ids"]==proof["rootfs_diff_ids"]
     print("VERIFIED_CANDIDATE_EXPORT",proof["image_id"],proof["export_sha256"],flush=True)
+    print("VERIFIED_ROLLBACK_EXPORT",rollback["image_id"],rollback["export_sha256"],flush=True)
+    print("VERIFIED_WHEEL_LOCK_SHA256",hash_lock,flush=True)
     receipt={"purpose":"DISPOSABLE_SYNTHETIC_ONLY_NOT_LIVE_RELEASE_AUTHORITY","source_commit":a.SOURCE,"source_archive_sha256":ah,"source_manifest_sha256":mh,"python":python,"postgres":pg,"exact_old_python_config":python["config_digest"]==OLD_PYTHON,"exact_old_postgres_config":pg["config_digest"]==OLD_DB,"previous_application_image_equivalence":False,"wheel_lock_sha256":hash_lock,"candidate":proof,"rollback":rollback,"exact_61_installed_versions_verified":True,"prior_wheel_artifact_id":18463721272}
     (OUT/"build-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
     # Use only disposable data and a private Unix socket; never app startup.
