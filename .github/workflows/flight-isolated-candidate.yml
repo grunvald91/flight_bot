@@ -7,6 +7,7 @@ on:
       - '.github/workflows/flight-isolated-candidate.yml'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: flight-isolated-candidate-evidence
   cancel-in-progress: true
@@ -24,6 +25,16 @@ jobs:
           ref: 4e746a34229f1622e01cd9ddb5e2eda83e6c047b
           path: reviewed-source
           persist-credentials: false
+      - name: Verify prior immutable redacted wheel receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/grunvald91/flight_bot/actions/artifacts/18463721272/zip > "$RUNNER_TEMP/flight-prior-receipt.zip"
+          printf '%s  %s\n' aa47dd18ad163b3a4d4532f9e798caa33d92d5538b3536bcc7f55188cd914209 "$RUNNER_TEMP/flight-prior-receipt.zip" | sha256sum --check
+          unzip -p "$RUNNER_TEMP/flight-prior-receipt.zip" requirements-hashed.txt > "$RUNNER_TEMP/flight-prior-requirements-hashed.txt"
+          test "$(wc -l < "$RUNNER_TEMP/flight-prior-requirements-hashed.txt")" -eq 61
+          cat "$RUNNER_TEMP/flight-prior-requirements-hashed.txt"
       - name: Disposable candidate from verified official images and hashed wheels
         run: python3 -B deploy/planeta/isolated_candidate.py
       - name: Preserve immutable redacted receipts (not deployment approval)
