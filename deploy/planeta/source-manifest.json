@@ -1,0 +1,979 @@
+{
+  "format": 1,
+  "source_commit": "4e746a34229f1622e01cd9ddb5e2eda83e6c047b",
+  "source_repository": "grunvald91/flight_bot",
+  "files": [
+    {
+      "path": "bot/__init__.py",
+      "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "mode": "100644",
+      "size": 0
+    },
+    {
+      "path": "bot/config.py",
+      "blob": "17c1d5117f76e3157547279b9e902dcbccea800d",
+      "mode": "100644",
+      "size": 1617
+    },
+    {
+      "path": "bot/handlers/__init__.py",
+      "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "mode": "100644",
+      "size": 0
+    },
+    {
+      "path": "bot/handlers/admin.py",
+      "blob": "6f7500c67bcfc090cddf518b0945ff06d1c56510",
+      "mode": "100644",
+      "size": 22684
+    },
+    {
+      "path": "bot/handlers/browse.py",
+      "blob": "797fdca852e0a5789d4057a2e7efb89348b9cab6",
+      "mode": "100644",
+      "size": 25361
+    },
+    {
+      "path": "bot/handlers/calendar.py",
+      "blob": "960ca7cd30884c4057e482ca8fa4bda6951f357a",
+      "mode": "100644",
+      "size": 4442
+    },
+    {
+      "path": "bot/handlers/common.py",
+      "blob": "d3a01da7551372f76e3ee1dfecf9267732a262ed",
+      "mode": "100644",
+      "size": 55524
+    },
+    {
+      "path": "bot/handlers/discover.py",
+      "blob": "2b3678deecf4b3393c285786bdee3e9c4d9ca22d",
+      "mode": "100644",
+      "size": 19588
+    },
+    {
+      "path": "bot/handlers/entry.py",
+      "blob": "ca0734749f294301cb2d4ec2088f3acd80be133f",
+      "mode": "100644",
+      "size": 7931
+    },
+    {
+      "path": "bot/handlers/favorites.py",
+      "blob": "22ed6ca5b456b0c95df1af7f0c0e6bf6498b46cd",
+      "mode": "100644",
+      "size": 6903
+    },
+    {
+      "path": "bot/handlers/history.py",
+      "blob": "71449e323e0c5de15fa6b379c8256a6060e5d6d7",
+      "mode": "100644",
+      "size": 8051
+    },
+    {
+      "path": "bot/handlers/inline_mode.py",
+      "blob": "b07ab2f94130d99285fe0db27fedcd10872f9901",
+      "mode": "100644",
+      "size": 33737
+    },
+    {
+      "path": "bot/handlers/month.py",
+      "blob": "161aeeb5553c275fff91d209e8f09e051958a1bf",
+      "mode": "100644",
+      "size": 28853
+    },
+    {
+      "path": "bot/handlers/profile.py",
+      "blob": "ed25d110c477e22aff488451f32dadd8555b62e9",
+      "mode": "100644",
+      "size": 5018
+    },
+    {
+      "path": "bot/handlers/rail_seats.py",
+      "blob": "be79ab4dd47427c38124e3dbce1099a3ecb0f5f6",
+      "mode": "100644",
+      "size": 20024
+    },
+    {
+      "path": "bot/handlers/search.py",
+      "blob": "99f0723c4f9db9f91f8286faaca199d35cb7bf42",
+      "mode": "100644",
+      "size": 36049
+    },
+    {
+      "path": "bot/handlers/settings.py",
+      "blob": "65d4b92c50c43f8e2f3cb1fce37fc8f204e057e1",
+      "mode": "100644",
+      "size": 15492
+    },
+    {
+      "path": "bot/handlers/stats.py",
+      "blob": "e9edb237fdc5142360f48da703cc832232b13cd9",
+      "mode": "100644",
+      "size": 2812
+    },
+    {
+      "path": "bot/handlers/subscriptions.py",
+      "blob": "b5fba21d929e261dbcffa4389287c44b3454ffcd",
+      "mode": "100644",
+      "size": 67193
+    },
+    {
+      "path": "bot/handlers/travel.py",
+      "blob": "ffa93d3d4d8011f07748b9ed9d5df08e7b2d435a",
+      "mode": "100644",
+      "size": 116263
+    },
+    {
+      "path": "bot/handlers/tutu.py",
+      "blob": "33b69dc7a0a608c912522f6c59d0a678f4210472",
+      "mode": "100644",
+      "size": 77689
+    },
+    {
+      "path": "bot/keyboards/__init__.py",
+      "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "mode": "100644",
+      "size": 0
+    },
+    {
+      "path": "bot/keyboards/calendar_kb.py",
+      "blob": "f03a38de71f64aa06d010b3cbae4294c4ad5198a",
+      "mode": "100644",
+      "size": 2941
+    },
+    {
+      "path": "bot/keyboards/common_kb.py",
+      "blob": "353fd61083cbef3ef05d2cf1a98a8eee6a0f14ef",
+      "mode": "100644",
+      "size": 9487
+    },
+    {
+      "path": "bot/main.py",
+      "blob": "27a12c7d4406e2b9f652d42f5508e22084702913",
+      "mode": "100644",
+      "size": 6314
+    },
+    {
+      "path": "bot/middlewares/__init__.py",
+      "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "mode": "100644",
+      "size": 0
+    },
+    {
+      "path": "bot/middlewares/logging_mw.py",
+      "blob": "ee7eade6a4a0d0aa950928d2ab19190872cadc5d",
+      "mode": "100644",
+      "size": 2425
+    },
+    {
+      "path": "bot/passenger_web.py",
+      "blob": "0d318436844603f62fba05ac284dfa3c5db0be97",
+      "mode": "100644",
+      "size": 107527
+    },
+    {
+      "path": "bot/services/__init__.py",
+      "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "mode": "100644",
+      "size": 0
+    },
+    {
+      "path": "bot/services/assistant_booking.py",
+      "blob": "e8ff291104790b7dced56cce78b23942b4e992b7",
+      "mode": "100644",
+      "size": 7860
+    },
+    {
+      "path": "bot/services/assistant_pairing.py",
+      "blob": "68bbb68231bebff8f74d7365caaa50d82c871f39",
+      "mode": "100644",
+      "size": 16967
+    },
+    {
+      "path": "bot/services/assistant_quotes.py",
+      "blob": "1bdb2983d85f0b3b277f79835a109d17aafddb8e",
+      "mode": "100644",
+      "size": 9911
+    },
+    {
+      "path": "bot/services/assistant_rail.py",
+      "blob": "f4814785eaf0b5ccf50e5128a8d9fba3c3fe9f71",
+      "mode": "100644",
+      "size": 10411
+    },
+    {
+      "path": "bot/services/aviasales_api.py",
+      "blob": "ba65062b8e982cab46279a774c80dadc6162656f",
+      "mode": "100644",
+      "size": 32237
+    },
+    {
+      "path": "bot/services/channel_publisher.py",
+      "blob": "19423bab145c718d3cd9cd966e6a0b9b10f0b80f",
+      "mode": "100644",
+      "size": 11125
+    },
+    {
+      "path": "bot/services/city_resolver.py",
+      "blob": "f00fcf562bc9c71641312fd8f590faf5c7ea940c",
+      "mode": "100644",
+      "size": 8535
+    },
+    {
+      "path": "bot/services/connection_planner.py",
+      "blob": "c33eb3ecfb2a1634df30f347b14369c8686a0cdc",
+      "mode": "100644",
+      "size": 11783
+    },
+    {
+      "path": "bot/services/connection_watch.py",
+      "blob": "3d9cb6f543f50058d1380e01d4c636ea1dc4eecc",
+      "mode": "100644",
+      "size": 6989
+    },
+    {
+      "path": "bot/services/countries.py",
+      "blob": "f2c9a280ef0b36ca7146c9969ecde294a88c808b",
+      "mode": "100644",
+      "size": 3538
+    },
+    {
+      "path": "bot/services/country_search.py",
+      "blob": "8590884a03b6b60b01fb0dbd014d54d2102151fa",
+      "mode": "100644",
+      "size": 4632
+    },
+    {
+      "path": "bot/services/discovery_archive.py",
+      "blob": "18791bc168868f3950005829aadb72fe45c59f21",
+      "mode": "100644",
+      "size": 17564
+    },
+    {
+      "path": "bot/services/entry_rules.py",
+      "blob": "a50c013289f37012d7103ba7883a8444d31d1a71",
+      "mode": "100644",
+      "size": 29317
+    },
+    {
+      "path": "bot/services/fast_browse.py",
+      "blob": "ae0d88868a1efcecb64a4ab041f873f7d1bb5232",
+      "mode": "100644",
+      "size": 7028
+    },
+    {
+      "path": "bot/services/flight_card_integration.py",
+      "blob": "ce87ed5afaf6f8a3f315cf687e7a4f71dee826b4",
+      "mode": "100644",
+      "size": 12636
+    },
+    {
+      "path": "bot/services/flight_card_view.py",
+      "blob": "e8db592bc89db781b301663e1465e92b762fa28d",
+      "mode": "100644",
+      "size": 20549
+    },
+    {
+      "path": "bot/services/flight_status.py",
+      "blob": "dfbbea973051305e8b73ba2f16259cd0f7fcfac9",
+      "mode": "100644",
+      "size": 14329
+    },
+    {
+      "path": "bot/services/ground_booking.py",
+      "blob": "ed017d1dfb9bcbb0802ef786e0e54ca017bed6b3",
+      "mode": "100644",
+      "size": 15637
+    },
+    {
+      "path": "bot/services/international_discovery.py",
+      "blob": "2692ecae8a07c1851fa334edfe10c6368355f0e8",
+      "mode": "100644",
+      "size": 7173
+    },
+    {
+      "path": "bot/services/notifications.py",
+      "blob": "f4f0ab2a79ca241fa36ba1dddd451292dce48df3",
+      "mode": "100644",
+      "size": 6524
+    },
+    {
+      "path": "bot/services/passenger_crypto.py",
+      "blob": "1111183da4bbc3234fbfbd7c9faf6753e573f64b",
+      "mode": "100644",
+      "size": 11943
+    },
+    {
+      "path": "bot/services/passenger_profile_store.py",
+      "blob": "5f542ff579e8be1f0943b1522dc9f7211dc14eab",
+      "mode": "100644",
+      "size": 27764
+    },
+    {
+      "path": "bot/services/price_calendar.py",
+      "blob": "a347b65f2010253f2ef2c17d2ea5a3e2a629995e",
+      "mode": "100644",
+      "size": 1809
+    },
+    {
+      "path": "bot/services/privacy.py",
+      "blob": "b45ecb9484af68b33c21f076a1a5959af7a9ae15",
+      "mode": "100644",
+      "size": 446
+    },
+    {
+      "path": "bot/services/purchase_followup.py",
+      "blob": "e3b83d49b5ab7048c5d39c884587a5ecff331a29",
+      "mode": "100644",
+      "size": 26963
+    },
+    {
+      "path": "bot/services/rail_seatmap.py",
+      "blob": "ca7672a80fc5ef531f0315c3bfc031d1a94befc8",
+      "mode": "100644",
+      "size": 13994
+    },
+    {
+      "path": "bot/services/results_controller.py",
+      "blob": "5d9749201ba544616924f8ea1c7aed41e3fb7f31",
+      "mode": "100644",
+      "size": 1766
+    },
+    {
+      "path": "bot/services/scheduler.py",
+      "blob": "ff32923fdc0085e23b2ddb06079142ee7d9cd5db",
+      "mode": "100644",
+      "size": 11650
+    },
+    {
+      "path": "bot/services/search_orchestrator.py",
+      "blob": "78abcb359e0cb404231f936f828d7704976c2690",
+      "mode": "100644",
+      "size": 5804
+    },
+    {
+      "path": "bot/services/search_prefs.py",
+      "blob": "fe89426bb790fa04786c66ef439676036511850e",
+      "mode": "100644",
+      "size": 1302
+    },
+    {
+      "path": "bot/services/telegram_web_auth.py",
+      "blob": "a7b7233149a6efe12b2631c6106e3b5bdf7d6df0",
+      "mode": "100644",
+      "size": 1897
+    },
+    {
+      "path": "bot/services/ticket_card_adapter.py",
+      "blob": "0cbaaf99e24e0626b17ac6cd0107d42611d041aa",
+      "mode": "100644",
+      "size": 4081
+    },
+    {
+      "path": "bot/services/ticket_card.py",
+      "blob": "49324cee535dc06b504e2a0a3afd176b6553982c",
+      "mode": "100644",
+      "size": 19027
+    },
+    {
+      "path": "bot/services/ticket_images.py",
+      "blob": "aa63de4a76057daaa39dc318d047117f05608dc8",
+      "mode": "100644",
+      "size": 2801
+    },
+    {
+      "path": "bot/services/ticket_presentation.py",
+      "blob": "b788fbc62331a7dcec5e003eff8d0f63239605f4",
+      "mode": "100644",
+      "size": 6377
+    },
+    {
+      "path": "bot/services/transfer_times.py",
+      "blob": "f58fb961fb724f4fc6b6a26a6a568e316afb3c3f",
+      "mode": "100644",
+      "size": 15150
+    },
+    {
+      "path": "bot/services/travel_checkout.py",
+      "blob": "92efc2af102fb9413ee1ba99f78a67493ca289a1",
+      "mode": "100644",
+      "size": 11348
+    },
+    {
+      "path": "bot/services/tutu_mcp.py",
+      "blob": "54aeeb3ca3fdb04ca6fd4dd9f15aa7ab3d2353ea",
+      "mode": "100644",
+      "size": 15935
+    },
+    {
+      "path": "bot/services/unified_search.py",
+      "blob": "f7bca28bf034654817d78b47d1339c7f31743781",
+      "mode": "100644",
+      "size": 9751
+    },
+    {
+      "path": "bot/states/__init__.py",
+      "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "mode": "100644",
+      "size": 0
+    },
+    {
+      "path": "bot/states/search.py",
+      "blob": "eac2dcbedfc99b21549c31f1b14a0e16102d5a7f",
+      "mode": "100644",
+      "size": 1320
+    },
+    {
+      "path": "bot/static/assistant_owner_review.css",
+      "blob": "c4c6d2b0fc8a68e8c72eec1cf34c4402f94851f7",
+      "mode": "100644",
+      "size": 5787
+    },
+    {
+      "path": "bot/static/assistant_owner_review.js",
+      "blob": "6b1dcdf464903ea0ccf2cc671e4fd6894835d530",
+      "mode": "100644",
+      "size": 22035
+    },
+    {
+      "path": "bot/static/assistant_pairing.js",
+      "blob": "fa124aa628c1f258ee829bd45e8d7a4e697793a5",
+      "mode": "100644",
+      "size": 20063
+    },
+    {
+      "path": "bot/static/passenger_privacy.css",
+      "blob": "771343be8f2a341f3439e5a36209a9dadf4a8cc3",
+      "mode": "100644",
+      "size": 700
+    },
+    {
+      "path": "bot/static/passenger_profile.css",
+      "blob": "cb5f3b92e93944520ab3a0bd5a21155f05df3ebc",
+      "mode": "100644",
+      "size": 3196
+    },
+    {
+      "path": "bot/static/passenger_profile.js",
+      "blob": "b1bba085e974f4850f4755cd8a3f78d3445f364e",
+      "mode": "100644",
+      "size": 46433
+    },
+    {
+      "path": "bot/static/telegram-web-app.js",
+      "blob": "d84a5eab0c9191f6abdaa38db26435ce7494c57f",
+      "mode": "100644",
+      "size": 116510
+    },
+    {
+      "path": "bot/telegram_transport.py",
+      "blob": "67f1a665217008f903cd20c48decc0a9caab249f",
+      "mode": "100644",
+      "size": 883
+    },
+    {
+      "path": "bot/templates/assistant_owner_review.html",
+      "blob": "44c75528e611b40e54af30033b69db15f327bc48",
+      "mode": "100644",
+      "size": 4984
+    },
+    {
+      "path": "bot/templates/assistant_pairing.html",
+      "blob": "68db2659a578c4e7c4353e9ad44c287172b73583",
+      "mode": "100644",
+      "size": 2590
+    },
+    {
+      "path": "bot/templates/flight_card.html.j2",
+      "blob": "2b27bff7df4a9fc45eeaa0503cf22314a4d74aa3",
+      "mode": "100644",
+      "size": 19577
+    },
+    {
+      "path": "bot/templates/passenger_privacy.html",
+      "blob": "0a74fbebee7b61456d24d2d172a5f52c203afa4d",
+      "mode": "100644",
+      "size": 9680
+    },
+    {
+      "path": "bot/templates/passenger_profile.html",
+      "blob": "6ab371df70d2119ac55158a9b3e7b11b8d87da34",
+      "mode": "100644",
+      "size": 13486
+    },
+    {
+      "path": "bot/utils/__init__.py",
+      "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "mode": "100644",
+      "size": 0
+    },
+    {
+      "path": "bot/utils/formatters.py",
+      "blob": "f6c02551f626562a88a768ffdde3bcf1e7ada52d",
+      "mode": "100644",
+      "size": 6649
+    },
+    {
+      "path": "bot/utils/parsers.py",
+      "blob": "3676ca5f97eb6855cf05ff2243efcf7ecaf48578",
+      "mode": "100644",
+      "size": 7596
+    },
+    {
+      "path": "bot/widgets/__init__.py",
+      "blob": "e803edce1b95068cfbcefc80b0a85cf10fe90f49",
+      "mode": "100644",
+      "size": 63
+    },
+    {
+      "path": "bot/widgets/browse.html",
+      "blob": "cf3147a144f968eb5f90c3db818906e522e7b515",
+      "mode": "100644",
+      "size": 8242
+    },
+    {
+      "path": "bot/widgets/browse.py",
+      "blob": "cc7472798b8a446cbaa1ea691ac1920bb2254ace",
+      "mode": "100644",
+      "size": 18381
+    },
+    {
+      "path": "bot/widgets/month.html",
+      "blob": "9c524ce5033a53a8b7ed972ac1fa140317e6046b",
+      "mode": "100644",
+      "size": 10087
+    },
+    {
+      "path": "bot/widgets/month.py",
+      "blob": "a99c7dd37337915f0bf2bef8a2d85aa8bbc97659",
+      "mode": "100644",
+      "size": 12938
+    },
+    {
+      "path": "bot/widgets/offers.html",
+      "blob": "05cf1b209468192982f82ebeb07a8ef8e02e8fb4",
+      "mode": "100644",
+      "size": 10543
+    },
+    {
+      "path": "bot/widgets/offers.py",
+      "blob": "854fd7471c1b8756597dd2cfcc18d46696a91f91",
+      "mode": "100644",
+      "size": 12736
+    },
+    {
+      "path": "data/airlines.json",
+      "blob": "799a1e8ae09aa80d02f96e1ea21f9b91d0958f98",
+      "mode": "100644",
+      "size": 160068
+    },
+    {
+      "path": "data/cities.json",
+      "blob": "8d0f363518853c9170743f06b34f55e013fced00",
+      "mode": "100644",
+      "size": 4907377
+    },
+    {
+      "path": "database/__init__.py",
+      "blob": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+      "mode": "100644",
+      "size": 0
+    },
+    {
+      "path": "database/crud.py",
+      "blob": "657b3fccc2c6f5b62f0a5001d0e22fdcbb0df96c",
+      "mode": "100644",
+      "size": 32361
+    },
+    {
+      "path": "database/database.py",
+      "blob": "0a921947606739de201ae48dbfcad6706da728c2",
+      "mode": "100644",
+      "size": 6318
+    },
+    {
+      "path": "database/models.py",
+      "blob": "deea8fa328d282ec8a2992fc4977e0001a5dd817",
+      "mode": "100644",
+      "size": 18485
+    },
+    {
+      "path": "pytest.ini",
+      "blob": "0102b0a974ec49314140d79ae6e34f30b6cb4def",
+      "mode": "100644",
+      "size": 55
+    },
+    {
+      "path": "requirements.txt",
+      "blob": "a7199ae6e63fd53a0f9cb0f1ebe2989700dd1f84",
+      "mode": "100644",
+      "size": 453
+    },
+    {
+      "path": "tests/browser_flight_card_layout.py",
+      "blob": "960c3652632bc9f2ed73b46311fc46389b618a62",
+      "mode": "100644",
+      "size": 4681
+    },
+    {
+      "path": "tests/browser_passenger_review.py",
+      "blob": "f17355bd364947cfebffd57bbeb2c44e35622092",
+      "mode": "100644",
+      "size": 12456
+    },
+    {
+      "path": "tests/test_alert_checkout.py",
+      "blob": "80aa176b80b956081758a1a907a012f1d28928de",
+      "mode": "100644",
+      "size": 6590
+    },
+    {
+      "path": "tests/test_assistant_checkout.py",
+      "blob": "26bc919ef788c9486fc9a565fd8660f79343cc9f",
+      "mode": "100644",
+      "size": 26146
+    },
+    {
+      "path": "tests/test_assistant_owner_review_browser.py",
+      "blob": "24f2fe5e5bc774a11b6c5ce6c7531ec5a06822f3",
+      "mode": "100644",
+      "size": 13779
+    },
+    {
+      "path": "tests/test_assistant_pairing_ui.js",
+      "blob": "1227fdd78560ae659b1840a3c8b42c8bf787e6e9",
+      "mode": "100644",
+      "size": 5882
+    },
+    {
+      "path": "tests/test_assistant_pairing.py",
+      "blob": "2c4b7427dcdee6209eb1c45035d8341fba309050",
+      "mode": "100644",
+      "size": 17674
+    },
+    {
+      "path": "tests/test_assistant_quotes.py",
+      "blob": "98b97345e31eab57daa7ac0c62a21c109727f488",
+      "mode": "100644",
+      "size": 6026
+    },
+    {
+      "path": "tests/test_assistant_rail.py",
+      "blob": "e85adadd5903c7bb9b19647b391f3cd49f508c35",
+      "mode": "100644",
+      "size": 3277
+    },
+    {
+      "path": "tests/test_assistant_web.py",
+      "blob": "59bed467ab696dda2d1f803ffc0f38f3ad717c0a",
+      "mode": "100644",
+      "size": 6346
+    },
+    {
+      "path": "tests/test_avia_checkout_review.py",
+      "blob": "712e50f483e36e37a80192eae2d1481843c87bb3",
+      "mode": "100644",
+      "size": 3535
+    },
+    {
+      "path": "tests/test_aviasales_api.py",
+      "blob": "d375957923ee7b491bcd18f342af2f4393bd9cf7",
+      "mode": "100644",
+      "size": 7870
+    },
+    {
+      "path": "tests/test_browse_direct_fallback.py",
+      "blob": "9d7ba872522c5ebe57ef358228246bd63f9ad696",
+      "mode": "100644",
+      "size": 6821
+    },
+    {
+      "path": "tests/test_browse_direct_filter.py",
+      "blob": "c53a91d0a49cdbb88e5b923d8f415c92cd37124d",
+      "mode": "100644",
+      "size": 17238
+    },
+    {
+      "path": "tests/test_channel_publisher.py",
+      "blob": "21895906a18bc135015c0ca119fcdcfce40bde51",
+      "mode": "100644",
+      "size": 8175
+    },
+    {
+      "path": "tests/test_compact_search.py",
+      "blob": "1ffb14b067f97ce33206f527b658ce7ad7247cdb",
+      "mode": "100644",
+      "size": 23768
+    },
+    {
+      "path": "tests/test_compact_ticket_ui.py",
+      "blob": "5b57778e1d892a44dc8f71adc589684e63f3493b",
+      "mode": "100644",
+      "size": 3352
+    },
+    {
+      "path": "tests/test_connection_planner.py",
+      "blob": "76eae0c410cdc6078105e8673118ac348c07ba62",
+      "mode": "100644",
+      "size": 23766
+    },
+    {
+      "path": "tests/test_country_search.py",
+      "blob": "f94eb3fe675cfe34eb6587363e3cde98316b5b58",
+      "mode": "100644",
+      "size": 14697
+    },
+    {
+      "path": "tests/test_discovery_archive.py",
+      "blob": "6ff1d499e215405298929429128cb22924d827cb",
+      "mode": "100644",
+      "size": 2239
+    },
+    {
+      "path": "tests/test_discovery_checkout.py",
+      "blob": "04192829789da7b33a399bcb62765c2ea5d372e8",
+      "mode": "100644",
+      "size": 6036
+    },
+    {
+      "path": "tests/test_discovery.py",
+      "blob": "eff3a58556413d7ecaf330ace7ceb3d1f7940e38",
+      "mode": "100644",
+      "size": 12242
+    },
+    {
+      "path": "tests/test_entry_rules.py",
+      "blob": "0e1d800b425807b6ee7bcd29cc5c61013b7e7c30",
+      "mode": "100644",
+      "size": 12664
+    },
+    {
+      "path": "tests/test_family_bus_handoff.py",
+      "blob": "b1aa4dee7c8dced505b501cb4deef6bcada640c2",
+      "mode": "100644",
+      "size": 15771
+    },
+    {
+      "path": "tests/test_flight_card_integration.py",
+      "blob": "edbc0eb522f5f982dd3a473ef9dcfcb9d05b8ad7",
+      "mode": "100644",
+      "size": 24947
+    },
+    {
+      "path": "tests/test_flight_status.py",
+      "blob": "ef3c21ae893f165052052f4296f261b38889f8cd",
+      "mode": "100644",
+      "size": 11627
+    },
+    {
+      "path": "tests/test_ground_booking.py",
+      "blob": "0831bc6ef1965b12ede2622ed88f09f04359b62e",
+      "mode": "100644",
+      "size": 21549
+    },
+    {
+      "path": "tests/test_inline_formatters.py",
+      "blob": "2985b11330e25516abb4b8a6592c70aefed598e6",
+      "mode": "100644",
+      "size": 1343
+    },
+    {
+      "path": "tests/test_inline_nodate_search.py",
+      "blob": "273e9c8a2db1d92f017cd3e80937f83b50f65734",
+      "mode": "100644",
+      "size": 4062
+    },
+    {
+      "path": "tests/test_inline_parser_and_resolver.py",
+      "blob": "94ef8810d280816f74a3a1f0c63f939075a2114e",
+      "mode": "100644",
+      "size": 3643
+    },
+    {
+      "path": "tests/test_international_discovery.py",
+      "blob": "f6bad6520895bcb4b158abf41bed3837c677ae33",
+      "mode": "100644",
+      "size": 5151
+    },
+    {
+      "path": "tests/test_management_buttons.py",
+      "blob": "46d593deb55f53ad23a8552dec64313e59e5e667",
+      "mode": "100644",
+      "size": 3697
+    },
+    {
+      "path": "tests/test_month_search.py",
+      "blob": "2075c7cee080f470cdddcdc9f9319a8f8bd8b882",
+      "mode": "100644",
+      "size": 22345
+    },
+    {
+      "path": "tests/test_p1_ground_checkout.py",
+      "blob": "45029b1d89619dd3d999c27728d1f0fceb5c0b10",
+      "mode": "100644",
+      "size": 8901
+    },
+    {
+      "path": "tests/test_passenger_profile.py",
+      "blob": "4159c4712918a27fb5f2d6bec848051981036b2a",
+      "mode": "100644",
+      "size": 9307
+    },
+    {
+      "path": "tests/test_price_calendar.py",
+      "blob": "466176c59584117aa49c2f8cfa34db093b9d54e1",
+      "mode": "100644",
+      "size": 5497
+    },
+    {
+      "path": "tests/test_price_watch_flexible.py",
+      "blob": "91429178ec00b466b5a14f404e74b1798ff29abd",
+      "mode": "100644",
+      "size": 18936
+    },
+    {
+      "path": "tests/test_profile_callback.py",
+      "blob": "1923f5d7d36a07540c932aa37513dad088a64a5f",
+      "mode": "100644",
+      "size": 1975
+    },
+    {
+      "path": "tests/test_profile_crypto_v3.py",
+      "blob": "ddb139f368feb9cfb208becff5e8bb53281ba28b",
+      "mode": "100644",
+      "size": 10030
+    },
+    {
+      "path": "tests/test_purchase_followup.py",
+      "blob": "78caa20f75602e378ad14792475e3b4930e06224",
+      "mode": "100644",
+      "size": 16980
+    },
+    {
+      "path": "tests/test_rail_seatmap.py",
+      "blob": "99dabc83ed5f334fdec4eba16d1944b62ed32c5f",
+      "mode": "100644",
+      "size": 7725
+    },
+    {
+      "path": "tests/test_results_controller.py",
+      "blob": "bd9a5c31affe418e0cb3636e1fe83fd783f9be56",
+      "mode": "100644",
+      "size": 3841
+    },
+    {
+      "path": "tests/test_saved_passenger_checkout.py",
+      "blob": "a15c08620bc2c9028fd080944d4edf0e83705a07",
+      "mode": "100644",
+      "size": 67072
+    },
+    {
+      "path": "tests/test_saved_route_checkout.py",
+      "blob": "14eff1f0526d245e4e816839524862e6ac4136b6",
+      "mode": "100644",
+      "size": 4678
+    },
+    {
+      "path": "tests/test_search_orchestrator.py",
+      "blob": "46a987ab9be2c772694b27a592395cb42c0c340c",
+      "mode": "100644",
+      "size": 2699
+    },
+    {
+      "path": "tests/test_search_prefs.py",
+      "blob": "1bb3ed6dfbc25f3108d913d0abef35399b442b2b",
+      "mode": "100644",
+      "size": 4996
+    },
+    {
+      "path": "tests/test_telegram_transport.py",
+      "blob": "d02feab144052fb713e2d2331225a9b6a55a8a5a",
+      "mode": "100644",
+      "size": 1956
+    },
+    {
+      "path": "tests/test_ticket_card.py",
+      "blob": "0e5a1f4fcaa2b89d94d287c883845e681eeb32d7",
+      "mode": "100644",
+      "size": 1627
+    },
+    {
+      "path": "tests/test_travel_checkout.py",
+      "blob": "80d18a72fb3681c266dc39561620544eff3e1043",
+      "mode": "100644",
+      "size": 11833
+    },
+    {
+      "path": "tests/test_travel_planner.py",
+      "blob": "ad0abdc6eab244d59055632b911f049df9a03881",
+      "mode": "100644",
+      "size": 28977
+    },
+    {
+      "path": "tests/test_tutu_mcp.py",
+      "blob": "d716f597b86709c1648e607d97cb36cd395c69c2",
+      "mode": "100644",
+      "size": 8172
+    },
+    {
+      "path": "tests/test_unified_navigation.py",
+      "blob": "d4803dc64f943a697777b8f2d3fd4175db938f6e",
+      "mode": "100644",
+      "size": 2772
+    },
+    {
+      "path": "tests/test_unified_review.py",
+      "blob": "616e31a5aa1cacca338e6157db21466775e23e87",
+      "mode": "100644",
+      "size": 6336
+    },
+    {
+      "path": "tests/test_unified_search.py",
+      "blob": "679104b842c0b2d8e018815bf86cbed343ef6df3",
+      "mode": "100644",
+      "size": 4305
+    },
+    {
+      "path": "tests/test_web_security.py",
+      "blob": "fac888944b61cb6fb947b6a3265ccf0f554894e2",
+      "mode": "100644",
+      "size": 2501
+    },
+    {
+      "path": "tests/test_widget_browse.py",
+      "blob": "fdc0fc022d2f23b00c9a4fecb5ddf58f2286739b",
+      "mode": "100644",
+      "size": 13490
+    },
+    {
+      "path": "tests/test_widget_month_ui.js",
+      "blob": "c3ca8f6de5a1ad635fe7b5664e046c67ee937588",
+      "mode": "100644",
+      "size": 3402
+    },
+    {
+      "path": "tests/test_widget_month.py",
+      "blob": "1e31cb6d90d77672e9b41684d756f9c2f4aef8b4",
+      "mode": "100644",
+      "size": 9699
+    },
+    {
+      "path": "tests/test_widget_offers_ui.js",
+      "blob": "90b6df21afa225347c9166738cfd2e0a3950ce39",
+      "mode": "100644",
+      "size": 3426
+    },
+    {
+      "path": "tests/test_widget_offers.py",
+      "blob": "b85fa9cecbbf4236f486f0b1dc52ed2720548e31",
+      "mode": "100644",
+      "size": 9037
+    },
+    {
+      "path": "tests/test_widget_ui.js",
+      "blob": "c7e2dfd1060acecaaed8cf0c1f63c766685da368",
+      "mode": "100644",
+      "size": 3739
+    }
+  ]
+}
