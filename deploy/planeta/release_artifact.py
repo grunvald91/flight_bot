@@ -129,7 +129,7 @@ def manifest(path=HERE / "source-manifest.json"):
 
 
 def verify_source(path, records):
-    path = path.resolve(strict=True)
+    path = path.absolute()
     archive_hash = file_sha(path, MAX_SOURCE)
     found = {}
     dirs = allowed_dirs(records, "source/")
@@ -166,14 +166,17 @@ def prepare_archive(repo, destination):
     check = subprocess.run(["git", "-C", str(repo), "rev-parse", SOURCE + "^{commit}"],
                            capture_output=True, text=True, check=True, timeout=10)
     need(check.stdout.strip() == SOURCE, "reviewed source commit unavailable")
+    created = False
     try:
         with destination.open("xb") as out:
-            subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", "--prefix=source/",
+            created = True
+            subprocess.run(["git", "-C", str(repo), "-c", "tar.umask=0022", "archive", "--format=tar", "--prefix=source/",
                             SOURCE, *ROOTS], stdout=out, stderr=subprocess.DEVNULL,
                            check=True, timeout=60)
         return verify_source(destination, records)[1]
     except BaseException:
-        destination.unlink(missing_ok=True)
+        if created:
+            destination.unlink(missing_ok=True)
         raise
 
 
@@ -270,7 +273,7 @@ def inspect_layer(t, member, expected_digest, mode, files):
 
 
 def verify_image_export(path, image_id, sources, archive_hash, manifest_hash, *, base_layers=None):
-    path = path.resolve(strict=True)
+    path = path.absolute()
     need(re.fullmatch(r"sha256:[a-f0-9]{64}", image_id) is not None, "invalid image ID")
     export_hash = file_sha(path, MAX_EXPORT)
     expected_base = BASE_LAYERS if base_layers is None else base_layers
