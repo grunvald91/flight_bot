@@ -1,0 +1,109 @@
+name: Passenger validation only (no provider or deploy)
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/passenger-validation-only.yml'
+      - 'deploy/planeta/run_passenger_tests_offline.py'
+      - 'bot/passenger_web.py'
+      - 'bot/handlers/profile.py'
+      - 'bot/handlers/settings.py'
+      - 'bot/handlers/tutu.py'
+      - 'bot/services/passenger*.py'
+      - 'bot/services/purchase_followup.py'
+      - 'bot/services/assistant*.py'
+      - 'bot/services/telegram_web_auth.py'
+      - 'bot/services/tutu_mcp.py'
+      - 'bot/services/ground_booking.py'
+      - 'bot/services/rail_seatmap.py'
+      - 'bot/services/privacy.py'
+      - 'bot/static/**'
+      - 'bot/templates/passenger_profile.html'
+      - 'bot/templates/passenger_privacy.html'
+      - 'bot/templates/assistant_*.html'
+      - 'database/**'
+      - 'tests/test_*profile*.py'
+      - 'tests/test_assistant*.py'
+      - 'tests/test_assistant*.js'
+      - 'tests/test_saved_passenger_checkout.py'
+      - 'tests/test_web_security.py'
+      - 'tests/test_tutu_mcp.py'
+      - 'requirements.txt'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: passenger-validation-only-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: profile_test
+          POSTGRES_PASSWORD: profile_test
+          POSTGRES_DB: profile_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U profile_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies (no service credentials)
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-asyncio aiosqlite greenlet httpx
+      - name: Synthetic passenger security and checkout tests; loopback database only
+        env:
+          BOT_TOKEN: "123456:test-token"
+          DB_TYPE: sqlite
+          DB_NAME: test_flight_bot
+          PYTHONPATH: .
+          PROFILE_TEST_DATABASE_URL: postgresql+asyncpg://profile_test:profile_test@127.0.0.1:5432/profile_test
+        run: |
+          python -m compileall -q bot database tests
+          node --check bot/static/passenger_profile.js
+          node --check bot/static/assistant_pairing.js
+          node --check bot/static/assistant_owner_review.js
+          node --test tests/test_assistant_pairing_ui.js
+          python deploy/planeta/run_passenger_tests_offline.py -q tests/test_passenger_profile.py tests/test_profile_callback.py tests/test_profile_crypto_v3.py tests/test_web_security.py tests/test_tutu_mcp.py tests/test_saved_passenger_checkout.py tests/test_assistant_pairing.py tests/test_assistant_quotes.py tests/test_assistant_web.py tests/test_assistant_checkout.py tests/test_assistant_rail.py tests/test_ground_booking.py
+
+  owner-review-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install synthetic browser test dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install pytest pytest-asyncio httpx aiosqlite playwright
+          python -m playwright install --with-deps chromium
+      - name: Synthetic owner review in an isolated network namespace
+        run: |
+          set -euo pipefail
+          py=$(command -v python)
+          runner_user=$(id -un)
+          sudo -n unshare --net -- bash -ceu '
+            ip link set lo up
+            cd "$1"
+            exec runuser -u "$2" -- env HOME="$3" BOT_TOKEN="123456:test-token" DB_TYPE=sqlite DB_NAME=test_flight_bot PYTHONPATH=. "$4" deploy/planeta/run_passenger_tests_offline.py --strict-config -q tests/test_assistant_owner_review_browser.py
+          ' bash "$GITHUB_WORKSPACE" "$runner_user" "$HOME" "$py"

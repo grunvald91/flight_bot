@@ -1,0 +1,28 @@
+{
+  "format": 1,
+  "target": "62.173.154.194",
+  "project": "planeta-flight-prod-candidate",
+  "captured_utc": "2000-01-01T00:00:00Z",
+  "scope": [
+    "postgres:flight_bot",
+    "private_cache/discovery.sqlite3",
+    "private_cache/channel_publication.json",
+    "data",
+    "credentials/profile_kek",
+    "flight.env",
+    "db.env"
+  ],
+  "ciphertext_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "ciphertext_bytes": 0,
+  "recipient_fingerprint": "474f0a9f39ac67c3a51492ea715d0e25e86651260c5c75526d05e270646ae451",
+  "schema_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "publication_state_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "publication_state_bytes": 0,
+  "both_app_writers_fenced": false,
+  "pg_dump_list_ok": false,
+  "sqlite_integrity_ok": false,
+  "authenticated_restore_verified": false,
+  "private_offsite_verified": false,
+  "offsite_repository": "grunvald91/mnebyvpn-backups",
+  "offsite_reference": "not-created"
+}

@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "candidate_image_id": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+  "postgres_image_id": "sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084",
+  "production_schema_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "rehearsal_before_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "rehearsal_after_bot_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "rehearsal_after_web_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "database_source_blobs": {
+    "database/database.py": "0a921947606739de201ae48dbfcad6706da728c2",
+    "database/models.py": "deea8fa328d282ec8a2992fc4977e0001a5dd817"
+  },
+  "network_mode": "not-rehearsed",
+  "production_data": false,
+  "real_provider_calls": 0,
+  "init_db_only": false,
+  "bot_main_started": false,
+  "web_server_started": false
+}
