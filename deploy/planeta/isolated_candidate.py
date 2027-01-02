@@ -32,7 +32,7 @@ def get(url, headers=None):
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}),timeout=60) as r:
         return r.read(),r.headers
 
-def pin(repo,tag):
+def pin(repo,tag,expected_config):
     query=urllib.parse.urlencode({"service":"registry.docker.io","scope":"repository:library/"+repo+":pull"})
     raw,_=get("https://auth.docker.io/token?"+query)
     token=json.loads(raw)["token"]
@@ -51,7 +51,9 @@ def pin(repo,tag):
         obj=json.loads(raw)
     else:
         digest=index
+    assert digest==tag, "immutable registry manifest drift"
     cfg=obj["config"]["digest"]
+    assert cfg==expected_config, "immutable registry config drift"
     raw,_=get(origin+"/blobs/"+cfg,hdr)
     assert hexsha(raw)==cfg
     parsed=json.loads(raw)
@@ -60,7 +62,7 @@ def pin(repo,tag):
     cmd("docker","pull","--platform","linux/amd64",ref)
     local=json.loads(cmd("docker","image","inspect",ref,capture=True))[0]
     assert local["Id"]==cfg and local["RootFS"]["Layers"]==parsed["rootfs"]["diff_ids"]
-    return {"reference":ref,"tag_observed":tag,"index_digest":index,"manifest_digest":digest,"config_digest":cfg,"rootfs_diff_ids":local["RootFS"]["Layers"]}
+    return {"reference":ref,"immutable_manifest_requested":tag,"index_digest":None,"manifest_digest":digest,"config_digest":cfg,"rootfs_diff_ids":local["RootFS"]["Layers"]}
 
 def wheelhouse(base):
     wheels=WORK/"wheels";wheels.mkdir()
@@ -79,6 +81,8 @@ def wheelhouse(base):
         pins.append({"name":name,"version":version,"filename":p.name,"sha256":digest})
     assert len(pins)==len(list(wheels.iterdir()))==61
     locked="".join(f'{p["name"]}=={p["version"]} --hash=sha256:{p["sha256"]}\n' for p in pins)
+    prior=Path(os.environ["RUNNER_TEMP"])/"flight-prior-requirements-hashed.txt"
+    assert prior.read_bytes()==locked.encode(), "wheel hash lock drift from immutable prior receipt"
     (WORK/"requirements-hashed.txt").write_text(locked)
     (OUT/"requirements-hashed.txt").write_text(locked)
     (OUT/"wheel-receipt.json").write_text(json.dumps(pins,indent=2)+"\n")
@@ -116,7 +120,8 @@ def export_proof(tag,sources,base,archive_hash,manifest_hash,hash_lock):
 def main():
     assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
     OUT.mkdir(); WORK.mkdir()
-    python=pin("python","3.12-slim");pg=pin("postgres","16")
+    python=pin("python","sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd","sha256:723f5e668f1236dad0dddf33cafd94cf6761ae91d42885cc04213133fb41d6d9")
+    pg=pin("postgres","sha256:73e58c1416f6a41db12def341b6ae0b2da6f279e7a8474c866ea7f81c5634986","sha256:ed7ec702e8139f8857382358c4cdd18602c4f57bfc30e03d7f53ddc1ca3fe4e5")
     print("VERIFIED_OFFICIAL_REGISTRY_CONFIGS",python["config_digest"],pg["config_digest"],flush=True)
     hash_lock=wheelhouse(python)
     archive=WORK/"source.tar"
@@ -139,8 +144,20 @@ COPY source/ /app/
     tag="flight-isolated:synthetic"
     cmd("docker","build","--pull=false","--network=none","--platform","linux/amd64","-t",tag,str(WORK/"context"))
     proof=export_proof(tag,sources,python,ah,mh,hash_lock)
+    # Verify actual installed distributions without starting application code.
+    version_check="import importlib.metadata as m,json; print(json.dumps({x.metadata[\"Name\"].lower().replace(\"_\",\"-\"):x.version for x in m.distributions()}))"
+    installed=json.loads(cmd("docker","run","--rm","--network","none",proof["image_id"],"python","-c",version_check,capture=True))
+    expected={line.split("==")[0].lower().replace("_","-"):line.split("==")[1] for line in (HERE/"requirements-resolved.txt").read_text().splitlines()}
+    assert all(installed.get(k)==v for k,v in expected.items()) and set(installed)-set(expected)<={"pip","setuptools","wheel"}
+    # Deliberately distinct immutable rollback image with identical reviewed source,
+    # dependency bytes and runtime filesystem, but a different provenance label.
+    rollback_context=WORK/"rollback";rollback_context.mkdir()
+    (rollback_context/"Dockerfile").write_text("FROM "+tag+"\nLABEL flight.release.synthetic-rollback=true\n")
+    cmd("docker","build","--pull=false","--network=none","--platform","linux/amd64","-t","flight-isolated:rollback",str(rollback_context))
+    rollback=export_proof("flight-isolated:rollback",sources,python,ah,mh,hash_lock)
+    assert rollback["image_id"]!=proof["image_id"] and rollback["rootfs_diff_ids"]==proof["rootfs_diff_ids"]
     print("VERIFIED_CANDIDATE_EXPORT",proof["image_id"],proof["export_sha256"],flush=True)
-    receipt={"purpose":"DISPOSABLE_SYNTHETIC_ONLY_NOT_LIVE_RELEASE_AUTHORITY","source_commit":a.SOURCE,"source_archive_sha256":ah,"source_manifest_sha256":mh,"python":python,"postgres":pg,"exact_old_python_config":python["config_digest"]==OLD_PYTHON,"exact_old_postgres_config":pg["config_digest"]==OLD_DB,"previous_application_image_equivalence":False,"wheel_lock_sha256":hash_lock,"candidate":proof}
+    receipt={"purpose":"DISPOSABLE_SYNTHETIC_ONLY_NOT_LIVE_RELEASE_AUTHORITY","source_commit":a.SOURCE,"source_archive_sha256":ah,"source_manifest_sha256":mh,"python":python,"postgres":pg,"exact_old_python_config":python["config_digest"]==OLD_PYTHON,"exact_old_postgres_config":pg["config_digest"]==OLD_DB,"previous_application_image_equivalence":False,"wheel_lock_sha256":hash_lock,"candidate":proof,"rollback":rollback,"exact_61_installed_versions_verified":True,"prior_wheel_artifact_id":18463721272}
     (OUT/"build-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
     # Use only disposable data and a private Unix socket; never app startup.
     sock="flight-synthetic-socket";db="flight-synthetic-db"
@@ -153,25 +170,24 @@ COPY source/ /app/
             if p.returncode==0:break
             time.sleep(1)
         else:raise RuntimeError("disposable PG not ready")
+        state=WORK/"synthetic-publication.json"
+        now=dt.datetime.now(ZoneInfo("Europe/Moscow"))
+        date=(now.date()+dt.timedelta(days=1)).isoformat()
+        state.write_text(json.dumps({"channels":{"moscow":{"chat_id":-10001,"last_published_date":date,"last_attempt_status":"published"},"sochi":{"chat_id":-10002,"last_published_date":date,"last_attempt_status":"published"}}}))
+        prior=s.publication_state(state.read_bytes(),now)
         def init(image):
-            cmd("docker","run","--rm","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges:true","--tmpfs","/tmp","-v",sock+":/run/flight-schema-rehearsal:ro","-v",str(HERE/"rehearse_schema.py")+":/tmp/rehearse_schema.py:ro","-e","FLIGHT_SCHEMA_REHEARSAL=1","-e","BOT_TOKEN=123456:synthetic_rehearsal_only","-e","PYTHONPATH=/app",image,"python","-B","/tmp/rehearse_schema.py")
+            cmd("docker","run","--rm","--network","none","--read-only","--cap-drop","ALL","--security-opt","no-new-privileges:true","--tmpfs","/tmp","-v",sock+":/run/flight-schema-rehearsal:ro","-v",str(state)+":/run/synthetic-publication.json:ro","-v",str(HERE/"rehearse_schema.py")+":/tmp/rehearse_schema.py:ro","-e","FLIGHT_SCHEMA_REHEARSAL=1","-e","BOT_TOKEN=123456:synthetic_rehearsal_only","-e","PYTHONPATH=/app",image,"python","-B","/tmp/rehearse_schema.py")
         def schema():
             raw=subprocess.check_output(["docker","exec",db,"pg_dump","--schema-only","--no-owner","--no-acl","-U","flight_schema_rehearsal","-d","flight_schema_rehearsal"])
             return s.schema_fingerprint(raw)
         # First initialize *synthetic* empty database, then prove idempotency
-        # and simulated rollback via the exact same immutable reviewed image.
-        init(proof["image_id"])
+        # and simulated rollback via distinct immutable images with identical reviewed source.
+        init(rollback["image_id"])
         before=schema()
-        now=dt.datetime.now(ZoneInfo("Europe/Moscow"))
-        date=(now.date()+dt.timedelta(days=1)).isoformat()
-        state=WORK/"synthetic-publication.json"
-        state.write_text(json.dumps({"channels":{"moscow":{"chat_id":-10001,"last_published_date":date,"last_attempt_status":"published"},"sochi":{"chat_id":-10002,"last_published_date":date,"last_attempt_status":"published"}}}))
-        prior=s.publication_state(state.read_bytes(),now)
         init(proof["image_id"]); after=schema()
-        cmd("docker","tag",proof["image_id"],"flight-isolated:rollback")
-        init("flight-isolated:rollback"); rolled=schema()
+        init(rollback["image_id"]); rolled=schema()
         assert before==after==rolled and s.publication_state(state.read_bytes(),now)==prior
-        (OUT/"synthetic-rehearsal.json").write_text(json.dumps({"scope":"synthetic empty DB initialized from candidate, not live schema; same-image rollback smoke only","schema_before":before,"schema_after":after,"schema_after_rollback":rolled,"publication_state_unchanged":True,"two_synthetic_channels_acknowledged":True,"publication_state_sha256":prior["sha256"],"no_application_startup":True,"candidate_id":proof["image_id"]},indent=2)+"\n")
+        (OUT/"synthetic-rehearsal.json").write_text(json.dumps({"scope":"synthetic empty DB initialized from distinct rollback image, not live schema; same-source distinct-config image rollback smoke only","schema_before":before,"schema_after":after,"schema_after_rollback":rolled,"publication_state_unchanged":True,"two_synthetic_channels_acknowledged":True,"publication_state_sha256":prior["sha256"],"no_application_startup":True,"candidate_id":proof["image_id"],"rollback_id":rollback["image_id"]},indent=2)+"\n")
         print("SYNTHETIC_NETWORK_NONE_SCHEMA_AND_ROLLBACK_PASS",before,flush=True)
     finally:
         subprocess.run(["docker","rm","-f",db],check=False,stdout=subprocess.DEVNULL)
